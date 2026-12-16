@@ -7,21 +7,29 @@ defmodule SymphonyElixir.Sesh.ExecutionTest do
   test "claim verifies receipt and binds a generated nonce; submission checks confirmation" do
     parent = self()
     auth = fn -> {:ok, "service-token"} end
+
     post = fn url, opts ->
       assert opts[:headers] == [{"authorization", "Bearer service-token"}]
       assert opts[:retry] == false
       assert opts[:redirect] == false
       sentence = opts[:json].sentence
       send(parent, {:request, url, sentence})
+
       if String.ends_with?(url, "/sesh.claim/invoke") do
-        {:ok, %{status: 200, body: %{"ok" => true, "capability" => "sesh.claim",
-          "result" => %{"id" => 30, "claim_id" => 4, "ready_revision" => 1, "text_hash" => @hash,
-          "expires_at" => DateTime.utc_now() |> DateTime.add(120, :second) |> DateTime.to_iso8601()}}}}
+        {:ok,
+         %{
+           status: 200,
+           body: %{
+             "ok" => true,
+             "capability" => "sesh.claim",
+             "result" => %{"id" => 30, "claim_id" => 4, "ready_revision" => 1, "text_hash" => @hash, "expires_at" => DateTime.utc_now() |> DateTime.add(120, :second) |> DateTime.to_iso8601()}
+           }
+         }}
       else
-        {:ok, %{status: 200, body: %{"ok" => true, "capability" => "sesh.submit",
-          "result" => %{"id" => 30, "claim_id" => 4, "ready_revision" => 1, "pr" => @pr}}}}
+        {:ok, %{status: 200, body: %{"ok" => true, "capability" => "sesh.submit", "result" => %{"id" => 30, "claim_id" => 4, "ready_revision" => 1, "pr" => @pr}}}}
       end
     end
+
     opts = [auth: auth, post: post]
     assert {:ok, claim} = Execution.claim(1, @hash, opts)
     nonce = claim["nonce"]
