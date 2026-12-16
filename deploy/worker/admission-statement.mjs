@@ -2,6 +2,7 @@
 // (symphony.admission/1). Contract: docs/contracts/admission-statement.md.
 // This module can only VERIFY. It holds no private key and never signs.
 import {createPublicKey,verify} from "node:crypto";
+import {ScopePolicyError,checkScopePaths,fileScopeHash} from "./scope-policy.mjs";
 
 export const STATEMENT_TYPE = "symphony.admission/1";
 export const MAX_ENVELOPE_BYTES = 65536;
@@ -148,9 +149,22 @@ const keysOf = (o, names) => o && typeof o === "object" && !Array.isArray(o) && 
 const isInt = n => Number.isSafeInteger(n) && n >= 0;
 const same = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x,i) => x === b[i]);
 
+// `scope` is the signed per-ticket file scope. Shape/sortedness problems are a malformed statement;
+// policy (deny list, path rules, duplicates, count) and hash disagreement are a refused scope.
+function validateScope(s) {
+  const sc = s.scope;
+  if (!keysOf(sc,["files","newFiles"]) || !Array.isArray(sc.files) || !Array.isArray(sc.newFiles) || sc.files.length < 1 ||
+      ![...sc.files,...sc.newFiles].every(p => typeof p === "string")) fail("admission_statement_invalid");
+  const sorted = a => a.every((p,i) => i === 0 || a[i-1] < p || a[i-1] === p);
+  if (!sorted(sc.files) || !sorted(sc.newFiles)) fail("admission_statement_invalid");
+  try { checkScopePaths(sc.files,sc.newFiles); }
+  catch (e) { if (e instanceof ScopePolicyError) fail("admission_scope_invalid"); throw e; }
+  if (fileScopeHash(sc) !== s.file_scope_hash) fail("admission_scope_invalid");
+}
+
 export function validateStatement(s) {
   const bad = () => fail("admission_statement_invalid");
-  if (!keysOf(s,["type","statement_id","issuer","audience","initiating_subject","ticket","repo","base_commit","file_scope_hash",
+  if (!keysOf(s,["type","statement_id","issuer","audience","initiating_subject","ticket","repo","base_commit","file_scope_hash","scope",
                  "service","user_authorized","service_authorized","ariadne","issued_at","expires_at"])) bad();
   if (s.type !== STATEMENT_TYPE) fail("admission_unsupported_type");
   if (!ID.test(s.statement_id) || s.issuer !== "charon" || s.audience !== SERVICE_ID) bad();
@@ -158,6 +172,7 @@ export function validateStatement(s) {
   if (!keysOf(s.ticket,["id","ready_revision","text_hash"]) || !isInt(s.ticket.id) || !isInt(s.ticket.ready_revision) ||
       s.ticket.ready_revision < 1 || !HASH.test(s.ticket.text_hash)) bad();
   if (typeof s.repo !== "string" || !SHA.test(s.base_commit) || !HEX64.test(s.file_scope_hash)) bad();
+  validateScope(s);
   if (!keysOf(s.service,["id","styx_subject","grants"]) || typeof s.service.id !== "string" || typeof s.service.styx_subject !== "string" ||
       !Array.isArray(s.service.grants) || s.service.grants.some(g => typeof g !== "string")) bad();
   if (typeof s.user_authorized !== "boolean" || typeof s.service_authorized !== "boolean") bad();

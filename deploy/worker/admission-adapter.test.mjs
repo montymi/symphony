@@ -8,7 +8,7 @@ import {createAdmissionAdapter,createFileStatementSource,admissionSeamFromEnv} f
 import {pinKeys,verifyEnvelope,parseStrict,canonicalize,REQUIRED_GRANTS} from "./admission-statement.mjs";
 import {checkAdmission} from "./dispatch-once.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
-import {testKey,payload,envelope,generate,hex,scopeHash,BASE,NOW,VECTOR_PATH} from "./admission-test-vectors.mjs";
+import {testKey,payload,envelope,generate,hex,scopeHash,scoped,withoutKey,BASE,NOW,VECTOR_PATH} from "./admission-test-vectors.mjs";
 
 const k1=testKey("test-1"),k2=testKey("test-2"),stranger=testKey("unpinned-3");
 const keys=pinKeys([{kid:k1.kid,public_key:k1.publicKey},{kid:k2.kid,public_key:k2.publicKey}]);
@@ -62,7 +62,8 @@ test("every bound field must match the live binding and controller scope (signed
  assert.equal(await t({ticket:{id:31,ready_revision:BASE.revision,text_hash:BASE.textHash}}),"admission_binding_mismatch");
  assert.equal(await t({repo:"montymi/other"}),"admission_binding_mismatch");
  assert.equal(await t({base_commit:"b".repeat(40)}),"admission_binding_mismatch");
- assert.equal(await t({file_scope_hash:hex("x")}),"admission_binding_mismatch");
+ // A signed hash that does not match the signed scope is a self-inconsistent statement.
+ assert.equal(await t({file_scope_hash:hex("x")}),"admission_scope_invalid");
  assert.equal(await t({initiating_subject:"someone-else"}),"admission_binding_mismatch");
  assert.equal(await t({service:{id:"other",styx_subject:"404153149151043513",grants:[...REQUIRED_GRANTS]}}),"admission_service_denied");
  assert.equal(await t({service:{id:"symphony",styx_subject:"1",grants:[...REQUIRED_GRANTS]}}),"admission_service_denied");
@@ -263,11 +264,11 @@ test("dispatch wiring: stays admission_not_configured without keys; never enable
  assert.equal(a.status,"enabled");
  assert.equal((await a.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"admission_not_configured");
  a.server.close();
- // with keys configured admission is real, so the next unconfigured seam (scope) is the refusal
+ // with keys configured admission is real AND the scope seam reads the verified statement, so validation is the next refusal
  const keyed={...on,SYMPHONY_ADMISSION_KEYS:JSON.stringify({keys:[{kid:k1.kid,public_key:k1.publicKey}]}),
   SYMPHONY_ADMISSION_OWNER_SUBJECT:BASE.owner,SYMPHONY_ADMISSION_STATEMENT_DIR:dir};
  const b=startSeshDispatch({env:keyed,store,seams:{},log:()=>{}});
- assert.equal((await b.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"scope_not_configured");
+ assert.equal((await b.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"validation_not_configured");
  b.server.close();
  store.close();rmSync(dir,{recursive:true,force:true});
 });
@@ -293,4 +294,64 @@ test("verifyEnvelope alone: no private key material in production modules",()=>{
   assert.ok(!/admission-test-vectors/.test(src),f);
  }
  assert.ok(verifyEnvelope(envelope(payload()),keys));
+});
+
+// ---- scope lives in the signed statement ----
+test("payload carries scope {files,newFiles}; statement scope must be self-consistent and policy-clean",async()=>{
+ const p=payload();
+ assert.deepEqual(p.scope,{files:["lib/a.ex","lib/b.ex"],newFiles:["lib/new.ex"]});
+ assert.equal(p.file_scope_hash,scopeHash(p.scope.files,p.scope.newFiles));
+ assert.equal(verifyEnvelope(envelope(p),keys).scope.files.length,2);
+ const c=e=>code(envelope(e));
+ assert.equal(await c(withoutKey(p,"scope")),"admission_statement_invalid");
+ assert.equal(await c(payload({scope:{files:["lib/a.ex","lib/b.ex"],newFiles:[],extra:[]}})),"admission_statement_invalid");
+ for(const bad of [[],"x",{files:"a",newFiles:[]},{files:["lib/a.ex"]},{newFiles:[]},{files:[1],newFiles:[]},{files:[],newFiles:["lib/a.ex"]}])
+  assert.equal(await c(payload({scope:bad})),"admission_statement_invalid",JSON.stringify(bad));
+ // sorted (UTF-16 order), strictly: unsorted lists are refused even when the hash would be right
+ assert.equal(await c(scoped(["lib/b.ex","lib/a.ex"],[])),"admission_statement_invalid");
+ assert.equal(await c(scoped(["lib/a.ex"],["lib/z.ex","lib/y.ex"])),"admission_statement_invalid");
+ assert.deepEqual(verifyEnvelope(envelope(scoped(["lib/B.ex","lib/a.ex"],[])),keys).scope.files,["lib/B.ex","lib/a.ex"]);
+ // hash recomputed from scope
+ assert.equal(await c(payload({file_scope_hash:hex("lie")})),"admission_scope_invalid");
+ assert.equal(await c(payload({scope:{files:["lib/a.ex","lib/b.ex"],newFiles:[]}})),"admission_scope_invalid");
+ // policy: deny list, path rules, duplicates, overlap, count
+ for(const f of [[".github/workflows/ci.yml"],[".claude/x.json"],[".env"],["a/.env.local"],["deploy/id.pem"],["../x"],["a/*.js"],["a.js","a.js"],["a","a/b"]])
+  assert.equal(await c(scoped(f,[])),"admission_scope_invalid",f.join());
+ assert.equal(await c(scoped(["lib/a.ex"],[".github/x"])),"admission_scope_invalid");
+ assert.equal(await c(scoped(Array.from({length:17},(_,i)=>"lib/f"+String(i).padStart(2,"0")+".ex"),[])),"admission_scope_invalid");
+ // lockfiles are not denied, but the controller scope still has to match the signed one
+ const lock=scoped(["package-lock.json"],[]);
+ const ls=setup(envelope(lock));
+ await ls.adapter.admit(binding,repo,{files:["package-lock.json"],newFiles:[],fileScopeHash:scopeHash(["package-lock.json"],[])});ls.done();
+});
+
+test("readStatement: verified, bound, non-consuming; refuses missing, forged, wrong owner/ticket, expired",async()=>{
+ const rd=(env,{b=binding,now=NOW,subject=BASE.owner}={})=>{
+  const {dir,store}=fresh();
+  const a=createAdmissionAdapter({keys,ownerSubject:subject,store,now:()=>now,fetchStatement:typeof env==="function"?env:async()=>env});
+  return {a,store,done(){store.close();rmSync(dir,{recursive:true,force:true});},b};
+ };
+ const out=async(env,o)=>{const r=rd(env,o);try{return (await r.a.readStatement(r.b)).file_scope_hash;}catch(e){return e.code??"other:"+e.message;}finally{r.done();}};
+ assert.equal(await out(envelope(payload())),fsh);
+ // non-consuming: any number of reads, then admission still succeeds exactly once
+ const r=rd(envelope(payload()));
+ await r.a.readStatement(binding);await r.a.readStatement(binding);
+ assert.equal((await r.a.admit(binding,repo,scope())).fileScopeHash,fsh);
+ await assert.rejects(r.a.admit(binding,repo,scope()),{code:"admission_replayed"});
+ r.done();
+ assert.equal(await out(envelope(payload(),stranger)),"admission_unknown_kid");
+ assert.equal(await out(envelope(payload(),{...k1,priv:stranger.priv})),"admission_signature_invalid");
+ assert.equal(await out(envelope(payload({scope:{files:[".github/x"],newFiles:[]}}))),"admission_scope_invalid");
+ assert.equal(await out(envelope(payload({initiating_subject:"someone-else"}))),"admission_binding_mismatch");
+ assert.equal(await out(envelope(payload()),{subject:"other-owner"}),"admission_binding_mismatch");
+ assert.equal(await out(envelope(payload({ticket:{id:30,ready_revision:BASE.revision+1,text_hash:BASE.textHash}}))),"admission_binding_mismatch");
+ assert.equal(await out(envelope(payload({ticket:{id:30,ready_revision:BASE.revision,text_hash:"sha256:"+hex("o")}}))),"admission_binding_mismatch");
+ assert.equal(await out(envelope(payload()),{b:{...binding,revision:BASE.revision+1}}),"admission_binding_mismatch");
+ assert.equal(await out(envelope(payload()),{now:NOW+840}),"admission_expired");
+ assert.equal(await out(envelope(payload({issued_at:NOW+31,expires_at:NOW+900}))),"admission_not_yet_valid");
+ assert.equal(await out(envelope(payload()),{now:1.5}),"admission_clock_invalid");
+ assert.equal(await out(async()=>{throw Error("none stored");}),"admission_statement_missing");
+ assert.equal(await out(async()=>undefined),"admission_statement_invalid");
+ for(const bad of [null,"x",{ticketId:31,revision:1,textHash:BASE.textHash},{ticketId:30,revision:0,textHash:BASE.textHash},{ticketId:30,revision:1,textHash:"nope"}])
+  assert.equal(await out(envelope(payload()),{b:bad}),"admission_binding_mismatch");
 });
