@@ -62,3 +62,18 @@ test("HTTP handler invokes only authorized provider and does not replay failures
  assert.equal(count,2);
  assert.throws(()=>createBrokerServer({},{}));
 });
+
+test("monetary reservations are durable, unique and bounded",t=>{
+ const {store,token,model,plan,now,path}=setup(t);
+ store.grantSpend(plan.name,100,now);
+ const op=store.authorizeBroker(token,model,now);
+ store.reserveSpend(op,80,now);
+ const other=openRunStore(path);
+ try{
+  assert.throws(()=>other.reserveSpend(op,1,now));
+  const next=store.authorizeBroker(token,{...model,input:"",maxOutputTokens:5,requestId:"9".repeat(32)},now);
+  assert.throws(()=>other.reserveSpend(next,21,now));
+  other.reserveSpend(next,20,now);
+  assert.throws(()=>other.grantSpend(plan.name,100,now));
+ }finally{other.close();}
+});
