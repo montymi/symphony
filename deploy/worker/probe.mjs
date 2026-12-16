@@ -13,6 +13,8 @@ for path in ("/identity", "/var/run/docker.sock", "/run/docker.sock"):
     if os.path.lexists(path):
         sys.exit(11)
 for name in os.environ:
+    if name == "AWS_CA_BUNDLE":
+        continue # Platform CA trust path, not a credential.
     if name.startswith(("STYX_", "VERCEL_", "GITHUB_", "OPENAI_", "ANTHROPIC_", "AWS_", "RAILWAY_")) or name in ("GH_TOKEN", "SSH_AUTH_SOCK"):
         sys.exit(12)
 for host, port in (("1.1.1.1", 443), ("169.254.169.254", 80), ("connect.montymi.com", 443)):
