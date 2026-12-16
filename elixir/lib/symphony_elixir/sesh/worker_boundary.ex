@@ -6,7 +6,9 @@ defmodule SymphonyElixir.Sesh.WorkerBoundary do
   """
   def authorize("sesh", _issue), do: {:error, :isolated_worker_not_connected}
   def authorize(_, %{identifier: "SESH-" <> _}), do: {:error, :isolated_worker_not_connected}
+
   def authorize(_, %{native_ref: %{"ready_revision" => _, "text_hash" => _}}),
     do: {:error, :isolated_worker_not_connected}
+
   def authorize(_, _), do: :ok
 end
