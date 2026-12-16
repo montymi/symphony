@@ -1,0 +1,5 @@
+# Sesh worker boundary
+
+The identity-bearing orchestrator must never launch a Sesh job using the inherited local or SSH runner. The fail-closed gate remains in force until a separate runtime is integrated and tested. A workspace is not a security boundary.
+
+The next runtime must be one disposable sandbox per claim (ticket id, revision, hash, nonce), with a pinned base commit and scoped checkout. No shared identity volume, host mounts, container socket, orchestrator environment, or Styx JWT. No ambient GitHub credentials. Use an external broker for scoped repository operations, model requests, and authorized result submission. Deny outbound network by default; enforce allowlisted destinations outside the sandbox. Bound CPU, memory, disk, wall time and output. Kill and remove the runtime before owner recovery or reapproval; never automatically retry an ambiguous claim. The orchestrator alone claims and submits via Charon. Require runtime-negative tests for identity file access, metadata/egress, cross-run access, unauthorized repository writes and cancellation. No worker is provisioned or attested by this PR.
