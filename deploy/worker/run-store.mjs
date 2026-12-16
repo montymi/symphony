@@ -78,6 +78,14 @@ export function openRunStore(path) {
     statement_id TEXT PRIMARY KEY CHECK(length(statement_id)=32), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL
   ) STRICT;`);
+  // Charon-signed envelopes delivered over the private intake (admission-intake.mjs). One per ticket
+  // revision, immutable once stored; the adapter's statement source reads it and the single-use
+  // consumption above is unchanged.
+  db.exec(`CREATE TABLE IF NOT EXISTS admission_inbox (
+    ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL, text_hash TEXT NOT NULL CHECK(length(text_hash)=71),
+    statement_id TEXT NOT NULL UNIQUE CHECK(length(statement_id)=32), envelope BLOB NOT NULL,
+    expires_at INTEGER NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(ticket_id,revision)
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -290,6 +298,26 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO admission_statements VALUES(?,?,?,?,?)").run(statementId,ticketId,revision,expiresAt,now);
         return true;
       });
+    },
+    // Store one verified envelope per ticket revision. "stored", "duplicate" (identical bytes already
+    // there) or "conflict" (anything else for that revision or statement id, including an id already consumed).
+    putAdmissionEnvelope({ticketId,revision,textHash,statementId,expiresAt,envelope},now=Math.floor(Date.now()/1000)) {
+      if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||!/^sha256:[0-9a-f]{64}$/.test(textHash)||
+         typeof statementId!=="string"||!/^[0-9a-f]{32}$/.test(statementId)||!Number.isSafeInteger(expiresAt)||!Number.isSafeInteger(now)||
+         !Buffer.isBuffer(envelope)||!envelope.length)throw Error("invalid admission envelope");
+      return transaction(()=>{
+        db.prepare("DELETE FROM admission_inbox WHERE expires_at<?").run(now-86400);
+        const same=db.prepare("SELECT * FROM admission_inbox WHERE ticket_id=? AND revision=?").get(ticketId,revision);
+        if(same)return Buffer.from(same.envelope).equals(envelope)&&same.text_hash===textHash&&same.statement_id===statementId?"duplicate":"conflict";
+        if(db.prepare("SELECT 1 FROM admission_inbox WHERE statement_id=?").get(statementId)||
+           db.prepare("SELECT 1 FROM admission_statements WHERE statement_id=?").get(statementId))return "conflict";
+        db.prepare("INSERT INTO admission_inbox VALUES(?,?,?,?,?,?,?)").run(ticketId,revision,textHash,statementId,envelope,expiresAt,now);
+        return "stored";
+      });
+    },
+    getAdmissionEnvelope({ticketId,revision,textHash}) {
+      const row=db.prepare("SELECT envelope FROM admission_inbox WHERE ticket_id=? AND revision=? AND text_hash=?").get(ticketId,revision,textHash);
+      return row?Buffer.from(row.envelope):undefined;
     },
     get,
     unresolved() {return db.prepare("SELECT * FROM runs WHERE state!='stopped' ORDER BY updated_at").all();},
