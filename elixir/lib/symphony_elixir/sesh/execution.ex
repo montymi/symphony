@@ -8,9 +8,8 @@ defmodule SymphonyElixir.Sesh.Execution do
     nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
     with {:ok, fields} <- fields(revision, hash, nonce),
-         {:ok, result} <- invoke("claim", "claim " <> fields, opts),
-         {:ok, receipt} <- claim_receipt(result, revision, hash, nonce) do
-      {:ok, receipt}
+         {:ok, result} <- invoke("claim", "claim " <> fields, opts) do
+      claim_receipt(result, revision, hash, nonce)
     end
   end
 
@@ -57,14 +56,22 @@ defmodule SymphonyElixir.Sesh.Execution do
     post = Keyword.get(opts, :post, &Req.post/2)
     capability = "sesh." <> verb
 
-    with {:ok, token} when is_binary(token) and byte_size(token) > 0 <- auth.() do
-      case post.(@root <> capability <> "/invoke", json: %{sentence: sentence}, headers: [{"authorization", "Bearer " <> token}], retry: false, redirect: false, receive_timeout: 10_000) do
-        {:ok, %{status: 200, body: %{"ok" => true, "capability" => ^capability, "result" => result}}} when is_map(result) -> {:ok, result}
-        {:ok, %{status: status}} -> {:error, {:sesh_refused, status}}
-        _ -> {:error, :sesh_transport_uncertain}
-      end
-    else
-      _ -> {:error, :sesh_auth_unavailable}
+    case auth.() do
+      {:ok, token} when is_binary(token) and byte_size(token) > 0 ->
+        case post.(@root <> capability <> "/invoke",
+               json: %{sentence: sentence},
+               headers: [{"authorization", "Bearer " <> token}],
+               retry: false,
+               redirect: false,
+               receive_timeout: 10_000
+             ) do
+          {:ok, %{status: 200, body: %{"ok" => true, "capability" => ^capability, "result" => result}}} when is_map(result) -> {:ok, result}
+          {:ok, %{status: status}} -> {:error, {:sesh_refused, status}}
+          _ -> {:error, :sesh_transport_uncertain}
+        end
+
+      _ ->
+        {:error, :sesh_auth_unavailable}
     end
   rescue
     _ -> {:error, :sesh_transport_uncertain}
