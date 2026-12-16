@@ -1,6 +1,7 @@
 # Public ingress exposes health and public identity material only.
 # No scheduler, dashboard, credentials, ticket data or worker is started here.
 Code.require_file("/app/runtime_identity.exs")
+Code.require_file("/app/marathon_smoke.exs")
 
 defmodule StyxBootstrap.Health do
   import Plug.Conn
@@ -40,6 +41,12 @@ Task.start(fn ->
         _ -> IO.puts("STYX_SESH_SMOKE unexpected response")
       end
     _ -> IO.puts("STYX_SESH_SMOKE transport unavailable")
+  end
+end)
+Task.start(fn ->
+  case Application.ensure_all_started(:req) do
+    {:ok, _} -> StyxBootstrap.MarathonSmoke.run()
+    _ -> IO.puts("MARATHON_SMOKE transport unavailable")
   end
 end)
 Process.sleep(:infinity)
