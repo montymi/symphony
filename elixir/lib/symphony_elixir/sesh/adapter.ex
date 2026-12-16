@@ -55,6 +55,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
   end
 
   @doc false
+  @spec normalize(term()) :: {:ok, Issue.t()} | {:error, atom()}
   def normalize(%{
         "ok" => true,
         "capability" => "sesh.tickets",
