@@ -64,6 +64,12 @@ export function openRunStore(path) {
     PRIMARY KEY(run_name,request_id),
     FOREIGN KEY(run_name,request_id) REFERENCES broker_requests(run_name,request_id)
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS deliveries (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name),
+    state TEXT NOT NULL CHECK(state IN ('writing','pr_recorded','submitted')),
+    pr TEXT UNIQUE, updated_at INTEGER NOT NULL,
+    CHECK((state='writing' AND pr IS NULL) OR (state!='writing' AND pr IS NOT NULL))
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -119,6 +125,34 @@ export function openRunStore(path) {
           .run(next,now,name,row.state);
         if(result.changes!==1) throw Error("run transition conflict");
         return get(name);
+      });
+    },
+    // Persist intent before the external PR operation. An ambiguous write is
+    // never repeated automatically. A confirmed receipt survives a crash.
+    beginDelivery(name,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name);
+        if(!run||run.state!=="stopped"||now>=run.expires_at-30000||now<run.updated_at||!Number.isSafeInteger(now))throw Error("delivery denied");
+        db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
+      });
+    },
+    recordPR(name,pr,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name),delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        if(!run||!delivery||delivery.state!=="writing"||!Number.isSafeInteger(now)||now<delivery.updated_at||
+           typeof pr!=="string"||!/^https:\/\/github\.com\/montymi\/sesh\/pull\/[1-9][0-9]*$/.test(pr)||run.repo!=="montymi/sesh")
+          throw Error("PR receipt denied");
+        const changed=db.prepare("UPDATE deliveries SET state='pr_recorded',pr=?,updated_at=? WHERE run_name=? AND state='writing'").run(pr,now,name);
+        if(changed.changes!==1)throw Error("delivery conflict");
+      });
+    },
+    getDelivery(name) { return db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name); },
+    markSubmitted(name,pr,now=Date.now()) {
+      return transaction(()=>{
+        const delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        if(!delivery||delivery.state!=="pr_recorded"||delivery.pr!==pr||!Number.isSafeInteger(now)||now<delivery.updated_at)throw Error("submission receipt denied");
+        const changed=db.prepare("UPDATE deliveries SET state='submitted',updated_at=? WHERE run_name=? AND state='pr_recorded' AND pr=?").run(now,name,pr);
+        if(changed.changes!==1)throw Error("delivery conflict");
       });
     },
     // Trusted controller only. Issue once; no general token-mint endpoint.

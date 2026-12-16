@@ -23,10 +23,13 @@ export async function executeApproved({store,claim,repo,task,files,newFiles=[],a
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(await validate({repo,replacements:result.replacements,claim})!==true)throw Error("proposal validation refused");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
+ store.beginDelivery(plan.name);
  const pr=await writePR({repo,replacements:result.replacements,claim,run:plan.name});
  if(typeof pr!=="string"||!pr.startsWith("https://github.com/"+repo.name+"/pull/")||!/^\d+$/.test(pr.split("/").at(-1)))throw Error("invalid PR reference");
- if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile manually");
+ store.recordPR(plan.name,pr);
+ if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile recorded receipt");
  if(await submit({claim,pr})!==true)throw Error("submission not confirmed; reconcile manually");
+ store.markSubmitted(plan.name,pr);
  return {run:plan.name,pr};
 }
 export function controllerProviders({store,githubToken,provider}){

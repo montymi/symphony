@@ -17,9 +17,9 @@ function setup(t){
  submit:async()=>{events.push("submit");return true}};
  return {args,events};
 }
-test("approved scope enforced and ordered stop, validation, PR, submit",async t=>{const {args,events}=setup(t);const result=await executeApproved(args);assert.equal(result.pr,"https://github.com/montymi/sesh/pull/1");assert.deepEqual(events,["launch","stop","validate","pr","submit"]);assert.equal(args.store.get(result.run).state,"stopped");});
+test("approved scope enforced and ordered stop, validation, PR, submit",async t=>{const {args,events}=setup(t);const result=await executeApproved(args);assert.equal(result.pr,"https://github.com/montymi/sesh/pull/1");assert.deepEqual(events,["launch","stop","validate","pr","submit"]);assert.equal(args.store.get(result.run).state,"stopped");assert.equal(args.store.getDelivery(result.run).state,"submitted");});
 test("failed validation prevents PR and submit",async t=>{const {args,events}=setup(t);args.validate=async()=>false;await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});
-test("unconfirmed submit fails closed",async t=>{const {args,events}=setup(t);args.submit=async()=>false;await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate","pr"]);});
+test("unconfirmed submit fails closed",async t=>{const {args,events}=setup(t);args.submit=async({claim,pr})=>{const {planRun}=await import("./lifecycle.mjs");const run=planRun(claim,args.repo).name;assert.equal(args.store.getDelivery(run).pr,pr);assert.equal(args.store.getDelivery(run).state,"pr_recorded");return false};await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate","pr"]);});
 test("out-of-scope proposal never reaches validation",async t=>{const {args,events}=setup(t);const launch=args.launch;args.launch=async(...a)=>({...await launch(...a),replacements:{"other.py":"x"}});await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});
 
 test("controller accepts only explicitly approved new paths without granting read access",async t=>{
@@ -31,4 +31,11 @@ test("controller accepts only explicitly approved new paths without granting rea
  };
  args.validate=async({replacements})=>Object.keys(replacements).join()==="migration.py";
  assert.equal((await executeApproved(args)).pr,"https://github.com/montymi/sesh/pull/1");
+});
+
+test("ambiguous PR operation persists intent and never submits",async t=>{
+ const {args,events}=setup(t);const {planRun}=await import("./lifecycle.mjs");const run=planRun(args.claim,args.repo).name;
+ args.writePR=async()=>{assert.equal(args.store.getDelivery(run).state,"writing");throw Error("ambiguous network outcome")};
+ await assert.rejects(executeApproved(args));assert.equal(args.store.getDelivery(run).state,"writing");assert.deepEqual(events,["launch","stop","validate"]);
+ await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate"]);
 });
