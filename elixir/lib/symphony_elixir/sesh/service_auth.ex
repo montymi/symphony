@@ -64,11 +64,23 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   defp audiences(token) do
     case Req.get(@grants, headers: [{"authorization", "Bearer " <> token}],
            redirect: false, retry: false, receive_timeout: 10_000) do
-      {:ok, %{status: 200, body: %{"service" => "symphony", "grants" => [%{"app_id" => "sesh", "verbs" => ["sesh.tickets@1"]}], "audiences" => [project]}}} ->
-        if digits?(project), do: {:ok, [project]}, else: {:error, :invalid_styx_audience}
-      {:ok, %{status: 200}} -> {:error, :unexpected_styx_grants}
+      {:ok, %{status: 200, body: body}} -> validate_grants(body)
       {:ok, %{status: status}} -> {:error, {:styx_grants_http, status}}
       {:error, _} -> {:error, :styx_grants_transport}
     end
   end
+  @doc false
+  def validate_grants(%{"service" => "symphony", "grants" => [%{"app_id" => "sesh", "verbs" => verbs}], "audiences" => [project]})
+      when is_list(verbs) do
+    # Hades replaces the entire service/app grant. Accept only the exact
+    # bootstrap read set or the owner-approved claim/submit set, never wildcards.
+    allowed = Enum.sort(verbs) in [["sesh.tickets@1"], ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"]]
+    cond do
+      not allowed -> {:error, :unexpected_styx_grants}
+      not digits?(project) -> {:error, :invalid_styx_audience}
+      true -> {:ok, [project]}
+    end
+  end
+
+  def validate_grants(_), do: {:error, :unexpected_styx_grants}
 end
