@@ -105,8 +105,8 @@ private key lives only with Charon/Hades.
 reads `<STATEMENT_DIR>/admission-30-<revision>-<64hex of text_hash>.json`, opened with
 `O_NOFOLLOW`, regular file, single link, not group/other writable, in a directory not group/other
 writable, at most 65536 bytes. The name is derived only from the live re-verified binding. There is
-no public endpoint; an authenticated private endpoint would be another `fetchStatement`
-implementation, not built. Charon should write via atomic rename and mode 0600.
+no public endpoint. The private, HMAC-authenticated intake is the other `fetchStatement`
+implementation (statements stored in the run store): `docs/contracts/admission-delivery.md`. Charon should write via atomic rename and mode 0600.
 
 ## What the producer side must implement (not built)
 
