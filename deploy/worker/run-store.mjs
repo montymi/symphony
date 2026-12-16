@@ -6,6 +6,7 @@ import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from 
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { authorizeOperation } from "./broker-policy.mjs";
+import { normalizeChat, chatBytes } from "./chat-contract.mjs";
 import { dirname, isAbsolute } from "node:path";
 
 const transitions = {
@@ -121,12 +122,18 @@ export function openRunStore(path) {
            !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
              repo:run.repo,commit:run.commit_sha,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
           throw Error("broker denied");
-        let units=0,reads=0,calls=0;
+        let units=0,reads=0,calls=0,chat;
         if(request.kind==="repo.read") reads=1;
         else {
           // Input bytes plus output ceiling are conservative work units, not billing tokens.
-          if(typeof request.input!=="string"||Buffer.byteLength(request.input)>65536) throw Error("broker denied");
-          units=Buffer.byteLength(request.input)+request.maxOutputTokens;
+          if(request.chat!==undefined){
+            if(request.input!==undefined)throw Error("ambiguous inference");
+            chat=normalizeChat(request.chat);
+            units=chatBytes(chat)+request.maxOutputTokens;
+          }else{
+            if(typeof request.input!=="string"||Buffer.byteLength(request.input)>65536) throw Error("broker denied");
+            units=Buffer.byteLength(request.input)+request.maxOutputTokens;
+          }
           calls=1;
         }
         if(grant.remaining_units<units||grant.remaining_reads<reads||grant.remaining_calls<calls) throw Error("broker budget exhausted");
@@ -134,7 +141,7 @@ export function openRunStore(path) {
         db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
           .run(units,reads,calls,run.name);
         return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
-          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path}:{model:request.model,input:request.input,maxOutputTokens:request.maxOutputTokens})});
+          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
       });
     },
     // Set once by the trusted controller, never by a worker.
