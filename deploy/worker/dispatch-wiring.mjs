@@ -4,12 +4,14 @@ import {createBridgeClient,SECRET_RE} from "./bridge-client.mjs";
 import {admissionSeamFromEnv} from "./admission-adapter.mjs";
 import {createDispatcher,createDispatchServer} from "./dispatch-bridge.mjs";
 import {createScopeSeam,hasScopeEnv} from "./scope-resolver.mjs";
+import {createRuntimeSeam,hasRuntimeEnv} from "./runtime-seam.mjs";
+import {createValidationSeam,hasValidationEnv} from "./validation-seam.mjs";
 const port=(v,fallback)=>{
  const raw=v??fallback;
  const n=/^[1-9][0-9]{3,4}$/.test(raw)?Number(raw):0;
  return n>=1024&&n<=65535?n:0;
 };
-export function startSeshDispatch({env=process.env,store,seams,fetcher,log=console.log}){
+export function startSeshDispatch({env=process.env,store,seams,fetcher,log=console.log,loadSandbox}){
  if(env.SYMPHONY_SESH_DISPATCH!=="enabled")return {status:"disabled"};
  const controller=port(env.SYMPHONY_BRIDGE_CONTROLLER_PORT,"8082"),elixir=port(env.SYMPHONY_BRIDGE_ELIXIR_PORT,"8083");
  const reserved=new Set([8080,8081,Number(env.PORT)||0]);
@@ -24,7 +26,11 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
   const injected=seams&&typeof seams==="object";
   const admission=injected&&seams.admission===undefined?admissionSeamFromEnv({env,store,log}):undefined;
   const scope=injected&&seams.scope===undefined&&hasScopeEnv(env)?createScopeSeam({env}):undefined;
-  const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{})}:seams;
+  // Same rule for validation and runtime: injected wins, absent config stays fail-closed, invalid config refuses startup.
+  const sdk=loadSandbox?{loadSandbox}:{};
+  const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,...sdk}):undefined;
+  const runtime=injected&&seams.runtime===undefined&&hasRuntimeEnv(env)?createRuntimeSeam({env,...sdk}):undefined;
+  const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{}),...(validation?{validation}:{}),...(runtime?{runtime}:{})}:seams;
   const dispatcher=createDispatcher({store,client,seams:wired,log});
   const server=createDispatchServer({secret,dispatcher});
   // A bind failure must degrade to "no dispatch", never crash the broker process.

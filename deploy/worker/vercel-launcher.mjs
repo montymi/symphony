@@ -1,6 +1,6 @@
 // Trusted controller adapter. Snapshot is prepared and reviewed outside any run.
 import {readFile} from "node:fs/promises";
-const BROKER="https://symphony.montymi.com";
+export const BROKER="https://symphony.montymi.com";
 const RUN=/^sesh-[0-9a-f]{64}$/;
 const MAX=65536;
 const wrapper=String.raw`

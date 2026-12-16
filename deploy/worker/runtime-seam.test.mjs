@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {SeamError} from "./dispatch-seams.mjs";
+import {createRuntimeSeam,parseRuntime,hasRuntimeEnv,RUNTIME_ENV_KEYS} from "./runtime-seam.mjs";
+import {loadSandbox} from "./sandbox-loader.mjs";
+
+const commit="b".repeat(40),tree="c".repeat(40),blob="d".repeat(40),run="sesh-"+"a".repeat(64),broker="https://symphony.montymi.com";
+const good={SYMPHONY_RUNTIME_VERCEL_TOKEN:"vercel-secret-token",SYMPHONY_RUNTIME_VERCEL_TEAM_ID:"team_1",SYMPHONY_RUNTIME_VERCEL_PROJECT_ID:"prj_1",SYMPHONY_RUNTIME_SNAPSHOT_ID:"snap_abc",
+ SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",SYMPHONY_RUNTIME_BROKER_URL:broker,
+ SYMPHONY_RUNTIME_BROKER_MODELS:"subconscious/deepseek-v4.1-flash-marathon",SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS:"2048",SYMPHONY_RUNTIME_TOTAL_UNITS:"200000",SYMPHONY_RUNTIME_READS:"40",SYMPHONY_RUNTIME_CALLS:"20",SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"500000"};
+const scope=Object.freeze({repo:{name:"montymi/sesh",commit},files:["a.py"],newFiles:["n.py"],fileScopeHash:"x"});
+const refuses=env=>assert.throws(()=>parseRuntime(env),e=>e instanceof SeamError&&e.code==="invalid_runtime_config");
+
+test("strict all-or-none parsing: every key required, no defaults",()=>{
+ const c=parseRuntime(good);
+ assert.equal(c.spend,500000);assert.deepEqual(c.limits.models,["subconscious/deepseek-v4.1-flash-marathon"]);assert.ok(Object.isFrozen(c.limits));
+ for(const k of RUNTIME_ENV_KEYS){const e={...good};delete e[k];refuses(e);}
+ refuses(undefined);refuses(null);
+ const bad=(k,v)=>refuses({...good,[k]:v});
+ bad("SYMPHONY_RUNTIME_BROKER_URL","https://example.org");
+ bad("SYMPHONY_RUNTIME_SNAPSHOT_ID","abc");bad("SYMPHONY_RUNTIME_VERCEL_TEAM_ID","a b");bad("SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","");
+ bad("SYMPHONY_RUNTIME_VERCEL_TOKEN","short");bad("SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN",good.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN);
+ bad("SYMPHONY_RUNTIME_GITHUB_READ_TOKEN",good.SYMPHONY_RUNTIME_VERCEL_TOKEN);bad("SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN",5);
+ bad("SYMPHONY_RUNTIME_BROKER_MODELS","a,a");bad("SYMPHONY_RUNTIME_BROKER_MODELS","a b");bad("SYMPHONY_RUNTIME_BROKER_MODELS","a,b,c,d,e");bad("SYMPHONY_RUNTIME_BROKER_MODELS",1);
+ for(const k of ["MAX_OUTPUT_TOKENS","TOTAL_UNITS","READS","CALLS","SPEND_MICRODOLLARS"])for(const v of ["0","-1","01","1.5","1e3","x","99999999999999",5])bad("SYMPHONY_RUNTIME_"+k,v);
+ bad("SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","100001");bad("SYMPHONY_RUNTIME_SPEND_MICRODOLLARS","100000001");
+ assert.equal(hasRuntimeEnv({}),false);assert.equal(hasRuntimeEnv(undefined),false);assert.equal(hasRuntimeEnv({SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"1"}),true);
+});
+
+function fakeGit(){
+ const calls=[],root="https://api.github.com/repos/montymi/sesh";
+ const fetcher=async(url,opts)=>{
+  const path=url.slice(root.length),method=opts.method??"GET";calls.push({path,method,auth:opts.headers.Authorization});
+  const body=opts.body?JSON.parse(opts.body):undefined;let d;
+  if(path==="/git/ref/heads/main")d={object:{sha:commit}};
+  else if(path==="/git/commits/"+commit)d={sha:commit,tree:{sha:tree}};
+  else if(path==="/git/trees/"+tree)d={sha:tree,truncated:false,tree:[{path:"a.py",mode:"100644",type:"blob",sha:blob,size:4}]};
+  else if(path==="/git/blobs/"+blob)d={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
+  else if(path==="/git/trees")d={sha:"e".repeat(40)};
+  else if(path==="/git/commits")d={sha:"f".repeat(40)};
+  else if(path==="/git/refs")d={ref:body.ref,object:{sha:"f".repeat(40)}};
+  else if(path==="/pulls")d={number:7,html_url:"https://github.com/montymi/sesh/pull/7",head:{sha:"f".repeat(40)},base:{ref:"main"}};
+  else throw Error("unexpected "+path);
+  return new Response(JSON.stringify(d));
+ };
+ return {calls,fetcher};
+}
+const claim={service:"symphony",id:30,ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()};
+
+test("build composes vercel launcher, scoped writer, broker, limits and spend; secrets stay out of the sandbox",async()=>{
+ let created,files;
+ const vm={writeFiles:async f=>{files=f},runCommand:async()=>({exitCode:0,stdout:async()=>JSON.stringify({run,replacements:{"a.py":"x=2\n"}})})};
+ const git=fakeGit();
+ const ambient={STYX_JWT:"styx-jwt-secret",GITHUB_TOKEN:"ambient-gh",SYMPHONY_BRIDGE_SECRET:"bridge-secret"};
+ const seam=createRuntimeSeam({env:{...good,...ambient},loadSandbox:async()=>({create:async o=>{created=o;return vm}}),fetcher:git.fetcher});
+ assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
+ const rt=await seam.build(scope);
+ assert.equal(rt.broker,broker);assert.equal(rt.spend,500000);assert.deepEqual(rt.limits.models,["subconscious/deepseek-v4.1-flash-marathon"]);
+ assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","spend","writePR"]);
+ assert.equal(await rt.create({name:run,timeout:60000}),vm);
+ assert.equal(created.source.snapshotId,"snap_abc");assert.deepEqual(created.networkPolicy,{allow:["symphony.montymi.com"]});assert.equal(created.token,"vercel-secret-token");
+ const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"]};
+ assert.equal((await rt.launch(vm,{config,token:"f".repeat(64)})).run,run);
+ const written=JSON.stringify(files.map(f=>f.content.toString()));
+ for(const s of ["vercel-secret-token","github-write-token","github-read-token",...Object.values(ambient)])assert.ok(!written.includes(s),"secret leaked: "+s);
+ // launch refuses extra keys, other repo/commit, out-of-scope files
+ for(const bad of [{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
+  await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
+ await assert.rejects(rt.launch(vm),/outside admitted scope/);
+ const args={repo:scope.repo,claim,run,replacements:{"a.py":"x=2\n"}};
+ assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
+ assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
+ assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
+});
+test("writePR rejects writes outside the admitted scope before any GitHub call",async()=>{
+ const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher}),rt=await seam.build(scope);
+ const ok={repo:scope.repo,claim,run,replacements:{"a.py":"x=2\n"}};
+ for(const bad of [{...ok,replacements:{"other.py":"x"}},{...ok,replacements:{"a.py":"x","other.py":"y"}},{...ok,repo:{name:"montymi/sesh",commit:"1".repeat(40)}},{...ok,repo:{name:"montymi/other",commit}},{...ok,replacements:[]},{...ok,replacements:null},undefined])
+  await assert.rejects(rt.writePR(bad),/outside admitted scope/);
+ assert.equal(git.calls.length,0);
+ // a path outside the scope the writer was built with stays refused even if a later scope would allow it
+ const other=await seam.build({...scope,files:["z.py"],newFiles:[]});
+ await assert.rejects(other.writePR(ok),/outside admitted scope/);
+});
+test("build refuses bad scope and an unavailable SDK; env is snapshotted",async()=>{
+ const env={...good},seam=createRuntimeSeam({env,loadSandbox:async()=>{throw Error("sdk missing")}});
+ for(const s of [undefined,{},{...scope,repo:{name:"x/y",commit}},{...scope,repo:{name:"montymi/sesh",commit:"zz"}},{...scope,files:"a.py"},{...scope,newFiles:null}])
+  await assert.rejects(seam.build(s),{code:"runtime_scope_invalid"});
+ await assert.rejects(seam.build(scope),/sdk missing/);
+ env.SYMPHONY_RUNTIME_SPEND_MICRODOLLARS="1";
+ assert.equal(parseRuntime(good).spend,500000);
+ assert.throws(()=>createRuntimeSeam({env:{}}),{code:"invalid_runtime_config"});
+ const real=createRuntimeSeam({env:good});
+ await assert.rejects(real.build(scope)); // the pinned SDK is not installed in tests: fail closed
+ await assert.rejects(loadSandbox());
+});
