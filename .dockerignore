@@ -1,0 +1,6 @@
+.git
+elixir/_build
+elixir/deps
+elixir/log
+**/.env
+**/.env.*
