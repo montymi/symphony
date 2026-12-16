@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,rmSync,statSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {openRunStore} from "./run-store.mjs";
+import {planRun,withReservedWorker} from "./lifecycle.mjs";
+function fixture(t){
+  const dir=mkdtempSync(join(tmpdir(),"symphony-store-"));
+  const path=join(dir,"runs.sqlite");
+  const now=Date.now();
+  const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+120000).toISOString()};
+  const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return {path,claim,plan,now};
+}
+test("unique revision and claim survive restart",t=>{
+  const {path,claim,plan,now}=fixture(t);
+  let db=openRunStore(path);
+  assert.equal(db.reserve(plan,claim,now).state,"reserved");
+  assert.equal(statSync(path).mode&0o777,0o600);
+  db.close();
+  db=openRunStore(path);
+  try {
+    assert.equal(db.get(plan.name).state,"reserved");
+    assert.throws(()=>db.reserve(plan,claim,now));
+    assert.throws(()=>db.reserve({...plan,name:"sesh-"+"d".repeat(64)},{...claim,claim_id:6},now));
+    assert.equal(db.unresolved().length,1);
+  }finally{db.close();}
+});
+test("independent handles enforce expected-state CAS and legal transitions",t=>{
+  const {path,claim,plan,now}=fixture(t);
+  const a=openRunStore(path),b=openRunStore(path);
+  try{
+    a.reserve(plan,claim,now);
+    assert.equal(a.mark("starting",plan.name,"reserved",now).state,"starting");
+    assert.throws(()=>b.mark("starting",plan.name,"reserved",now));
+    assert.throws(()=>b.mark("stopped",plan.name,"starting",now));
+    b.mark("running",plan.name,"starting",now);
+    assert.throws(()=>a.mark("running",plan.name,"starting",now));
+    a.mark("stopping",plan.name,["starting","running"],now);
+    b.mark("stopped",plan.name,"stopping",now);
+    assert.equal(a.unresolved().length,0);
+    assert.throws(()=>b.mark("starting",plan.name,"stopped",now));
+  }finally{a.close();b.close();}
+});
+test("expired leases cannot start or enter running",t=>{
+  const {path,claim,plan,now}=fixture(t);
+  const db=openRunStore(path);
+  try{
+    db.reserve(plan,claim,now);
+    assert.throws(()=>db.mark("starting",plan.name,"reserved",plan.expiresAt));
+    assert.equal(db.get(plan.name).state,"reserved");
+    db.mark("starting",plan.name,"reserved",now);
+    assert.throws(()=>db.mark("running",plan.name,"starting",plan.expiresAt));
+    assert.equal(db.get(plan.name).state,"starting");
+  }finally{db.close();}
+});
+test("lifecycle uses real durable reservation and reconciles failures explicitly",async t=>{
+  const {path,claim,plan,now}=fixture(t);
+  const db=openRunStore(path);
+  try{
+    const reservation=db.reserve(plan,claim,now);
+    await assert.rejects(withReservedWorker({plan,reservation,mark:async(...args)=>db.mark(...args),create:async()=>{throw Error("ambiguous");},execute:async()=>assert.fail("no VM")}));
+    assert.equal(db.get(plan.name).state,"starting");
+    assert.equal(db.unresolved().length,1);
+    await assert.rejects(withReservedWorker({plan,reservation,mark:async(...args)=>db.mark(...args),create:async()=>assert.fail("must not duplicate"),execute:async()=>0}));
+  }finally{db.close();}
+});
