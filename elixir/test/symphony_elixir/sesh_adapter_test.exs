@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Sesh.AdapterTest do
   use ExUnit.Case, async: true
-  alias SymphonyElixir.Sesh.Adapter
+  alias SymphonyElixir.Sesh.{Adapter, ServiceAuth}
 
   defp response do
     %{
@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
             "id" => 30,
             "session" => "Sesh",
             "title" => "Edit tickets",
-            "description" => "",
+            "description" => "Approved requirements",
             "status" => "ready",
             "ready_revision" => 1,
             "text_hash" => "sha256:" <> String.duplicate("a", 64),
@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
     assert issue.identifier == "SESH-30"
     assert issue.state == "ready"
     assert issue.native_ref["ready_revision"] == 1
-    assert String.contains?(issue.description, "Requirements")
+    assert issue.description == "Approved requirements"
+    refute String.contains?(issue.description, "Requirements")
     refute issue.dispatchable
   end
 
@@ -44,9 +45,10 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
   test "declares service token as a secret" do
     assert Adapter.secret_environment_names(%{}) == ["STYX_SERVICE_ACCESS_TOKEN", "STYX_SERVICE_PRIVATE_KEY"]
   end
+
   test "JWT assertion binds the machine identity, key id, issuer and five-minute lifetime" do
-    key = :public_key.generate_key({:rsa, 2048, 65537})
-    jwt = SymphonyElixir.Sesh.ServiceAuth.assertion("123", "456", key, 1000)
+    key = :public_key.generate_key({:rsa, 2048, 65_537})
+    jwt = ServiceAuth.assertion("123", "456", key, 1000)
     [h, p, sig] = String.split(jwt, ".")
     assert Jason.decode!(Base.url_decode64!(h, padding: false)) == %{"alg" => "RS256", "typ" => "JWT", "kid" => "456"}
     assert Jason.decode!(Base.url_decode64!(p, padding: false)) == %{"iss" => "123", "sub" => "123", "aud" => "https://styx.montymi.com", "iat" => 1000, "exp" => 1300}

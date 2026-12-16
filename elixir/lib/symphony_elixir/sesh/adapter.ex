@@ -46,10 +46,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
 
   defp request(sentence) do
     with {:ok, token} <- ServiceAuth.token() do
-      case Req.post(@endpoint,
-             json: %{sentence: sentence},
-             headers: [{"authorization", "Bearer " <> token}],
-             redirect: false, retry: false, receive_timeout: 10_000) do
+      case Req.post(@endpoint, json: %{sentence: sentence}, headers: [{"authorization", "Bearer " <> token}], redirect: false, retry: false, receive_timeout: 10_000) do
         {:ok, %{status: 200, body: body}} -> {:ok, body}
         {:ok, %{status: status}} -> {:error, {:sesh_http, status}}
         {:error, _} -> {:error, :sesh_transport}
@@ -58,6 +55,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
   end
 
   @doc false
+  @spec normalize(term()) :: {:ok, Issue.t()} | {:error, atom()}
   def normalize(%{
         "ok" => true,
         "capability" => "sesh.tickets",
@@ -83,7 +81,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
          id: "30",
          identifier: "SESH-30",
          title: title,
-         description: Enum.join([description | Enum.map(comments, & &1["text"])], "\n\n"),
+         description: description,
          state: state,
          native_ref: %{"ready_revision" => revision, "text_hash" => hash},
          dispatchable: false

@@ -21,3 +21,14 @@ test("approved scope enforced and ordered stop, validation, PR, submit",async t=
 test("failed validation prevents PR and submit",async t=>{const {args,events}=setup(t);args.validate=async()=>false;await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});
 test("unconfirmed submit fails closed",async t=>{const {args,events}=setup(t);args.submit=async()=>false;await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate","pr"]);});
 test("out-of-scope proposal never reaches validation",async t=>{const {args,events}=setup(t);const launch=args.launch;args.launch=async(...a)=>({...await launch(...a),replacements:{"other.py":"x"}});await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});
+
+test("controller accepts only explicitly approved new paths without granting read access",async t=>{
+ const {args}=setup(t);args.newFiles=["migration.py"];
+ args.launch=async(vm,{config,token})=>{
+  assert.deepEqual(config.newFiles,["migration.py"]);
+  assert.throws(()=>args.store.authorizeBroker(token,{runId:config.run,kind:"repo.read",repo:config.repo,commit:config.commit,requestId:"1".repeat(32),path:"migration.py"}));
+  return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"migration.py":"x=2\n"}};
+ };
+ args.validate=async({replacements})=>Object.keys(replacements).join()==="migration.py";
+ assert.equal((await executeApproved(args)).pr,"https://github.com/montymi/sesh/pull/1");
+});
