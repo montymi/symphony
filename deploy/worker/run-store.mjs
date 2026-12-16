@@ -49,7 +49,7 @@ export function openRunStore(path) {
   db.exec(`CREATE TABLE IF NOT EXISTS preclaims (
     ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL, text_hash TEXT NOT NULL,
     repo TEXT NOT NULL, commit_sha TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
-    admission_digest TEXT NOT NULL, created_at INTEGER NOT NULL,
+    admission_digest TEXT NOT NULL, evidence TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY(ticket_id,revision)
   ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS broker_file_scope (
@@ -73,20 +73,20 @@ export function openRunStore(path) {
   return {
     // Persist the nonce before making the remote claim. Retries must never invent
     // a different identity after an uncertain network outcome.
-    prepareClaim({ticketId,revision,textHash,repo,commit,admissionDigest},now=Date.now()) {
+    prepareClaim({ticketId,revision,textHash,repo,commit,admissionDigest,evidence},now=Date.now()) {
       if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||
          !/^sha256:[0-9a-f]{64}$/.test(textHash)||!/^montymi\/[a-zA-Z0-9_.-]+$/.test(repo)||
          !/^[0-9a-f]{40}$/.test(commit)||!(/^[0-9a-f]{64}$/.test(admissionDigest))||
-         !Number.isSafeInteger(now))throw Error("invalid preclaim binding");
+         !Number.isSafeInteger(now)||typeof evidence!=="string"||!evidence||Buffer.byteLength(evidence)>4096)throw Error("invalid preclaim binding");
       return transaction(()=>{
         const found=db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(ticketId,revision);
         if(found){
           if(found.text_hash!==textHash||found.repo!==repo||found.commit_sha!==commit||
-             found.admission_digest!==admissionDigest)throw Error("preclaim scope conflict");
+             found.admission_digest!==admissionDigest||found.evidence!==evidence)throw Error("preclaim scope conflict");
           return found.nonce;
         }
         const nonce=randomBytes(16).toString("hex");
-        db.prepare("INSERT INTO preclaims VALUES(?,?,?,?,?,?,?,?)").run(ticketId,revision,textHash,repo,commit,nonce,admissionDigest,now);
+        db.prepare("INSERT INTO preclaims VALUES(?,?,?,?,?,?,?,?,?)").run(ticketId,revision,textHash,repo,commit,nonce,admissionDigest,evidence,now);
         return nonce;
       });
     },
