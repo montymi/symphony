@@ -4,9 +4,9 @@ const SHA=/^[0-9a-f]{40}$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 const ROOT="https://api.github.com/repos/montymi/sesh";
 const safe=p=>typeof p==="string"&&p.length<=512&&p.split("/").every(x=>x&&x!=="."&&x!==".."&&x.toLowerCase()!==".git")&&!/[%\\\x00-\x1f\x7f]/.test(p);
-export function githubWriter({token,readToken,files,fetcher=fetch}){
- if(typeof token!=="string"||!token||typeof readToken!=="string"||!readToken||!Array.isArray(files)||files.length<1||files.length>16||new Set(files).size!==files.length||!files.every(safe))throw Error("invalid writer scope");
- const allowed=new Set(files);
+export function githubWriter({token,readToken,files,newFiles=[],fetcher=fetch}){
+ if(typeof token!=="string"||!token||typeof readToken!=="string"||!readToken||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||![...files,...newFiles].every(safe))throw Error("invalid writer scope");
+ const allowed=new Set([...files,...newFiles]), additions=new Set(newFiles);
  const request=async(method,path,body,credential=token)=>{
   const res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+credential,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(!res.ok||!res.body)throw Error("GitHub operation refused: "+res.status);
@@ -28,16 +28,21 @@ export function githubWriter({token,readToken,files,fetcher=fetch}){
   const read=githubReader({token:readToken,repo:repo.name,commit:repo.commit,fetcher});
   const tree=[];
   for(const [path,content] of entries){
-   const original=await read({kind:"repo.read",repo:repo.name,commit:repo.commit,path});
-   if(original===content)throw Error("no-op replacement");
+   const isNew=additions.has(path),parts=path.split("/");
    let sha=base.tree.sha,entry;
-   for(const part of path.split("/")){
+   for(let i=0;i<parts.length;i++){
     const t=await get("/git/trees/"+sha);
     if(t.sha!==sha||t.truncated||!Array.isArray(t.tree))throw Error("invalid tree");
-    entry=t.tree.find(e=>e.path===part);if(!entry||!SHA.test(entry.sha))throw Error("invalid file");
+    entry=t.tree.find(e=>e.path===parts[i]);
+    if(i===parts.length-1&&isNew){if(entry)throw Error("new file already exists");break;}
+    if(!entry||!SHA.test(entry.sha))throw Error("invalid file");
+    if(i<parts.length-1&&(entry.type!=="tree"||entry.mode!=="040000"))throw Error("parent is not a directory");
     sha=entry.sha;
    }
+   if(isNew){tree.push({path,mode:"100644",type:"blob",content});continue;}
    if(entry.type!=="blob"||!["100644","100755"].includes(entry.mode))throw Error("not a regular file");
+   const original=await read({kind:"repo.read",repo:repo.name,commit:repo.commit,path});
+   if(original===content)throw Error("no-op replacement");
    tree.push({path,mode:entry.mode,type:"blob",content});
   }
   fresh();await assertBase();
