@@ -24,7 +24,9 @@ test("unique revision and claim survive restart",t=>{
   try {
     assert.equal(db.get(plan.name).state,"reserved");
     assert.throws(()=>db.reserve(plan,claim,now));
-    assert.throws(()=>db.reserve({...plan,name:"sesh-"+"d".repeat(64)},{...claim,claim_id:6},now));
+    const other={...claim,claim_id:6};
+    assert.throws(()=>db.reserve(planRun(other,plan.repo,now),other,now));
+    assert.throws(()=>db.reserve({...plan,name:"sesh-"+"d".repeat(64)},claim,now));
     assert.equal(db.unresolved().length,1);
   }finally{db.close();}
 });
