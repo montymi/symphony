@@ -19,9 +19,10 @@ export function approvedTicket(item){
    task:item.title+"\n\n"+item.description});
 }
 
-export function checkAdmission(admission,binding,repo){
+export function checkAdmission(admission,binding,repo,fileScopeHash){
  if(!admission||admission.ticketId!==binding.ticketId||admission.revision!==binding.revision||
     admission.textHash!==binding.textHash||admission.repo!==repo.name||admission.commit!==repo.commit||
+    admission.fileScopeHash!==fileScopeHash||
     typeof admission.subject!=="string"||!admission.subject||admission.subject.length>200||
     admission.userAuthorized!==true||admission.serviceAuthorized!==true||
     !SHA.test(repo.commit)||repo.name!=="montymi/sesh")throw Error("run admission refused");
@@ -43,15 +44,21 @@ export function checkAdmission(admission,binding,repo){
  throw Error("Ariadne entitlement unknown or required integration unavailable");
 }
 
-export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,execute=executeApproved,...runtime}){
+export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],execute=executeApproved,...runtime}){
  const item=await readTicket();
  if(item?.status!=="ready")return {status:"not_ready"};
  const binding=approvedTicket(item);
+ if(!Array.isArray(files)||!Array.isArray(newFiles)||!files.length||files.length+newFiles.length>16||
+    new Set([...files,...newFiles]).size!==files.length+newFiles.length||
+    [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f\x7f]/.test(p)))
+   throw Error("invalid admitted file scope");
+ const scope=Object.freeze({files:Object.freeze([...files].sort()),newFiles:Object.freeze([...newFiles].sort())});
+ const fileScopeHash=hash(JSON.stringify(scope));
  // Revalidate the real user and service policy immediately before claiming.
- const evidence=checkAdmission(await admit(binding,repo),binding,repo);
- const digest=hash(JSON.stringify(evidence));
+ const evidence=checkAdmission(await admit(binding,repo,{...scope,fileScopeHash}),binding,repo,fileScopeHash);
+ const digest=hash(JSON.stringify({evidence,fileScopeHash}));
  const {context,...metadata}=evidence;
- const recorded=JSON.stringify({...metadata,...(context?{contextHash:hash(context)}:{})});
+ const recorded=JSON.stringify({...metadata,fileScopeHash,...(context?{contextHash:hash(context)}:{})});
  const nonce=store.prepareClaim({ticketId:binding.ticketId,revision:binding.revision,
    textHash:binding.textHash,repo:repo.name,commit:repo.commit,admissionDigest:digest,evidence:recorded});
  const claim=await claimTicket({...binding,nonce});
@@ -59,5 +66,5 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,exec
     claim.ready_revision!==binding.revision||claim.text_hash!==binding.textHash||claim.nonce!==nonce)
    throw Error("claim response binding refused");
  // Only verified architecture context reaches the worker. It is not approval text.
- return execute({...runtime,store,claim,repo,task:binding.task,architecture:evidence});
+ return execute({...runtime,store,claim,repo,files:scope.files,newFiles:scope.newFiles,task:binding.task,architecture:evidence});
 }
