@@ -13,7 +13,7 @@ defmodule StyxBootstrap.MarathonSmoke do
                  retry: false, redirect: false, decode_body: false, receive_timeout: 15_000, connect_options: [timeout: 5_000],
                  into: fn {:data, chunk}, {req, resp} ->
                    body = if is_binary(resp.body), do: resp.body, else: ""
-                   if byte_size(body) + byte_size(chunk) > 16_384 do
+                   if resp.body == :too_large or byte_size(body) + byte_size(chunk) > 16_384 do
                      {:halt, {req, %{resp | body: :too_large}}}
                    else
                      {:cont, {req, %{resp | body: body <> chunk}}}
