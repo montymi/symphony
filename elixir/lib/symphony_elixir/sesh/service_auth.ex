@@ -92,8 +92,10 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
       not Enum.all?(grants, &allowed_grant?/1) ->
         {:error, :unexpected_styx_grants}
 
-      length(projects) != length(apps) or length(Enum.uniq(projects)) != length(projects) or
-          not Enum.all?(projects, &digits?/1) ->
+      length(projects) != length(apps) ->
+        {:error, :unexpected_styx_grants}
+
+      length(Enum.uniq(projects)) != length(projects) or not Enum.all?(projects, &digits?/1) ->
         {:error, :invalid_styx_audience}
 
       true ->
