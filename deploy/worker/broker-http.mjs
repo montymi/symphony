@@ -1,4 +1,5 @@
 import {createServer} from "node:https";
+import {createServer as createHttpServer} from "node:http";
 import {randomBytes} from "node:crypto";
 import {normalizeChat} from "./chat-contract.mjs";
 const MAX_BODY=131072;
@@ -45,6 +46,12 @@ export function brokerHandler({store,readFile,infer}){
       if(!res.headersSent)send(res,403,{error:"refused"});
     }
   };
+}
+// Only for a loopback listener behind trusted platform TLS termination.
+export function createLoopbackBroker(deps){
+  const server=createHttpServer(brokerHandler(deps));
+  server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=24;
+  return server;
 }
 export function createBrokerServer(tls,deps){
   if(!tls?.key||!tls?.cert)throw Error("TLS required");

@@ -46,7 +46,11 @@ export function openRunStore(path) {
       PRIMARY KEY(run_name,request_id)
     ) STRICT;`);
   db.exec("PRAGMA foreign_keys=ON");
-  db.exec(`CREATE TABLE IF NOT EXISTS spend_limits (
+  db.exec(`CREATE TABLE IF NOT EXISTS broker_file_scope (
+    run_name TEXT NOT NULL REFERENCES runs(name), path TEXT NOT NULL,
+    PRIMARY KEY(run_name,path)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS spend_limits (
     run_name TEXT PRIMARY KEY REFERENCES runs(name), remaining_microdollars INTEGER NOT NULL CHECK(remaining_microdollars>=0)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS spend_reservations (
@@ -99,6 +103,7 @@ export function openRunStore(path) {
          limits.models.some(m=>typeof m!=="string"||!m||m.length>128)||
          !integer(limits.maxOutputTokens,100000)||!integer(limits.totalUnits,10000000)||
          !integer(limits.reads,10000)||!integer(limits.calls,10000)) throw Error("invalid broker limits");
+      if(limits.files!==undefined&&(!Array.isArray(limits.files)||limits.files.length<1||limits.files.length>16||new Set(limits.files).size!==limits.files.length||limits.files.some(p=>typeof p!=="string"||!p||p.length>512)))throw Error("invalid file scope");
       const token=randomBytes(32).toString("hex");
       const digest=createHash("sha256").update(token).digest("hex");
       return transaction(()=>{
@@ -106,6 +111,7 @@ export function openRunStore(path) {
         if(!run||run.state!=="running"||now>=run.expires_at-30000||now<run.updated_at) throw Error("broker denied");
         db.prepare("INSERT INTO broker_grants VALUES(?,?,?,?,?,?,?,0)")
           .run(name,digest,JSON.stringify(limits.models),limits.maxOutputTokens,limits.totalUnits,limits.reads,limits.calls);
+        if(limits.files)for(const path of limits.files)db.prepare("INSERT INTO broker_file_scope VALUES(?,?)").run(name,path);
         return token;
       });
     },
@@ -123,7 +129,11 @@ export function openRunStore(path) {
              repo:run.repo,commit:run.commit_sha,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
           throw Error("broker denied");
         let units=0,reads=0,calls=0,chat;
-        if(request.kind==="repo.read") reads=1;
+        if(request.kind==="repo.read") {
+          const count=db.prepare("SELECT COUNT(*) AS n FROM broker_file_scope WHERE run_name=?").get(run.name).n;
+          if(count&&!db.prepare("SELECT 1 FROM broker_file_scope WHERE run_name=? AND path=?").get(run.name,request.path))throw Error("file scope denied");
+          reads=1;
+        }
         else {
           // Input bytes plus output ceiling are conservative work units, not billing tokens.
           if(request.chat!==undefined){
