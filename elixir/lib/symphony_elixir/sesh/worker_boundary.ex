@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Sesh.WorkerBoundary do
   The inherited local/SSH runner is not an isolated runtime. No flag, ticket
   field, or model output may authorize Sesh execution through that runner.
   """
+  @spec authorize(term(), term()) :: :ok | {:error, :isolated_worker_not_connected}
   def authorize("sesh", _issue), do: {:error, :isolated_worker_not_connected}
   def authorize(_, %{identifier: "SESH-" <> _}), do: {:error, :isolated_worker_not_connected}
 
