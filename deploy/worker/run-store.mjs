@@ -74,6 +74,10 @@ export function openRunStore(path) {
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS admission_statements (
+    statement_id TEXT PRIMARY KEY CHECK(length(statement_id)=32), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
