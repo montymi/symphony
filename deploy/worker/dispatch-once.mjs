@@ -50,8 +50,10 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,exec
  // Revalidate the real user and service policy immediately before claiming.
  const evidence=checkAdmission(await admit(binding,repo),binding,repo);
  const digest=hash(JSON.stringify(evidence));
+ const {context,...metadata}=evidence;
+ const recorded=JSON.stringify({...metadata,...(context?{contextHash:hash(context)}:{})});
  const nonce=store.prepareClaim({ticketId:binding.ticketId,revision:binding.revision,
-   textHash:binding.textHash,repo:repo.name,commit:repo.commit,admissionDigest:digest});
+   textHash:binding.textHash,repo:repo.name,commit:repo.commit,admissionDigest:digest,evidence:recorded});
  const claim=await claimTicket({...binding,nonce});
  if(claim?.service!=="symphony"||claim.id!==binding.ticketId||
     claim.ready_revision!==binding.revision||claim.text_hash!==binding.textHash||claim.nonce!==nonce)
