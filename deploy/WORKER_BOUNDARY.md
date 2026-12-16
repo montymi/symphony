@@ -15,3 +15,7 @@ The trusted controller must authenticate the Sesh claim receipt (ticket, claim I
 The broker policy is a pure authorization function for an authenticated run record. Repository access is limited to the bound repository and exact commit, model inference to an approved model and output ceiling. Reject arbitrary URLs, writes, merge, deploy and claim/submit. A production broker still needs authenticated run-bound requests, cumulative input/output and monetary budgets, path/symlink resolution, request-size limits, provider credentials, audit, revocation, and a trusted patch-to-PR flow. No network allowlist or provider credential is installed by this change. The worker must not receive a Sesh nonce, Styx JWT or cloud control-plane token. The existing dispatch fence remains active.
 
 Tests: `node --test deploy/worker/*.test.mjs`. Do not enable autonomous execution merely because these unit tests pass.
+
+## Durable run reservations
+
+`openRunStore` uses SQLite WAL, FULL synchronous writes and BEGIN IMMEDIATE transactions with unique ticket/revision and claim IDs. It verifies the canonical plan binding, rejects stale transitions, and persists unresolved startup/stop states across restarts. Requires Node 22.13+ and a dedicated private persistent local directory on the trusted controller. Do not mount the identity volume into workers. This is not yet deployed or connected to the production scheduler; provider reconciliation and durable broker budgets remain outstanding. A stopped state is not a deletion attestation.
