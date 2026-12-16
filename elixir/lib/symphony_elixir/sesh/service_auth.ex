@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   @key "/identity/styx/private.pem"
   @envs ~w(STYX_SERVICE_USER_ID STYX_SERVICE_KEY_ID STYX_GATEWAY_PROJECT_ID)
 
+  @spec token() :: {:ok, String.t()} | {:error, term()}
   def token do
     with {:ok, [user, kid, gateway]} <- config(),
          {:ok, key} <- read_key(),
@@ -36,6 +37,7 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   end
 
   @doc false
+  @spec assertion(String.t(), String.t(), term(), integer()) :: String.t()
   def assertion(user, kid, key, now) do
     header = encode(%{alg: "RS256", typ: "JWT", kid: kid})
     claims = encode(%{iss: user, sub: user, aud: @issuer, iat: now, exp: now + 300})
@@ -77,6 +79,7 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   end
 
   @doc false
+  @spec validate_grants(term()) :: {:ok, [String.t()]} | {:error, atom()}
   def validate_grants(%{"service" => "symphony", "grants" => [%{"app_id" => "sesh", "verbs" => verbs}], "audiences" => [project]})
       when is_list(verbs) do
     # Hades replaces the entire service/app grant. Accept only the exact
