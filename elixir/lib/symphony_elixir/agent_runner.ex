@@ -6,6 +6,7 @@ defmodule SymphonyElixir.AgentRunner do
   require Logger
   alias SymphonyElixir.Codex.AppServer
   alias SymphonyElixir.{Config, PromptBuilder, Tracker, Workspace}
+  alias SymphonyElixir.Sesh.WorkerBoundary
   alias SymphonyElixir.Tracker.Issue
 
   @type worker_host :: String.t() | nil
@@ -22,7 +23,7 @@ defmodule SymphonyElixir.AgentRunner do
   def run(issue, codex_update_recipient \\ nil, opts \\ []) do
     # Sesh must never fall through to the inherited local/SSH worker path.
     # A separately provisioned runtime is not yet connected to this runner.
-    case SymphonyElixir.Sesh.WorkerBoundary.authorize(Config.settings!().tracker.kind, issue) do
+    case WorkerBoundary.authorize(Config.settings!().tracker.kind, issue) do
       :ok -> run_authorized(issue, codex_update_recipient, opts)
       {:error, reason} -> raise RuntimeError, "Agent dispatch refused: #{reason}"
     end
