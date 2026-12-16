@@ -48,7 +48,7 @@ defmodule SymphonyElixirWeb.DashboardLive do
               Symphony Observability
             </p>
             <h1 class="hero-title">
-              Execution score
+              Operations Dashboard
             </h1>
             <p class="hero-copy">
               Live execution intervals and observed runtime state.
