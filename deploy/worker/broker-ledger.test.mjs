@@ -102,8 +102,11 @@ test("run-bound OpenAI endpoint preserves completion and refuses unsupported req
  assert.equal((await call(handler,token,{...body,max_tokens:11},url)).status,403);
  assert.equal((await call(handler,token,{...body,base_url:"https://example.com"},url)).status,403);
  assert.equal((await call(handler,token,body,"/runs/sesh-"+"a".repeat(64)+"/v1/chat/completions")).status,403);
+ assert.equal((await call(handler,token,{...body,max_completion_tokens:10},url)).status,403);
+ const {max_tokens,...rest}=body;
+ assert.equal((await call(handler,token,{...rest,max_completion_tokens:11},url)).status,403);
  assert.deepEqual((await call(handler,token,body,url)).body,completion);
- assert.deepEqual((await call(handler,token,body,url)).body,completion);
+ assert.deepEqual((await call(handler,token,{...rest,max_completion_tokens:10},url)).body,completion);
  assert.equal((await call(handler,token,body,url)).status,403);
  assert.equal(count,2);
 });
