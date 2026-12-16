@@ -1,6 +1,6 @@
 # Charon admission statement, `symphony.admission/1`
 
-Status: the Symphony VERIFIER is implemented (`deploy/worker/admission-statement.mjs`,
+Status (updated in place; the type string stays `symphony.admission/1`, nothing was ever signed in production): the Symphony VERIFIER is implemented (`deploy/worker/admission-statement.mjs`,
 `admission-adapter.mjs`). The PRODUCER does not exist. Charon/Hades does not sign these statements
 yet, and Sesh does not yet trigger signing when the owner marks ticket #30 ready. Until both are
 built and a key is pinned, the `admit` seam keeps refusing with `admission_not_configured`.
@@ -55,7 +55,8 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
 | `ticket` | `{id:30, ready_revision:int>=1, text_hash:"sha256:<64hex>"}` approved revision and text hash |
 | `repo` | `"montymi/sesh"` |
 | `base_commit` | exact 40 hex commit SHA |
-| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})`, max 16 safe paths in total, exactly as `dispatchOnce` computes it |
+| `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, exactly those two keys: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
+| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
 | `service` | `{id:"symphony", styx_subject:"404153149151043513", grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]}`, grants exactly this sorted list |
 | `user_authorized` | `true` only if the initiating user is entitled to Sesh and `montymi/sesh` now |
 | `service_authorized` | `true` only if Symphony's grants cover this exact repo, commit and file scope now |
@@ -77,11 +78,35 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
   Charon must emit `unknown` (or not sign at all) for any Ariadne or service-integration failure; it must
   never downgrade a failure into one of the negative decisions.
 
+## Scope rules
+
+Per-ticket scope is part of the signed statement; Symphony's environment carries no per-ticket value
+(any `SYMPHONY_SCOPE_*` variable refuses startup with `invalid_scope_config`). The invariants are the
+same in Symphony (`deploy/worker/scope-policy.mjs`) and Hades (the signer refuses to sign a scope that
+breaks them):
+
+- `repo` is exactly `montymi/sesh`; `base_commit` is the exact 40 hex SHA the scope was resolved at.
+- At most 16 paths in total (`files` plus `newFiles`), at least one in `files`.
+- Each path: relative, at most 512 bytes, `/`-separated segments, each segment matching
+  `[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*` and not ending in `.` (so no dotfiles, `.`/`..`, wildcards, spaces, `\`, `%`,
+  control or non-ASCII characters).
+- No duplicates, including case-insensitive collisions; no path that is also a directory of another path.
+- DENY list (checked first): any path segment equal (case-insensitively) to `.git`, `.github`, `.claude` or
+  `.ssh`; a basename starting with `.env`, or equal to `.npmrc` or `.netrc`; a basename ending in `.pem` or
+  `.key`. Lockfiles are not denied.
+- `scope` has exactly the keys `files` and `newFiles`, both arrays of strings, both sorted.
+
+Refusal codes: a missing `scope`, extra keys, wrong types or unsorted lists are `admission_statement_invalid`;
+a scope that breaks a rule above, or whose recomputed hash differs from `file_scope_hash`, is
+`admission_scope_invalid`.
+
 ## Verifier checks, in order
 
 size, strict envelope, `alg`, pinned `kid`, signature, canonical bytes, schema and exact keys, then:
-ticket id/revision/text hash against the live re-read ticket; `repo` and `base_commit` against the
-controller scope; `file_scope_hash` against a hash recomputed from the controller-resolved paths;
+scope rules and the `file_scope_hash` recomputation (above); ticket id/revision/text hash against the live
+re-read ticket; `repo` and `base_commit` against the controller scope, which is itself taken from this
+verified statement by the scope seam (read without consuming it: same checks except the replay burn);
+`file_scope_hash` against a hash recomputed from the controller-resolved paths;
 `initiating_subject`; service id, Styx subject and exact grants; `service_authorized`,
 `user_authorized`; `issued_at <= now + 30s` and `now < expires_at`; Ariadne mapping; and last,
 persisted single-use consumption of `statement_id` in the run store (`admission_statements`, SQLite).
@@ -112,8 +137,8 @@ implementation (statements stored in the run store): `docs/contracts/admission-d
 
 Hades/Charon: hold the Ed25519 signing key; on the owner's ready action (and only then) resolve the
 user's Sesh and repo entitlement, Symphony's service grants, and the Ariadne decision, read
-`ready_revision`/`text_hash` from Sesh, receive the exact `base_commit` and file scope hash from the
-operator-owned scope resolution (which is itself an unbuilt seam), then sign and deliver the file.
+`ready_revision`/`text_hash` from Sesh, take the exact `base_commit` and file scope from the owner-approved
+proposal (the owner approved these fields; they are signed into `scope`), check the scope rules above, then sign and deliver the file.
 Sesh: expose the approved `ready_revision` and `text_hash` and call Charon on the ready transition.
 Statement lifetime must be at most 30 minutes, so the scope and entitlement are fresh.
 

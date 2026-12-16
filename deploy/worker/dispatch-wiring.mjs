@@ -3,6 +3,7 @@
 import {createBridgeClient,SECRET_RE} from "./bridge-client.mjs";
 import {admissionSeamFromEnv} from "./admission-adapter.mjs";
 import {createDispatcher,createDispatchServer} from "./dispatch-bridge.mjs";
+import {SeamError} from "./dispatch-seams.mjs";
 import {createScopeSeam,hasScopeEnv} from "./scope-resolver.mjs";
 import {createRuntimeSeam,hasRuntimeEnv} from "./runtime-seam.mjs";
 import {createValidationSeam,hasValidationEnv} from "./validation-seam.mjs";
@@ -20,12 +21,15 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
  try{
   const secret=env.SYMPHONY_BRIDGE_SECRET;
   const client=createBridgeClient({url:"http://127.0.0.1:"+elixir,secret,...(fetcher?{fetcher}:{})});
-  // An explicitly injected seam always wins. Absent SYMPHONY_SCOPE_* leaves the fail-closed scope default;
-  // present-but-invalid scope config refuses startup (never a partial or guessed scope).
-  // Admission has a real verifier; absent pinned keys it stays admission_not_configured.
+  // Per-ticket scope lives in the signed admission statement, never in the environment: a leftover
+  // SYMPHONY_SCOPE_* variable is a stale pin that could silently disagree, so startup refuses.
+  if(hasScopeEnv(env))throw new SeamError("invalid_scope_config");
+  // An explicitly injected seam always wins. Admission has a real verifier; absent pinned keys it stays
+  // admission_not_configured. The scope seam reads the repo, commit and file scope from that verifier's
+  // verified (not consumed) statement, so it exists exactly when admission is configured from the environment.
   const injected=seams&&typeof seams==="object";
   const admission=injected&&seams.admission===undefined?admissionSeamFromEnv({env,store,log}):undefined;
-  const scope=injected&&seams.scope===undefined&&hasScopeEnv(env)?createScopeSeam({env}):undefined;
+  const scope=admission&&seams.scope===undefined?createScopeSeam({reader:admission}):undefined;
   // Same rule for validation and runtime: injected wins, absent config stays fail-closed, invalid config refuses startup.
   const sdk=loadSandbox?{loadSandbox}:{};
   const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,...sdk}):undefined;

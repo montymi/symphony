@@ -55,6 +55,24 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
   if (!(keys instanceof Map) || !keys.size || typeof ownerSubject !== "string" || !ownerSubject || ownerSubject.length > 200 ||
       typeof fetchStatement !== "function" || typeof store?.consumeAdmissionStatement !== "function" ||
       !Number.isSafeInteger(skewSeconds) || skewSeconds < 0 || skewSeconds > 120) throw new AdmissionError("admission_config_invalid");
+  // The signed statement for exactly this live binding, verified (pinned key, strict schema, owner
+  // subject, ticket binding, time window, policy-clean scope) WITHOUT consuming it. The scope seam
+  // takes the per-ticket repo, commit and file scope from here. Consumption stays in admit().
+  async function readStatement(binding) {
+    if (!binding || binding.ticketId !== 30 || !Number.isSafeInteger(binding.revision) || binding.revision < 1 || !/^sha256:[0-9a-f]{64}$/.test(binding.textHash))
+      fail("admission_binding_mismatch");
+    let raw;
+    try { raw = await fetchStatement({ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash}); }
+    catch (e) { throw e instanceof AdmissionError ? e : new AdmissionError("admission_statement_missing"); }
+    const s = verifyEnvelope(raw,keys);
+    if (s.ticket.id !== binding.ticketId || s.ticket.ready_revision !== binding.revision || s.ticket.text_hash !== binding.textHash ||
+        s.initiating_subject !== ownerSubject) fail("admission_binding_mismatch");
+    const t = now();
+    if (!Number.isSafeInteger(t)) fail("admission_clock_invalid");
+    if (t + skewSeconds < s.issued_at) fail("admission_not_yet_valid");
+    if (t >= s.expires_at) fail("admission_expired");
+    return s;
+  }
   async function admit(binding,repo,scope) {
     if (!binding || !repo || !scope || binding.ticketId !== 30 || repo.name !== REPO || !SHA.test(repo.commit) ||
         !Array.isArray(scope.files) || !Array.isArray(scope.newFiles) || scope.files.length < 1 || scope.files.length + scope.newFiles.length > 16)
@@ -62,22 +80,13 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     // Recompute the file-scope hash exactly as dispatchOnce does; never trust the passed-in value alone.
     const fileScopeHash = sha(JSON.stringify({files:[...scope.files].sort(),newFiles:[...scope.newFiles].sort()}));
     if (scope.fileScopeHash !== fileScopeHash) fail("admission_binding_mismatch");
-    let raw;
-    try { raw = await fetchStatement({ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash}); }
-    catch (e) { throw e instanceof AdmissionError ? e : new AdmissionError("admission_statement_missing"); }
-    const s = verifyEnvelope(raw,keys);
-    // Exact bound-field match against the live re-read ticket and the controller's own scope.
-    if (s.ticket.id !== binding.ticketId || s.ticket.ready_revision !== binding.revision || s.ticket.text_hash !== binding.textHash ||
-        s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash || s.initiating_subject !== ownerSubject)
-      fail("admission_binding_mismatch");
+    const s = await readStatement(binding);
+    // Exact bound-field match against the controller's own scope (the ticket binding was checked on read).
+    if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash) fail("admission_binding_mismatch");
     if (s.service.id !== SERVICE_ID || s.service.styx_subject !== SERVICE_STYX_SUBJECT ||
         s.service.grants.length !== REQUIRED_GRANTS.length || !s.service.grants.every((g,i) => g === REQUIRED_GRANTS[i]) ||
         s.service_authorized !== true) fail("admission_service_denied");
     if (s.user_authorized !== true) fail("admission_user_denied");
-    const t = now();
-    if (!Number.isSafeInteger(t)) fail("admission_clock_invalid");
-    if (t + skewSeconds < s.issued_at) fail("admission_not_yet_valid");
-    if (t >= s.expires_at) fail("admission_expired");
     const a = s.ariadne;
     let ariadne;
     if (a.decision === "entitled") {
@@ -90,13 +99,13 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     } else fail("admission_ariadne_unknown");
     // Single use, persisted. Last step: only a fully verified statement is ever consumed.
     let first;
-    try { first = store.consumeAdmissionStatement({statementId:s.statement_id,ticketId:binding.ticketId,revision:binding.revision,expiresAt:s.expires_at},t); }
+    try { first = store.consumeAdmissionStatement({statementId:s.statement_id,ticketId:binding.ticketId,revision:binding.revision,expiresAt:s.expires_at},now()); }
     catch { return fail("admission_replay_store_failed"); }
     if (first !== true) fail("admission_replayed");
     return {ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash,repo:repo.name,commit:repo.commit,
       fileScopeHash,subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
   }
-  return Object.freeze({configured:true,admit});
+  return Object.freeze({configured:true,admit,readStatement});
 }
 
 // ---- operator configuration. Absent keys => undefined => seam stays admission_not_configured ----

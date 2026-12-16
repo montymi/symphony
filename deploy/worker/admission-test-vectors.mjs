@@ -29,6 +29,7 @@ export function payload(over = {}) {
     type:STATEMENT_TYPE, statement_id:"0123456789abcdef0123456789abcdef", issuer:"charon", audience:"symphony",
     initiating_subject:BASE.owner, ticket:{id:30,ready_revision:BASE.revision,text_hash:BASE.textHash},
     repo:"montymi/sesh", base_commit:BASE.commit, file_scope_hash:scopeHash(BASE.files,BASE.newFiles),
+    scope:{files:[...BASE.files].sort(),newFiles:[...BASE.newFiles].sort()},
     service:{id:"symphony",styx_subject:SERVICE_STYX_SUBJECT,grants:[...REQUIRED_GRANTS]},
     user_authorized:true, service_authorized:true,
     ariadne:{decision:"entitled",source_verified:false,snapshot:"snap-1",as_of:BASE.commit,queries:[...REQUIRED_QUERIES],context:"architecture context"},
@@ -42,6 +43,11 @@ export function envelope(p,key=testKey("test-1"),{kid=key.kid,raw,mutateSig}={})
   if (mutateSig) sig = mutateSig(sig);
   return JSON.stringify({alg:"Ed25519",kid,payload:b64uEncode(bytes),sig:b64uEncode(sig)});
 }
+
+// Payload whose file_scope_hash is consistent with the (possibly invalid) scope given, so only the scope rules are exercised.
+export const scoped = (files,newFiles) =>
+  payload({scope:{files,newFiles},file_scope_hash:scopeHash(files,newFiles)});
+export const withoutKey = (p,k) => { const {[k]:_,...rest} = p; return rest; };
 
 export function generate() {
   const k1 = testKey("test-1"), k2 = testKey("test-2"), other = testKey("unpinned-3");
@@ -62,6 +68,17 @@ export function generate() {
     c("ttl_too_long","admission_statement_invalid",envelope(payload({expires_at:NOW+3000}))),
     c("stale_revision","admission_binding_mismatch",envelope(payload({ticket:{id:30,ready_revision:BASE.revision-1,text_hash:BASE.textHash}}))),
     c("service_denied","admission_service_denied",envelope(payload({service_authorized:false}))),
+    c("scope_missing","admission_statement_invalid",envelope(withoutKey(payload(),"scope"))),
+    c("scope_hash_mismatch","admission_scope_invalid",envelope(payload({scope:{files:["lib/a.ex","lib/c.ex"],newFiles:["lib/new.ex"]}}))),
+    c("scope_denied_path","admission_scope_invalid",envelope(scoped([".github/workflows/ci.yml","lib/a.ex"],[]))),
+    c("scope_denied_secret_file","admission_scope_invalid",envelope(scoped(["lib/a.ex"],["deploy/server.pem"]))),
+    c("scope_duplicate_paths","admission_scope_invalid",envelope(scoped(["lib/a.ex","lib/a.ex"],[]))),
+    c("scope_too_many_paths","admission_scope_invalid",envelope(scoped(Array.from({length:17},(_,i)=>"lib/f"+String(i).padStart(2,"0")+".ex"),[]))),
+    c("scope_unsorted_files","admission_statement_invalid",envelope(payload({scope:{files:["lib/b.ex","lib/a.ex"],newFiles:["lib/new.ex"]}}))),
+    c("scope_unsorted_new_files","admission_statement_invalid",envelope(scoped(["lib/a.ex"],["lib/z.ex","lib/y.ex"]))),
+    c("scope_extra_key","admission_statement_invalid",envelope(payload({scope:{files:[...BASE.files],newFiles:[...BASE.newFiles],extra:[]}}))),
+    c("scope_no_files","admission_statement_invalid",envelope(scoped([],["lib/new.ex"]))),
+    c("repo_not_sesh","admission_binding_mismatch",envelope(payload({repo:"montymi/other"}))),
     c("extra_field","admission_statement_invalid",envelope(payload({extra:"x"}))),
     c("duplicate_key","admission_duplicate_key",envelope(null,k1,{raw:Buffer.from(canonicalize(payload()).replace('"issuer":"charon"','"issuer":"charon","issuer":"charon"'),"utf8")})),
     c("non_canonical_whitespace","admission_statement_not_canonical",envelope(null,k1,{raw:Buffer.from(canonicalize(payload()).replace(',"audience"',', "audience"'),"utf8")}))
