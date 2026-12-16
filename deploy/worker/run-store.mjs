@@ -74,6 +74,10 @@ export function openRunStore(path) {
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS admission_statements (
+    statement_id TEXT PRIMARY KEY CHECK(length(statement_id)=32), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -275,6 +279,17 @@ export function openRunStore(path) {
     },
     revokeBroker(name) {
       return transaction(()=>db.prepare("UPDATE broker_grants SET revoked=1 WHERE run_name=?").run(name).changes===1);
+    },
+    // Single-use Charon admission statement ids (epoch seconds). true only for the first consumption.
+    consumeAdmissionStatement({statementId,ticketId,revision,expiresAt},now=Math.floor(Date.now()/1000)) {
+      if(typeof statementId!=="string"||!/^[0-9a-f]{32}$/.test(statementId)||!Number.isSafeInteger(ticketId)||ticketId<1||
+         !Number.isSafeInteger(revision)||revision<1||!Number.isSafeInteger(expiresAt)||!Number.isSafeInteger(now))throw Error("invalid admission statement");
+      return transaction(()=>{
+        db.prepare("DELETE FROM admission_statements WHERE expires_at<?").run(now-86400);
+        if(db.prepare("SELECT 1 FROM admission_statements WHERE statement_id=?").get(statementId))return false;
+        db.prepare("INSERT INTO admission_statements VALUES(?,?,?,?,?)").run(statementId,ticketId,revision,expiresAt,now);
+        return true;
+      });
     },
     get,
     unresolved() {return db.prepare("SELECT * FROM runs WHERE state!='stopped' ORDER BY updated_at").all();},
