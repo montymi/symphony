@@ -70,6 +70,11 @@ defmodule SymphonyElixir.Sesh.Execution do
           when is_map(result) ->
             {:ok, result}
 
+          # A 200 that does not match the exact receipt may still mean the write
+          # happened: never report it as a clean refusal.
+          {:ok, %{status: 200}} ->
+            {:error, :sesh_transport_uncertain}
+
           {:ok, %{status: status}} ->
             {:error, {:sesh_refused, status}}
 

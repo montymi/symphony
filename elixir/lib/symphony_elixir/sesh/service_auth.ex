@@ -22,10 +22,15 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
 
   defp digits?(v), do: is_binary(v) and Regex.match?(~r/^\d{1,32}$/, v)
 
+  # Operator-controlled application config only; never read from the environment.
+  defp key_path, do: Application.get_env(:symphony_elixir, :styx_key_path, @key)
+
   defp read_key do
-    with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(@key),
+    path = key_path()
+
+    with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
          true <- Bitwise.band(mode, 0o777) == 0o600,
-         {:ok, pem} <- File.read(@key),
+         {:ok, pem} <- File.read(path),
          [entry] <- :public_key.pem_decode(pem) do
       {:ok, :public_key.pem_entry_decode(entry)}
     else
