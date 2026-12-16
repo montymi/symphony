@@ -19,7 +19,7 @@ export function normalizeChat(value){
      if(!Array.isArray(m.tool_calls)||!m.tool_calls.length||m.tool_calls.length>16)throw Error("invalid calls");
      for(const c of m.tool_calls){
       if(!keys(c,["id","type","function"])||!id(c.id)||seen.has(c.id)||c.type!=="function"||!keys(c.function,["name","arguments"])||!name(c.function.name)||typeof c.function.arguments!=="string")throw Error("invalid call");
-      JSON.parse(c.function.arguments);pending.add(c.id);seen.add(c.id);
+      const args=JSON.parse(c.function.arguments);if(!args||typeof args!=="object"||Array.isArray(args))throw Error("invalid arguments");pending.add(c.id);seen.add(c.id);
      }
     }
    }
@@ -30,7 +30,7 @@ export function normalizeChat(value){
   if(!Array.isArray(value.tools)||value.tools.length>32)throw Error("invalid tools");
   const names=new Set();
   for(const t of value.tools){
-   if(!keys(t,["type","function"])||t.type!=="function"||!keys(t.function,["name","description","parameters","strict"])||!name(t.function.name)||names.has(t.function.name)||!t.function.parameters||typeof t.function.parameters!=="object")throw Error("invalid tool");
+   if(!keys(t,["type","function"])||t.type!=="function"||!keys(t.function,["name","description","parameters","strict"])||!name(t.function.name)||names.has(t.function.name)||!t.function.parameters||typeof t.function.parameters!=="object"||Array.isArray(t.function.parameters)||(t.function.description!==undefined&&typeof t.function.description!=="string")||(t.function.strict!==undefined&&typeof t.function.strict!=="boolean"))throw Error("invalid tool");
    names.add(t.function.name);
   }
  }
