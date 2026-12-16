@@ -7,13 +7,13 @@ import {openRunStore} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
 import {brokerHandler,createBrokerServer} from "./broker-http.mjs";
 import {Readable} from "node:stream";
-function setup(t){
+function setup(t,totalUnits=20){
  const dir=mkdtempSync(join(tmpdir(),"broker-")),path=join(dir,"runs.sqlite");
  const store=openRunStore(path),now=Date.now();
  const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+120000).toISOString()};
  const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
  store.reserve(plan,claim,now);store.mark("starting",plan.name,"reserved",now);store.mark("running",plan.name,"starting",now);
- const token=store.grantBroker(plan.name,{models:["test"],maxOutputTokens:10,totalUnits:20,reads:2,calls:2},now);
+ const token=store.grantBroker(plan.name,{models:["test"],maxOutputTokens:10,totalUnits,reads:2,calls:2},now);
  const read={runId:plan.name,kind:"repo.read",repo:plan.repo.name,commit:plan.repo.commit,path:"a.txt",requestId:"1".repeat(32)};
  const model={runId:plan.name,kind:"model.infer",model:"test",input:"12345",maxOutputTokens:10,requestId:"2".repeat(32)};
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
@@ -76,4 +76,15 @@ test("monetary reservations are durable, unique and bounded",t=>{
   other.reserveSpend(next,20,now);
   assert.throws(()=>other.grantSpend(plan.name,100,now));
  }finally{other.close();}
+});
+
+test("structured chat charges full serialized message and tool schema budget",t=>{
+ const {store,token,model,now}=setup(t,400);
+ const {input,...base}=model;
+ const chat={messages:[{role:"user",content:"hello"}],tools:[{type:"function",function:{name:"read",parameters:{type:"object"}}}]};
+ const op=store.authorizeBroker(token,{...base,chat},now);
+ assert.deepEqual(op.chat,chat);
+ assert.equal(op.reservedUnits,Buffer.byteLength(JSON.stringify(chat))+10);
+ assert.throws(()=>store.authorizeBroker(token,{...base,chat,input,requestId:"7".repeat(32)},now));
+ assert.throws(()=>store.authorizeBroker(token,{...base,chat:{messages:[{role:"user",content:"x".repeat(400)}]},requestId:"8".repeat(32)},now));
 });
