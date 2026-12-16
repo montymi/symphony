@@ -53,12 +53,24 @@ end
 identity = StyxBootstrap.Identity.init!()
 {:ok, _} = Application.ensure_all_started(:req)
 broker = Port.open({:spawn_executable, "/usr/local/bin/node"}, [:binary, :exit_status, args: ["/app/worker/controller-server.mjs"]])
-receive do
-  {^broker, {:data, "BROKER_LISTENING disabled\n"}} -> IO.puts("BROKER_LISTENING disabled")
-  {^broker, {:exit_status, _}} -> raise "broker startup failed"
-after
-  10_000 -> raise "broker startup timeout"
+# Port output is a byte stream; readiness may arrive in multiple chunks.
+await_ready = fn await_ready, buffer, deadline ->
+  remaining = max(0, deadline - System.monotonic_time(:millisecond))
+  receive do
+    {^broker, {:data, chunk}} ->
+      buffer = buffer <> chunk
+      cond do
+        byte_size(buffer) > 4096 -> raise "broker startup output exceeded limit"
+        "BROKER_LISTENING disabled" in String.split(buffer, "\n", trim: true) and String.ends_with?(buffer, "\n") ->
+          IO.puts("BROKER_LISTENING disabled")
+        true -> await_ready.(await_ready, buffer, deadline)
+      end
+    {^broker, {:exit_status, _}} -> raise "broker startup failed"
+  after
+    remaining -> raise "broker startup timeout"
+  end
 end
+await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
 port = System.fetch_env!("PORT") |> String.to_integer()
 {:ok, _} = Bandit.start_link(plug: {StyxBootstrap.Health, identity}, port: port, ip: {0, 0, 0, 0})
