@@ -51,7 +51,7 @@ defmodule SymphonyElixirWeb.DashboardLive do
               Operations Dashboard
             </h1>
             <p class="hero-copy">
-              Current state, retry pressure, token usage, and orchestration health for the active Symphony runtime.
+              Live execution intervals and observed runtime state.
             </p>
           </div>
 
@@ -78,6 +78,40 @@ defmodule SymphonyElixirWeb.DashboardLive do
           </p>
         </section>
       <% else %>
+        <section class="score" aria-label="Execution score">
+          <div class="score-heading">
+            <h2>Active execution</h2>
+            <span class="mono"><%= Calendar.strftime(@now, "%H:%M:%S UTC") %></span>
+          </div>
+          <p class="muted">Elapsed time on a shared clock. Select a lane for its latest observed event.</p>
+          <%= if @payload.running == [] do %>
+            <p class="empty-state">No active executions. Blocked and retrying work appears below.</p>
+          <% else %>
+            <div class="score-axis"><span>Issue / state</span><span>Earlier <span class="score-now">Now</span></span></div>
+            <details :for={entry <- @payload.running} class="score-lane">
+              <summary>
+                <span class="score-name"><%= entry.issue_identifier %><small><%= entry.state %></small></span>
+                <span class="score-track">
+                  <span class="score-bar" style={"width: #{score_width(entry, @payload.running, @now)}%"}>
+                    <%= format_runtime_seconds(runtime_seconds_from_started_at(entry.started_at, @now)) %>
+                  </span>
+                </span>
+              </summary>
+              <div class="score-evidence">
+                <p>Latest observed event: <%= entry.last_event || "Unavailable" %></p>
+                <p><%= entry.last_message || "No event message available." %></p>
+                <p class="mono"><%= entry.last_event_at || "Event time unavailable" %></p>
+                <a href={"/api/v1/#{entry.issue_identifier}"}>Inspect runtime snapshot</a>
+              </div>
+            </details>
+          <% end %>
+          <div class="score-interruptions">
+            <span>Blocked · <%= @payload.counts.blocked %></span>
+            <span>Retrying · <%= @payload.counts.retrying %></span>
+          </div>
+          <p class="muted">Current snapshot only. Historical events, admission receipts and validation evidence are not inferred.</p>
+        </section>
+
         <section class="metric-grid">
           <article class="metric-card">
             <p class="metric-label">Running</p>
@@ -376,6 +410,17 @@ defmodule SymphonyElixirWeb.DashboardLive do
   end
 
   defp external_issue_url(_url), do: nil
+
+  defp score_width(entry, running, now) do
+    longest =
+      running
+      |> Enum.map(&runtime_seconds_from_started_at(&1.started_at, now))
+      |> Enum.max(fn -> 1 end)
+      |> max(1)
+
+    elapsed = max(0, runtime_seconds_from_started_at(entry.started_at, now))
+    Float.round(elapsed / longest * 100, 2)
+  end
 
   defp completed_runtime_seconds(payload) do
     payload.codex_totals.seconds_running || 0
