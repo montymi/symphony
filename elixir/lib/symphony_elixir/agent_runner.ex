@@ -20,6 +20,15 @@ defmodule SymphonyElixir.AgentRunner do
 
   @spec run(map(), pid() | nil, keyword()) :: :ok | no_return()
   def run(issue, codex_update_recipient \\ nil, opts \\ []) do
+    # Sesh must never fall through to the inherited local/SSH worker path.
+    # A separately provisioned runtime is not yet connected to this runner.
+    case SymphonyElixir.Sesh.WorkerBoundary.authorize(Config.settings!().tracker.kind, issue) do
+      :ok -> run_authorized(issue, codex_update_recipient, opts)
+      {:error, reason} -> raise RuntimeError, "Agent dispatch refused: #{reason}"
+    end
+  end
+
+  defp run_authorized(issue, codex_update_recipient, opts) do
     # The orchestrator owns host retries so one worker lifetime never hops machines.
     worker_host = selected_worker_host(Keyword.get(opts, :worker_host), Config.settings!().worker.ssh_hosts)
 
