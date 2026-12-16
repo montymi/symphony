@@ -1,0 +1,244 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {openRunStore} from "./run-store.mjs";
+import {BridgeError} from "./bridge-client.mjs";
+import {createDispatcher,validatePayload} from "./dispatch-bridge.mjs";
+import {dispatchOnce} from "./dispatch-once.mjs";
+
+const repo={name:"montymi/sesh",commit:"a".repeat(40)};
+const title="Implement edit audit",description="Approved scope only";
+const text_hash="sha256:"+createHash("sha256").update(JSON.stringify([title,description])).digest("hex");
+const payload={id:30,ready_revision:1,text_hash};
+const PR="https://github.com/montymi/sesh/pull/8";
+
+// Models the Elixir side: live ticket plus an idempotent, nonce-bound claim.
+function fakeElixir(){
+ const s={status:"ready",claims:[],submits:[],claimedNonce:null,loseClaimResponse:false,refuseClaim:false,submitOk:true,revision:1,hash:text_hash};
+ s.client={
+  readTicket:async()=>({id:30,session:"Sesh",status:s.status,ready_revision:s.revision,title,description,text_hash:s.hash}),
+  claimTicket:async b=>{
+   s.claims.push(b);
+   if(s.refuseClaim)throw new BridgeError("claim_refused","refused");
+   if(s.claimedNonce&&s.claimedNonce!==b.nonce)throw new BridgeError("claim_refused","refused");
+   s.status="doing";s.claimedNonce=b.nonce;
+   if(s.loseClaimResponse){s.loseClaimResponse=false;throw new BridgeError("bridge_transport","uncertain");}
+   return {service:"symphony",id:30,claim_id:8,ready_revision:b.revision,text_hash:b.textHash,nonce:b.nonce,expires_at:new Date(Date.now()+120000).toISOString()};
+  },
+  submit:async x=>{s.submits.push(x);return s.submitOk;}
+ };
+ return s;
+}
+function setup(t,over={}){
+ const dir=mkdtempSync(join(tmpdir(),"bridge-")),path=join(dir,"runs.sqlite");
+ let store=openRunStore(path);
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
+ const eng=fakeElixir(),events=[],logs=[];
+ const seams={
+  admission:{configured:true,admit:async(b,r,sc)=>{events.push("admit");return {...b,repo:r.name,commit:r.commit,fileScopeHash:sc.fileScopeHash,subject:"owner-1",userAuthorized:true,serviceAuthorized:true,
+   ariadne:{status:"unavailable",reason:"user_not_entitled",sourceVerified:true}}}},
+  scope:{configured:true,resolve:async()=>({repo,files:["a.py"],newFiles:[]})},
+  validation:{configured:true,validate:async()=>{events.push("validate");return true}},
+  runtime:{configured:true,build:async()=>({broker:"https://symphony.montymi.com",limits:{models:["m"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
+   create:async()=>({stop:async()=>events.push("stop")}),
+   launch:async(vm,{config})=>{events.push("launch");return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"answer=2\n"}}},
+   writePR:async()=>{events.push("pr");return PR}})},
+  ...over
+ };
+ const make=(extra={})=>createDispatcher({store,client:eng.client,seams,log:m=>logs.push(m),...extra});
+ return {eng,events,logs,seams,make,get store(){return store},reopen(){store.close();store=openRunStore(path);}};
+}
+const finish=async r=>(await r.done);
+
+test("payload carries only id, revision and hash",()=>{
+ assert.deepEqual(validatePayload(payload),payload);
+ for(const bad of [null,[],"x",{},{...payload,title:"text"},{...payload,id:31},{...payload,ready_revision:0},{...payload,ready_revision:2**31},{...payload,ready_revision:"1"},{...payload,text_hash:"sha256:x"},{id:30,ready_revision:1}])
+  assert.throws(()=>validatePayload(bad),/invalid_payload/);
+});
+
+test("ready notification: live re-read, durable nonce claim, run, PR, submit, lock released",async t=>{
+ const k=setup(t),d=k.make();
+ const r=await d.handle(payload);
+ assert.equal(r.status,"accepted");
+ assert.deepEqual(await r.done,{outcome:"submitted"});
+ assert.deepEqual(k.events,["admit","launch","stop","validate","pr"]);
+ assert.equal(k.eng.claims.length,1);
+ assert.equal(k.eng.claims[0].nonce,k.store.getPreclaim(30,1).nonce);
+ assert.equal(k.eng.submits.length,1);assert.equal(k.eng.submits[0].pr,PR);
+ assert.equal(k.store.unresolved().length,0);
+ assert.deepEqual(k.logs,["SESH_DISPATCH submitted"]);
+ // Sesh moved the ticket on; a repeat wake-up is a no-op and never a second PR.
+ k.eng.status="review";
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"not_ready"});
+ assert.equal(k.eng.claims.length,1);
+});
+
+test("invalid payloads are refused before any lock, read or claim",async t=>{
+ const k=setup(t),d=k.make();
+ for(const bad of [null,{...payload,text:"do anything"},{...payload,id:1}])
+  assert.deepEqual(await d.handle(bad),{status:"refused",code:"invalid_payload"});
+ assert.equal(k.eng.claims.length,0);
+ assert.equal(k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"1".repeat(32)}).acquired,true);
+});
+
+test("default seams refuse every run with explicit codes and leave no lock or nonce",async t=>{
+ for(const [name,code] of [["admission","admission_not_configured"],["scope","scope_not_configured"],["validation","validation_not_configured"],["runtime","runtime_not_configured"]]){
+  const k=setup(t);
+  const seams={...k.seams};delete seams[name];
+  const d=createDispatcher({store:k.store,client:k.eng.client,seams});
+  assert.deepEqual(await d.handle(payload),{status:"refused",code});
+  assert.equal(k.eng.claims.length,0);assert.equal(k.store.getPreclaim(30,1),undefined);
+  assert.equal(k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"2".repeat(32)}).acquired,true);
+ }
+ const k=setup(t),d=createDispatcher({store:k.store,client:k.eng.client,seams:{}});
+ assert.equal((await d.handle(payload)).code,"admission_not_configured");
+ assert.throws(()=>createDispatcher({store:k.store,client:k.eng.client,seams:{admission:{configured:false}}}),/invalid_admission_seam/);
+});
+
+test("lock store failure fails closed",async t=>{
+ const k=setup(t);
+ const d=createDispatcher({store:{...k.store,acquireDispatchLock(){throw Error("disk")}},client:k.eng.client,seams:k.seams});
+ assert.deepEqual(await d.handle(payload),{status:"refused",code:"lock_unavailable"});
+});
+
+test("overlap: a second wake-up during an in-flight run never starts another worker",async t=>{
+ const k=setup(t);let gate,entered;
+ const wait=new Promise(r=>gate=r),inside=new Promise(r=>entered=r);
+ const build=k.seams.runtime.build;
+ const seams={...k.seams,runtime:{configured:true,build:async s=>{const rt=await build(s);return {...rt,launch:async(...a)=>{entered();await wait;return rt.launch(...a)}}}}};
+ const d=createDispatcher({store:k.store,client:k.eng.client,seams});
+ const first=await d.handle(payload);await inside;
+ assert.deepEqual(await d.handle(payload),{status:"busy",code:"in_flight"});
+ assert.deepEqual(await d.handle({...payload,ready_revision:2}),{status:"busy",code:"in_flight"});
+ gate();assert.deepEqual(await first.done,{outcome:"submitted"});
+ assert.equal(k.events.filter(e=>e==="launch").length,1);assert.equal(k.eng.claims.length,1);
+});
+
+test("a second controller process sees the durable lock and unresolved runs",async t=>{
+ const k=setup(t);
+ assert.equal(k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"a".repeat(32)}).acquired,true);
+ // different revision while locked: manual reconciliation
+ assert.deepEqual(await k.make().handle({...payload,ready_revision:2}),{status:"reconcile_required",code:"locked_other"});
+ k.store.releaseDispatchLock({ticketId:30,revision:1,owner:"a".repeat(32)});
+ const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash,nonce:"b".repeat(32),expires_at:new Date(Date.now()+120000).toISOString()};
+ const {planRun}=await import("./lifecycle.mjs");
+ const plan=planRun(claim,repo);k.store.reserve(plan,claim);
+ assert.deepEqual(await k.make().handle(payload),{status:"reconcile_required",code:"unresolved_run"});
+ assert.equal(k.eng.claims.length,0);
+});
+
+test("not ready, stale notification and already-claimed tickets never claim",async t=>{
+ const k=setup(t),d=k.make();
+ k.eng.status="open";assert.deepEqual(await finish(await d.handle(payload)),{outcome:"not_ready"});
+ k.eng.status="doing";assert.deepEqual(await finish(await d.handle(payload)),{outcome:"already_claimed"});
+ k.eng.status="ready";k.eng.revision=2;
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"failed",code:"stale_notification",retained:false});
+ k.eng.revision=1;k.eng.hash="sha256:"+"0".repeat(64);
+ assert.equal((await finish(await d.handle(payload))).code,"stale_notification");
+ assert.equal(k.eng.claims.length,0);
+ // Live text that does not hash to the advertised value is refused by the controller itself.
+ k.eng.hash=text_hash;const real=k.eng.client.readTicket;
+ k.eng.client.readTicket=async()=>({...await real(),description:"changed after approval"});
+ assert.equal((await finish(await d.handle(payload))).code,"dispatch_failed");
+ assert.equal(k.eng.claims.length,0);
+});
+
+test("definite claim refusal releases the lock but keeps the durable nonce for a retry",async t=>{
+ const k=setup(t),d=k.make();k.eng.refuseClaim=true;
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"failed",code:"claim_refused",retained:false});
+ const nonce=k.store.getPreclaim(30,1).nonce;
+ k.eng.refuseClaim=false;
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"submitted"});
+ assert.equal(k.eng.claims.at(-1).nonce,nonce);
+});
+
+test("admission refusal before the claim leaves nothing behind",async t=>{
+ const k=setup(t,{admission:{configured:true,admit:async()=>{throw new Error("entitlement unknown")}}});
+ assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"dispatch_failed",retained:false});
+ assert.equal(k.eng.claims.length,0);assert.equal(k.store.getPreclaim(30,1),undefined);
+});
+
+test("ambiguous claim stops, keeps the lock, and recovers only after restart with the same nonce",async t=>{
+ const k=setup(t),d=k.make();k.eng.loseClaimResponse=true;
+ const first=await finish(await d.handle(payload));
+ assert.deepEqual(first,{outcome:"failed",code:"bridge_transport",retained:true});
+ assert.equal(k.eng.status,"doing");
+ const nonce=k.store.getPreclaim(30,1).nonce;
+ // Same process: no retry, no second worker.
+ assert.deepEqual(await d.handle(payload),{status:"busy",code:"in_flight"});
+ assert.equal(k.events.includes("launch"),false);
+ // Restart: same durable nonce, exact receipt, then exactly one run and one PR.
+ k.reopen();
+ const d2=k.make();
+ assert.deepEqual(await finish(await d2.handle(payload)),{outcome:"submitted"});
+ assert.deepEqual(k.eng.claims.map(c=>c.nonce),[nonce,nonce]);
+ assert.equal(k.events.filter(e=>e==="pr").length,1);
+ assert.equal(k.store.unresolved().length,0);
+ assert.equal(await d2.handle({...payload,ready_revision:3}).then(r=>r.status),"accepted");
+});
+
+test("restart recovery refused by Sesh (ticket doing under another claim) stops without a worker",async t=>{
+ const k=setup(t),d=k.make();k.eng.loseClaimResponse=true;
+ await finish(await d.handle(payload));
+ k.eng.claimedNonce="f".repeat(32);k.reopen();
+ const r=await finish(await k.make().handle(payload));
+ assert.deepEqual(r,{outcome:"failed",code:"claim_refused",retained:true});
+ assert.equal(k.events.includes("launch"),false);
+ // still locked after another restart: operator must reconcile only when no run exists
+ k.reopen();
+ assert.equal((await finish(await k.make().handle(payload))).retained,true);
+});
+
+test("recovery without a durable preclaim or after a run row exists is refused",async t=>{
+ const k=setup(t);
+ // stale lock from a dead process, ticket already doing, but we never persisted a nonce
+ k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"c".repeat(32)});
+ k.eng.status="doing";
+ const r=await finish(await k.make().handle(payload));
+ assert.deepEqual(r,{outcome:"failed",code:"dispatch_failed",retained:true});
+ assert.equal(k.eng.claims.length,0);
+ // stale lock plus a stopped (non-delivered) run: never a second worker
+ const k2=setup(t);
+ k2.store.acquireDispatchLock({ticketId:30,revision:1,owner:"c".repeat(32)});
+ const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash,nonce:"b".repeat(32),expires_at:new Date(Date.now()+120000).toISOString()};
+ const {planRun}=await import("./lifecycle.mjs");
+ const plan=planRun(claim,repo);k2.store.reserve(plan,claim);
+ k2.store.mark("starting",plan.name,"reserved");k2.store.mark("stopping",plan.name,"starting");k2.store.mark("stopped",plan.name,"stopping");
+ assert.deepEqual(await k2.make().handle(payload),{status:"reconcile_required",code:"reconcile_required"});
+ assert.equal(k2.events.includes("launch"),false);
+});
+
+test("trusted validation refusal after the claim keeps the lock and writes no PR",async t=>{
+ const k=setup(t,{validation:{configured:true,validate:async()=>false}});
+ const r=await finish(await k.make().handle(payload));
+ assert.deepEqual(r,{outcome:"failed",code:"dispatch_failed",retained:true});
+ assert.equal(k.events.includes("pr"),false);assert.equal(k.eng.submits.length,0);
+});
+
+test("unconfirmed submit keeps the PR receipt and never repeats the PR",async t=>{
+ const k=setup(t),d=k.make();k.eng.submitOk=false;
+ const r=await finish(await d.handle(payload));
+ assert.deepEqual(r,{outcome:"failed",code:"dispatch_failed",retained:true});
+ const run=k.store.unresolved().length;assert.equal(run,0);
+ k.reopen();k.eng.status="doing";
+ assert.deepEqual(await k.make().handle(payload),{status:"reconcile_required",code:"reconcile_required"});
+ assert.equal(k.events.filter(e=>e==="pr").length,1);
+});
+
+test("a dispatch that returns neither a PR nor not_ready is not treated as success",async t=>{
+ const k=setup(t);
+ const d=createDispatcher({store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({})});
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"failed",code:"dispatch_unconfirmed",retained:false});
+ const d2=createDispatcher({store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({status:"not_ready"})});
+ assert.deepEqual(await finish(await d2.handle(payload)),{outcome:"not_ready"});
+});
+
+test("dispatchOnce only accepts a doing ticket in explicit recovery mode",async t=>{
+ const k=setup(t);
+ const args={store:k.store,repo,files:["a.py"],readTicket:async()=>({id:30,session:"Sesh",status:"doing",ready_revision:1,title,description,text_hash}),admit:async()=>{throw Error("no")},claimTicket:async()=>{throw Error("no")}};
+ assert.deepEqual(await dispatchOnce(args),{status:"not_ready"});
+ await assert.rejects(dispatchOnce({...args,recover:true}),/durable preclaim/);
+});

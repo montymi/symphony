@@ -1,0 +1,97 @@
+// Trusted controller only. Receives an unauthenticated-text-free wake-up
+// {id, ready_revision, text_hash} from the Elixir poller over a loopback,
+// shared-secret channel, then re-reads and re-validates the live ticket itself.
+// A notification can never carry ticket text, paths, commits or approval.
+import {createServer} from "node:http";
+import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
+import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
+import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
+import {SECRET_RE} from "./bridge-client.mjs";
+const HASH=/^sha256:[0-9a-f]{64}$/;
+const sha=v=>createHash("sha256").update(v).digest();
+const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"dispatch_failed";
+
+export function validatePayload(p){
+ if(!p||typeof p!=="object"||Array.isArray(p)||Object.keys(p).sort().join()!=="id,ready_revision,text_hash"||
+    p.id!==30||!Number.isSafeInteger(p.ready_revision)||p.ready_revision<1||p.ready_revision>2147483647||
+    typeof p.text_hash!=="string"||!HASH.test(p.text_hash))throw new SeamError("invalid_payload");
+ return Object.freeze({id:30,ready_revision:p.ready_revision,text_hash:p.text_hash});
+}
+
+export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{}}){
+ const resolved=resolveSeams(seams);
+ const run=async(p,recovered)=>{
+  const lock={ticketId:p.id,revision:p.ready_revision,owner};
+  let claimState="none";
+  const read=async()=>{
+   const t=await client.readTicket();
+   if(t?.id!==30||t.ready_revision!==p.ready_revision||t.text_hash!==p.text_hash)throw new SeamError("stale_notification");
+   return t;
+  };
+  try{
+   const live=await read();
+   if(live.status==="doing"&&!recovered){store.releaseDispatchLock(lock);return {outcome:"already_claimed"};}
+   if(live.status!=="ready"&&live.status!=="doing"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
+   const binding=approvedTicket(live,{recover:recovered});
+   const scope=await resolved.scope.resolve(binding);
+   const runtime=await resolved.runtime.build(scope);
+   const result=await dispatch({...runtime,store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,
+    readTicket:read,admit:resolved.admission.admit,validate:resolved.validation.validate,
+    claimTicket:async b=>{
+     try{const r=await client.claimTicket(b);claimState="succeeded";return r;}
+     catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}
+    },
+    submit:client.submit});
+   if(result?.status==="not_ready"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
+   if(typeof result?.pr!=="string")throw new SeamError("dispatch_unconfirmed");
+   store.releaseDispatchLock(lock);
+   return {outcome:"submitted"};
+  }catch(e){
+   // Release only when provably nothing external happened. Every other failure keeps
+   // the durable lock: operator reconciliation, never a second worker, claim or PR.
+   const retained=recovered||claimState==="succeeded"||claimState==="uncertain"||store.hasRun(p.id,p.ready_revision);
+   if(!retained)store.releaseDispatchLock(lock);
+   return {outcome:"failed",code:codeOf(e),retained};
+  }
+ };
+ return Object.freeze({
+  async handle(payload){
+   let p;
+   try{p=validatePayload(payload);}catch{return {status:"refused",code:"invalid_payload"};}
+   const missing=firstUnconfigured(resolved);
+   if(missing)return {status:"refused",code:missing};
+   let lock;
+   try{lock=store.acquireDispatchLock({ticketId:p.id,revision:p.ready_revision,owner});}
+   catch{return {status:"refused",code:"lock_unavailable"};}
+   if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
+   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":""));return r;});
+   return {status:"accepted",done};
+  }
+ });
+}
+
+const MAX_BODY=1024;
+const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
+export function createDispatchServer({secret,dispatcher}){
+ if(typeof secret!=="string"||!SECRET_RE.test(secret)||typeof dispatcher?.handle!=="function")throw Error("invalid dispatch server configuration");
+ const want=sha("Bearer "+secret);
+ const server=createServer(async(req,res)=>{
+  try{
+   const auth=req.headers.authorization;
+   if(!["127.0.0.1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress)||
+      typeof auth!=="string"||!timingSafeEqual(sha(auth),want))return send(res,403,{error:"refused"});
+   if(req.method!=="POST"||req.url!=="/internal/v1/sesh-dispatch")return send(res,404,{error:"not found"});
+   if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"unsupported media"});
+   let size=0;const chunks=[];
+   for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY)return send(res,413,{error:"too large"});chunks.push(chunk);}
+   let body;
+   try{body=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{return send(res,400,{status:"refused",code:"invalid_payload"});}
+   const {done,...reply}=await dispatcher.handle(body);
+   send(res,reply.status==="accepted"?202:reply.code==="invalid_payload"?400:200,reply);
+  }catch{
+   if(!res.headersSent)send(res,500,{error:"refused"});
+  }
+ });
+ server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=24;
+ return server;
+}

@@ -2,8 +2,19 @@
 import {openRunStore} from "./run-store.mjs";
 import {createLoopbackBroker} from "./broker-http.mjs";
 import {configuredProviders} from "./broker-config.mjs";
+import {startSeshDispatch} from "./dispatch-wiring.mjs";
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
 const {mode,readFile,infer}=configuredProviders(store);
 const server=createLoopbackBroker({store,readFile,infer});
-server.listen(8081,"127.0.0.1",()=>console.log("BROKER_LISTENING "+mode));
-for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{server.close(()=>{store.close();process.exit(0)});});
+// Off unless SYMPHONY_SESH_DISPATCH=enabled. No real admission, scope, validation or
+// runtime adapter exists in this repository: the fail-closed defaults refuse every run
+// before any lock, nonce or claim until a trusted composition injects them.
+const dispatch=startSeshDispatch({store,seams:{}});
+server.listen(8081,"127.0.0.1",()=>{
+ console.log("BROKER_LISTENING "+mode);
+ console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
+});
+for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
+ dispatch.server?.close();
+ server.close(()=>{store.close();process.exit(0)});
+});

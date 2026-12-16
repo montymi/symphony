@@ -69,3 +69,18 @@ test("lifecycle uses real durable reservation and reconciles failures explicitly
     await assert.rejects(withReservedWorker({plan,reservation,mark:async(...args)=>db.mark(...args),create:async()=>assert.fail("must not duplicate"),execute:async()=>0}));
   }finally{db.close();}
 });
+
+test("dispatch lock validates input, is single-slot, and only same-revision stale locks are taken over",t=>{
+ const dir=mkdtempSync(join(tmpdir(),"lock-")),store=openRunStore(join(dir,"runs.sqlite"));
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
+ const a="a".repeat(32),b="b".repeat(32);
+ for(const bad of [{ticketId:0,revision:1,owner:a},{ticketId:30,revision:0,owner:a},{ticketId:30,revision:1,owner:"x"},{ticketId:30,revision:1,owner:a,now:1.5}])
+  assert.throws(()=>store.acquireDispatchLock(bad,bad.now),/invalid dispatch lock/);
+ assert.deepEqual(store.acquireDispatchLock({ticketId:30,revision:1,owner:a}),{acquired:true,recovered:false});
+ assert.deepEqual(store.acquireDispatchLock({ticketId:30,revision:1,owner:a}),{acquired:false,reason:"in_flight"});
+ assert.deepEqual(store.acquireDispatchLock({ticketId:30,revision:2,owner:b}),{acquired:false,reason:"locked_other"});
+ assert.deepEqual(store.acquireDispatchLock({ticketId:30,revision:1,owner:b}),{acquired:true,recovered:true});
+ assert.equal(store.releaseDispatchLock({ticketId:30,revision:1,owner:a}),false);
+ assert.equal(store.releaseDispatchLock({ticketId:30,revision:1,owner:b}),true);
+ assert.equal(store.hasRun(30,1),false);
+});

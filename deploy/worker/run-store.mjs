@@ -70,6 +70,10 @@ export function openRunStore(path) {
     pr TEXT UNIQUE, updated_at INTEGER NOT NULL,
     CHECK((state='writing' AND pr IS NULL) OR (state!='writing' AND pr IS NOT NULL))
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -95,6 +99,37 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO preclaims VALUES(?,?,?,?,?,?,?,?,?)").run(ticketId,revision,textHash,repo,commit,nonce,admissionDigest,evidence,now);
         return nonce;
       });
+    },
+    getPreclaim(ticketId,revision) {
+      return db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(ticketId,revision);
+    },
+    hasRun(ticketId,revision) {
+      return db.prepare("SELECT 1 AS found FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision)!==undefined;
+    },
+    // One durable dispatch slot for the whole controller. A lock left by a dead
+    // process is only taken over for the SAME ticket revision and only while no
+    // run row exists; anything else needs manual reconciliation. Never an admin route.
+    acquireDispatchLock({ticketId,revision,owner},now=Date.now()) {
+      if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||
+         typeof owner!=="string"||!/^[0-9a-f]{32}$/.test(owner)||!Number.isSafeInteger(now))throw Error("invalid dispatch lock");
+      return transaction(()=>{
+        const row=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get();
+        if(row?.owner===owner)return {acquired:false,reason:"in_flight"};
+        if(db.prepare("SELECT 1 AS found FROM runs WHERE state!='stopped'").get())return {acquired:false,reason:"unresolved_run"};
+        if(!row){
+          db.prepare("INSERT INTO dispatch_lock VALUES(1,?,?,?,?)").run(ticketId,revision,owner,now);
+          return {acquired:true,recovered:false};
+        }
+        if(row.ticket_id!==ticketId||row.revision!==revision)return {acquired:false,reason:"locked_other"};
+        if(db.prepare("SELECT 1 AS found FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision))
+          return {acquired:false,reason:"reconcile_required"};
+        db.prepare("UPDATE dispatch_lock SET owner=?,acquired_at=? WHERE slot=1").run(owner,now);
+        return {acquired:true,recovered:true};
+      });
+    },
+    releaseDispatchLock({ticketId,revision,owner}) {
+      return transaction(()=>db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=?")
+        .run(ticketId,revision,owner).changes===1);
     },
     reserve(plan,claim,now=Date.now()) {
       if (!plan || !/^sesh-[0-9a-f]{64}$/.test(plan.name) ||

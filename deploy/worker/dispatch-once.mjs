@@ -8,8 +8,10 @@ const SHA=/^[0-9a-f]{40}$/;
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const required=["connections","decisions","neighbors","query","repos"];
 
-export function approvedTicket(item){
- if(item?.id!==30||item.session!=="Sesh"||item.status!=="ready"||
+// recover=true additionally accepts a 'doing' ticket, only for same-nonce replay
+// of an ambiguous claim by the controller that holds the recovered durable lock.
+export function approvedTicket(item,{recover=false}={}){
+ if(item?.id!==30||item.session!=="Sesh"||(item.status!=="ready"&&!(recover&&item.status==="doing"))||
     !Number.isSafeInteger(item.ready_revision)||item.ready_revision<1||
     typeof item.title!=="string"||!item.title.trim()||
     typeof item.description!=="string"||!item.description.trim()||
@@ -44,10 +46,12 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
  throw Error("Ariadne entitlement unknown or required integration unavailable");
 }
 
-export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],execute=executeApproved,...runtime}){
+export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],execute=executeApproved,recover=false,...runtime}){
  const item=await readTicket();
- if(item?.status!=="ready")return {status:"not_ready"};
- const binding=approvedTicket(item);
+ if(item?.status!=="ready"&&!(recover&&item?.status==="doing"))return {status:"not_ready"};
+ const binding=approvedTicket(item,{recover});
+ if(item.status==="doing"&&store.getPreclaim(binding.ticketId,binding.revision)?.text_hash!==binding.textHash)
+   throw Error("recovery requires the durable preclaim");
  if(repo?.name!=="montymi/sesh"||!SHA.test(repo.commit)||Buffer.byteLength(binding.task)>16384)
    throw Error("invalid approved run scope");
  if(!Array.isArray(files)||!Array.isArray(newFiles)||!files.length||files.length+newFiles.length>16||
