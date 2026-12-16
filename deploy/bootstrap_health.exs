@@ -61,8 +61,8 @@ await_ready = fn await_ready, buffer, deadline ->
       buffer = buffer <> chunk
       cond do
         byte_size(buffer) > 4096 -> raise "broker startup output exceeded limit"
-        "BROKER_LISTENING disabled" in String.split(buffer, "\n", trim: true) and String.ends_with?(buffer, "\n") ->
-          IO.puts("BROKER_LISTENING disabled")
+        String.ends_with?(buffer, "\n") and Enum.any?(String.split(buffer, "\n", trim: true), &(&1 in ["BROKER_LISTENING disabled", "BROKER_LISTENING configured"])) ->
+          IO.puts(if("BROKER_LISTENING configured" in String.split(buffer, "\n", trim: true), do: "BROKER_LISTENING configured", else: "BROKER_LISTENING disabled"))
         true -> await_ready.(await_ready, buffer, deadline)
       end
     {^broker, {:exit_status, _}} -> raise "broker startup failed"
