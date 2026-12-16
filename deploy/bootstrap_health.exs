@@ -28,4 +28,18 @@ identity = StyxBootstrap.Identity.init!()
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
 port = System.fetch_env!("PORT") |> String.to_integer()
 {:ok, _} = Bandit.start_link(plug: {StyxBootstrap.Health, identity}, port: port, ip: {0, 0, 0, 0})
+# One read-only smoke check, with no credentials or ticket text in logs.
+Task.start(fn ->
+  case Application.ensure_all_started(:req) do
+    {:ok, _} ->
+      case SymphonyElixir.Sesh.Adapter.fetch_issues_by_ids(["30"]) do
+        {:ok, [%{id: "30", dispatchable: false}]} -> IO.puts("STYX_SESH_SMOKE ok read-only")
+        {:error, {kind, status}} when is_atom(kind) and is_integer(status) ->
+          IO.puts("STYX_SESH_SMOKE refused " <> Atom.to_string(kind) <> " " <> Integer.to_string(status))
+        {:error, kind} when is_atom(kind) -> IO.puts("STYX_SESH_SMOKE refused " <> Atom.to_string(kind))
+        _ -> IO.puts("STYX_SESH_SMOKE unexpected response")
+      end
+    _ -> IO.puts("STYX_SESH_SMOKE transport unavailable")
+  end
+end)
 Process.sleep(:infinity)
