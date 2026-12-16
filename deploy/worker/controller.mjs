@@ -1,9 +1,9 @@
 // Trusted controller. All injected operations are privileged; no worker chooses them.
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {githubReader,subconsciousInference} from "./provider-adapters.mjs";
-export async function executeApproved({store,claim,repo,task,files,broker,create,launch,validate,writePR,submit,limits,spend}){
- if(!Array.isArray(files)||files.length<1||files.length>16||new Set(files).size!==files.length||
-    files.some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
+export async function executeApproved({store,claim,repo,task,files,newFiles=[],broker,create,launch,validate,writePR,submit,limits,spend}){
+ if(!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
+    [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
     typeof broker!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/.test(broker))throw Error("invalid approved scope");
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim);
@@ -11,13 +11,13 @@ export async function executeApproved({store,claim,repo,task,files,broker,create
    const token=store.grantBroker(plan.name,{...limits,files});
    try{
      store.grantSpend(plan.name,spend);
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(newFiles.length?{newFiles}:{})},token});
    }finally{store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit||
     !result.replacements||typeof result.replacements!=="object"||Array.isArray(result.replacements)||
     !Object.keys(result.replacements).length||Buffer.byteLength(JSON.stringify(result.replacements))>65536||
-    Object.entries(result.replacements).some(([p,v])=>!files.includes(p)||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
+    Object.entries(result.replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(await validate({repo,replacements:result.replacements,claim})!==true)throw Error("proposal validation refused");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
