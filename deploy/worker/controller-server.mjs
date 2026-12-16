@@ -3,6 +3,7 @@ import {openRunStore} from "./run-store.mjs";
 import {createLoopbackBroker} from "./broker-http.mjs";
 import {configuredProviders} from "./broker-config.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
+import {startAdmissionIntake} from "./admission-intake.mjs";
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
 const {mode,readFile,infer}=configuredProviders(store);
 const server=createLoopbackBroker({store,readFile,infer});
@@ -11,11 +12,16 @@ const server=createLoopbackBroker({store,readFile,infer});
 // missing scope, validation and runtime seams, the fail-closed defaults refuse every run
 // before any lock, nonce or claim.
 const dispatch=startSeshDispatch({store,seams:{}});
+// Private statement intake for Charon-signed admission statements: off unless
+// SYMPHONY_ADMISSION_INTAKE_SECRET is set. Never on the public port; it does not enable dispatch.
+const intake=startAdmissionIntake({store,log:console.log});
 server.listen(8081,"127.0.0.1",()=>{
  console.log("BROKER_LISTENING "+mode);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
+ console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
 });
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
  dispatch.server?.close();
+ intake.server?.close();
  server.close(()=>{store.close();process.exit(0)});
 });

@@ -39,6 +39,17 @@ export function createFileStatementSource(dir) {
   };
 }
 
+// The statement source the adapter uses when the intake is the delivery path (instead of a directory).
+export function createStoreStatementSource(store) {
+  if (typeof store?.getAdmissionEnvelope !== "function") throw new AdmissionError("admission_config_invalid");
+  return ({ticketId,revision,textHash}) => {
+    let raw;
+    try { raw = store.getAdmissionEnvelope({ticketId,revision,textHash}); } catch { raw = undefined; }
+    if (!raw) throw new AdmissionError("admission_statement_missing");
+    return raw;
+  };
+}
+
 // ---- adapter ----
 export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,now=()=>Math.floor(Date.now()/1000),skewSeconds=DEFAULT_SKEW_SECONDS}) {
   if (!(keys instanceof Map) || !keys.size || typeof ownerSubject !== "string" || !ownerSubject || ownerSubject.length > 200 ||
@@ -92,19 +103,30 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
 //   SYMPHONY_ADMISSION_KEYS_FILE   absolute path to {"keys":[{"kid","public_key"}]} (preferred), or
 //   SYMPHONY_ADMISSION_KEYS        the same JSON inline
 //   SYMPHONY_ADMISSION_OWNER_SUBJECT  pinned initiating owner subject id
-//   SYMPHONY_ADMISSION_STATEMENT_DIR  absolute private dir the Charon side drops statements into
-export function admissionSeamFromEnv({env=process.env,store,log=()=>{},now}) {
+//   SYMPHONY_ADMISSION_STATEMENT_DIR  absolute private dir the Charon side drops statements into, OR
+//   SYMPHONY_ADMISSION_INTAKE_SECRET  statements arrive over the private intake (admission-intake.mjs); not both
+export function admissionConfigFromEnv(env) {
   const file = env.SYMPHONY_ADMISSION_KEYS_FILE, inline = env.SYMPHONY_ADMISSION_KEYS;
-  if (!file && !inline) return undefined;
+  if (!file && !inline) fail("admission_config_invalid");
+  if (file && inline) fail("admission_config_invalid");
+  if (file && (!isAbsolute(file) || lstatSync(file).size > 8192)) fail("admission_config_invalid");
+  const text = file ? readFileSync(file) : Buffer.from(inline,"utf8");
+  if (text.length > 8192) fail("admission_config_invalid");
+  const doc = parseStrict(text);
+  if (!doc || Object.keys(doc).join() !== "keys") fail("admission_keys_invalid");
+  return {keys:pinKeys(doc.keys),ownerSubject:env.SYMPHONY_ADMISSION_OWNER_SUBJECT};
+}
+
+// Statement source is exactly one of: SYMPHONY_ADMISSION_STATEMENT_DIR (operator-owned directory) or the
+// private intake (SYMPHONY_ADMISSION_INTAKE_SECRET, statements arrive over HTTP into the run store).
+export function admissionSeamFromEnv({env=process.env,store,log=()=>{},now}) {
+  if (!env.SYMPHONY_ADMISSION_KEYS_FILE && !env.SYMPHONY_ADMISSION_KEYS) return undefined;
   try {
-    if (file && inline) fail("admission_config_invalid");
-    if (file && (!isAbsolute(file) || lstatSync(file).size > 8192)) fail("admission_config_invalid");
-    const text = file ? readFileSync(file) : Buffer.from(inline,"utf8");
-    if (text.length > 8192) fail("admission_config_invalid");
-    const doc = parseStrict(text);
-    if (!doc || Object.keys(doc).join() !== "keys") fail("admission_keys_invalid");
-    return createAdmissionAdapter({keys:pinKeys(doc.keys),ownerSubject:env.SYMPHONY_ADMISSION_OWNER_SUBJECT,store,
-      fetchStatement:createFileStatementSource(env.SYMPHONY_ADMISSION_STATEMENT_DIR),...(now?{now}:{})});
+    const {keys,ownerSubject} = admissionConfigFromEnv(env);
+    const intake = env.SYMPHONY_ADMISSION_INTAKE_SECRET;
+    if (intake !== undefined && intake !== "" && env.SYMPHONY_ADMISSION_STATEMENT_DIR) fail("admission_config_invalid");
+    const fetchStatement = intake !== undefined && intake !== "" ? createStoreStatementSource(store) : createFileStatementSource(env.SYMPHONY_ADMISSION_STATEMENT_DIR);
+    return createAdmissionAdapter({keys,ownerSubject,store,fetchStatement,...(now?{now}:{})});
   } catch (e) {
     log("SESH_ADMISSION refused "+(e instanceof AdmissionError?e.code:"admission_config_invalid"));
     return undefined;
