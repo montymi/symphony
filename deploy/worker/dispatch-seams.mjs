@@ -27,7 +27,7 @@
 //
 // SCOPE  {configured:true, resolve(binding:Binding):Promise<{repo:Repo,files:string[],newFiles:string[]}>}
 //   Trusted, operator-owned run scope (pinned main commit, admitted paths <=16). Ticket text
-//   must never choose paths or commit.
+//   must never choose paths or commit. Implemented by scope-resolver.mjs (SYMPHONY_SCOPE_* env).
 //
 // VALIDATION  {configured:true, validate({repo,replacements,claim}):Promise<true>}
 //   Real trusted validator (Vercel sandbox running reviewed checks over the proposal against

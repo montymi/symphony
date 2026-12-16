@@ -3,6 +3,7 @@
 import {createBridgeClient,SECRET_RE} from "./bridge-client.mjs";
 import {admissionSeamFromEnv} from "./admission-adapter.mjs";
 import {createDispatcher,createDispatchServer} from "./dispatch-bridge.mjs";
+import {createScopeSeam,hasScopeEnv} from "./scope-resolver.mjs";
 const port=(v,fallback)=>{
  const raw=v??fallback;
  const n=/^[1-9][0-9]{3,4}$/.test(raw)?Number(raw):0;
@@ -17,10 +18,14 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
  try{
   const secret=env.SYMPHONY_BRIDGE_SECRET;
   const client=createBridgeClient({url:"http://127.0.0.1:"+elixir,secret,...(fetcher?{fetcher}:{})});
-  // Admission is the only seam with a real adapter here; absent key config it stays
-  // admission_not_configured. An explicitly injected seam always wins.
-  const admission=seams&&typeof seams==="object"&&seams.admission===undefined?admissionSeamFromEnv({env,store,log}):undefined;
-  const dispatcher=createDispatcher({store,client,seams:admission?{...seams,admission}:seams,log});
+  // An explicitly injected seam always wins. Absent SYMPHONY_SCOPE_* leaves the fail-closed scope default;
+  // present-but-invalid scope config refuses startup (never a partial or guessed scope).
+  // Admission has a real verifier; absent pinned keys it stays admission_not_configured.
+  const injected=seams&&typeof seams==="object";
+  const admission=injected&&seams.admission===undefined?admissionSeamFromEnv({env,store,log}):undefined;
+  const scope=injected&&seams.scope===undefined&&hasScopeEnv(env)?createScopeSeam({env}):undefined;
+  const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{})}:seams;
+  const dispatcher=createDispatcher({store,client,seams:wired,log});
   const server=createDispatchServer({secret,dispatcher});
   // A bind failure must degrade to "no dispatch", never crash the broker process.
   server.on("error",()=>log("SESH_DISPATCH refused listen_failed"));
