@@ -6,10 +6,9 @@ import {startSeshDispatch} from "./dispatch-wiring.mjs";
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
 const {mode,readFile,infer}=configuredProviders(store);
 const server=createLoopbackBroker({store,readFile,infer});
-// Off unless SYMPHONY_SESH_DISPATCH=enabled. Admission is real but verifies Charon-signed
-// statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still
-// missing scope, validation and runtime seams, the fail-closed defaults refuse every run
-// before any lock, nonce or claim.
+// Off unless SYMPHONY_SESH_DISPATCH=enabled. No real admission, scope, validation or
+// runtime adapter exists in this repository: the fail-closed defaults refuse every run
+// before any lock, nonce or claim until a trusted composition injects them.
 const dispatch=startSeshDispatch({store,seams:{}});
 server.listen(8081,"127.0.0.1",()=>{
  console.log("BROKER_LISTENING "+mode);

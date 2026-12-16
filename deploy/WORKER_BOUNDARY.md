@@ -36,7 +36,7 @@ Safety: one durable dispatch slot (`dispatch_lock`) plus a unique ticket/revisio
 
 Fail-closed seams (`dispatch-seams.mjs`, codes `admission_not_configured`, `scope_not_configured`, `validation_not_configured`, `runtime_not_configured`) refuse BEFORE any lock, nonce or claim. No real adapter exists yet:
 
-- Admission (Charon): implemented as a VERIFIER of a Charon-signed `symphony.admission/1` statement (`admission-adapter.mjs`, contract in `docs/contracts/admission-statement.md`). The Charon producer does not exist, so it stays `admission_not_configured` until keys are pinned. Intended behaviour: at call time resolve the initiating user's entitlement (Sesh and montymi/sesh), Symphony's service grant for the exact repo/commit/file scope, and permit only their intersection with the run scope; echo the binding exactly; include Ariadne evidence only when Ariadne is available to the initiating user, otherwise a verified-source fallback with reason; unknown entitlement must throw.
+- Admission (Charon): at call time resolve the initiating user's entitlement (Sesh and montymi/sesh), Symphony's service grant for the exact repo/commit/file scope, and permit only their intersection with the run scope; echo the binding exactly; include Ariadne evidence only when Ariadne is available to the initiating user, otherwise a verified-source fallback with reason; unknown entitlement must throw.
 - Scope: operator-owned pinned commit and admitted paths; ticket text never chooses them.
 - Validation (Vercel): a trusted sandbox outside the worker running reviewed checks on the proposal against the pinned commit, resolving exactly `true`.
 - Runtime: vercelWorker create/launch, githubWriter bound to the admitted scope, broker URL, broker limits and spend limit.

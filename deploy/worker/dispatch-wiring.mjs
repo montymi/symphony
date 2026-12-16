@@ -1,7 +1,6 @@
 // Off by default. Only SYMPHONY_SESH_DISPATCH=enabled plus a valid private bridge
 // configuration starts the loopback dispatch listener; anything else refuses.
 import {createBridgeClient,SECRET_RE} from "./bridge-client.mjs";
-import {admissionSeamFromEnv} from "./admission-adapter.mjs";
 import {createDispatcher,createDispatchServer} from "./dispatch-bridge.mjs";
 const port=(v,fallback)=>{
  const raw=v??fallback;
@@ -17,10 +16,7 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
  try{
   const secret=env.SYMPHONY_BRIDGE_SECRET;
   const client=createBridgeClient({url:"http://127.0.0.1:"+elixir,secret,...(fetcher?{fetcher}:{})});
-  // Admission is the only seam with a real adapter here; absent key config it stays
-  // admission_not_configured. An explicitly injected seam always wins.
-  const admission=seams&&typeof seams==="object"&&seams.admission===undefined?admissionSeamFromEnv({env,store,log}):undefined;
-  const dispatcher=createDispatcher({store,client,seams:admission?{...seams,admission}:seams,log});
+  const dispatcher=createDispatcher({store,client,seams,log});
   const server=createDispatchServer({secret,dispatcher});
   // A bind failure must degrade to "no dispatch", never crash the broker process.
   server.on("error",()=>log("SESH_DISPATCH refused listen_failed"));
