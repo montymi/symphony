@@ -18,10 +18,12 @@ export function brokerHandler({store,readFile,infer}){
       const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
       let request=body;
       if(match){
-        if(!body||typeof body!=="object"||Array.isArray(body)||!Object.keys(body).every(k=>["model","messages","tools","tool_choice","max_tokens","stream","n"].includes(k))||
+        if(!body||typeof body!=="object"||Array.isArray(body)||!Object.keys(body).every(k=>["model","messages","tools","tool_choice","max_tokens","max_completion_tokens","stream","n"].includes(k))||
            (body.stream!==undefined&&body.stream!==false)||(body.n!==undefined&&body.n!==1)||
-           !Number.isSafeInteger(body.max_tokens)||body.max_tokens<1)throw Error("unsupported chat request");
-        const {model,messages,tools,tool_choice,max_tokens}=body;
+           (body.max_tokens!==undefined&&body.max_completion_tokens!==undefined)||
+           !Number.isSafeInteger(body.max_tokens??body.max_completion_tokens)||(body.max_tokens??body.max_completion_tokens)<1)throw Error("unsupported chat request");
+        const {model,messages,tools,tool_choice}=body;
+        const max_tokens=body.max_tokens??body.max_completion_tokens;
         const chat=normalizeChat({messages,...(tools===undefined?{}:{tools}),...(tool_choice===undefined?{}:{tool_choice})});
         request={kind:"model.infer",runId:match[1],requestId:randomBytes(16).toString("hex"),model,chat,maxOutputTokens:max_tokens};
       }
