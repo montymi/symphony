@@ -66,7 +66,10 @@ defmodule SymphonyElixir.Sesh.Execution do
                redirect: false,
                receive_timeout: 10_000
              ) do
-          {:ok, %{status: 200, body: %{"ok" => true, "capability" => ^capability, "result" => result}}} when is_map(result) -> {:ok, result}
+          {:ok, %{status: 200, body: %{"ok" => true, "capability" => ^capability, "result" => result}}}
+          when is_map(result) ->
+            {:ok, result}
+
           {:ok, %{status: status}} -> {:error, {:sesh_refused, status}}
           _ -> {:error, :sesh_transport_uncertain}
         end
