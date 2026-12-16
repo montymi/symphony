@@ -27,3 +27,18 @@ The trusted controller issues a random run-specific bearer only after the run en
 ## Provider adapters
 
 The GitHub reader walks immutable Git commit/tree/blob objects, refuses symlinks and submodules, and bounds text file and response sizes. The inference adapter uses fixed OpenRouter HTTPS endpoint, explicit model allowlist, no fallback, provider price ceilings and an integer microdollar reservation before network access. Credentials belong only to the trusted controller. Tariffs and overhead bounds must be independently verified against the selected provider and model before enabling inference; the reservation ledger limits reserved spend, not independently verified provider billing. No live upstream credentials, Charon-approved provider capability, private ingress, cancellation reconciliation or production execution is enabled by this change. Tests use mocked provider responses.
+
+## Trusted dispatch bridge (off by default)
+
+`SYMPHONY_SESH_DISPATCH=enabled` plus `SYMPHONY_BRIDGE_SECRET` (64 lowercase hex) is the only way to start it; never set by this change. `SymphonyElixir.Sesh.Bridge.Poller` reads `ready` tickets through the Sesh adapter and wakes the controller (127.0.0.1:8082, separate from the broker and never proxied by `bootstrap_health.exs`) with only `{id, ready_revision, text_hash}`. The controller re-reads the live ticket via `SymphonyElixir.Sesh.Bridge.Plug` (127.0.0.1:8083, bearer secret, loopback peer), re-verifies the text hash, and claims/submits through `SymphonyElixir.Sesh.Execution` using the durable preclaim nonce from `run-store.mjs`. The adapter still reports `dispatchable: false` and `WorkerBoundary` still refuses the inherited runner.
+
+Safety: one durable dispatch slot (`dispatch_lock`) plus a unique ticket/revision run row. A lock is released only when nothing external happened (not ready, stale, admission refused, claim provably refused) or after a confirmed submit. Any ambiguous claim, run, validation, PR or submit failure retains the lock and stops. After a restart the same ticket revision may be recovered only when no run row exists, by replaying the claim with the SAME nonce (exact receipt required); a ticket already `doing` under any other claim, an unresolved run or a different revision needs operator reconciliation (no admin route exists).
+
+Fail-closed seams (`dispatch-seams.mjs`, codes `admission_not_configured`, `scope_not_configured`, `validation_not_configured`, `runtime_not_configured`) refuse BEFORE any lock, nonce or claim. No real adapter exists yet:
+
+- Admission (Charon): at call time resolve the initiating user's entitlement (Sesh and montymi/sesh), Symphony's service grant for the exact repo/commit/file scope, and permit only their intersection with the run scope; echo the binding exactly; include Ariadne evidence only when Ariadne is available to the initiating user, otherwise a verified-source fallback with reason; unknown entitlement must throw.
+- Scope: operator-owned pinned commit and admitted paths; ticket text never chooses them.
+- Validation (Vercel): a trusted sandbox outside the worker running reviewed checks on the proposal against the pinned commit, resolving exactly `true`.
+- Runtime: vercelWorker create/launch, githubWriter bound to the admitted scope, broker URL, broker limits and spend limit.
+
+Tests: `node --test deploy/worker/*.test.mjs` and `mix test test/sesh_bridge_test.exs`.

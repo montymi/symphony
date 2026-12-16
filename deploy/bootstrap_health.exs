@@ -74,6 +74,19 @@ await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
 port = System.fetch_env!("PORT") |> String.to_integer()
 {:ok, _} = Bandit.start_link(plug: {StyxBootstrap.Health, identity}, port: port, ip: {0, 0, 0, 0})
+# Off unless SYMPHONY_SESH_DISPATCH=enabled. Loopback-only bridge to the controller;
+# it never adds a public route and never makes a ticket dispatchable.
+case SymphonyElixir.Sesh.Bridge.start_specs(System.get_env()) do
+  :disabled ->
+    :ok
+
+  {:ok, specs} ->
+    {:ok, _} = Supervisor.start_link(specs, strategy: :one_for_one)
+    IO.puts("SESH_BRIDGE enabled")
+
+  {:error, code} ->
+    IO.puts("SESH_BRIDGE refused " <> Atom.to_string(code))
+end
 # One read-only smoke check, with no credentials or ticket text in logs.
 Task.start(fn ->
   case Application.ensure_all_started(:req) do
