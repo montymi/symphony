@@ -1,4 +1,4 @@
-# Public ingress exposes health and public identity material only.
+# Public ingress exposes health, public identity and disabled-by-default broker routes.
 # No scheduler, dashboard, credentials, ticket data or worker is started here.
 Code.require_file("/app/runtime_identity.exs")
 Code.require_file("/app/marathon_smoke.exs")
@@ -21,11 +21,56 @@ defmodule StyxBootstrap.Health do
     |> send_resp(200, Jason.encode!(identity))
   end
 
+  def call(%Plug.Conn{method: "POST", request_path: path} = conn, _opts) do
+    if path == "/v1/operation" or Regex.match?(~r|^/runs/sesh-[0-9a-f]{64}/v1/chat/completions$|, path) do
+      with "" <- conn.query_string,
+           [auth] <- get_req_header(conn, "authorization"),
+           true <- Regex.match?(~r/^Bearer [0-9a-f]{64}$/, auth),
+           ["application/json"] <- get_req_header(conn, "content-type"),
+           {:ok, body, conn} <- read_body(conn, length: 131_072, read_length: 131_073, read_timeout: 5_000),
+           true <- byte_size(body) <= 131_072 do
+        case Req.post("http://127.0.0.1:8081" <> path, body: body,
+               headers: [{"authorization", auth}, {"content-type", "application/json"}],
+               retry: false, redirect: false, decode_body: false, receive_timeout: 20_000) do
+          {:ok, %{status: status, body: reply}} when is_binary(reply) and byte_size(reply) <= 131_072 ->
+            conn |> put_resp_content_type("application/json") |> put_resp_header("cache-control", "no-store") |> send_resp(status, reply)
+          _ -> send_resp(conn, 502, "Broker unavailable")
+        end
+      else
+        _ -> send_resp(conn, 403, "Refused")
+      end
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  rescue
+    _ -> send_resp(conn, 502, "Broker unavailable")
+  end
+
   def call(conn, _opts), do: send_resp(conn, 404, "Not found")
 end
 
 {:ok, _} = Application.ensure_all_started(:bandit)
 identity = StyxBootstrap.Identity.init!()
+{:ok, _} = Application.ensure_all_started(:req)
+broker = Port.open({:spawn_executable, "/usr/local/bin/node"}, [:binary, :exit_status, args: ["/app/worker/controller-server.mjs"]])
+# Port output is a byte stream; readiness may arrive in multiple chunks.
+await_ready = fn await_ready, buffer, deadline ->
+  remaining = max(0, deadline - System.monotonic_time(:millisecond))
+  receive do
+    {^broker, {:data, chunk}} ->
+      buffer = buffer <> chunk
+      cond do
+        byte_size(buffer) > 4096 -> raise "broker startup output exceeded limit"
+        "BROKER_LISTENING disabled" in String.split(buffer, "\n", trim: true) and String.ends_with?(buffer, "\n") ->
+          IO.puts("BROKER_LISTENING disabled")
+        true -> await_ready.(await_ready, buffer, deadline)
+      end
+    {^broker, {:exit_status, _}} -> raise "broker startup failed"
+  after
+    remaining -> raise "broker startup timeout"
+  end
+end
+await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
 port = System.fetch_env!("PORT") |> String.to_integer()
 {:ok, _} = Bandit.start_link(plug: {StyxBootstrap.Health, identity}, port: port, ip: {0, 0, 0, 0})
@@ -49,4 +94,6 @@ Task.start(fn ->
     _ -> IO.puts("MARATHON_SMOKE transport unavailable")
   end
 end)
-Process.sleep(:infinity)
+receive do
+  {^broker, {:exit_status, _}} -> raise "broker exited"
+end
