@@ -46,10 +46,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
 
   defp request(sentence) do
     with {:ok, token} <- ServiceAuth.token() do
-      case Req.post(@endpoint,
-             json: %{sentence: sentence},
-             headers: [{"authorization", "Bearer " <> token}],
-             redirect: false, retry: false, receive_timeout: 10_000) do
+      case Req.post(@endpoint, json: %{sentence: sentence}, headers: [{"authorization", "Bearer " <> token}], redirect: false, retry: false, receive_timeout: 10_000) do
         {:ok, %{status: 200, body: body}} -> {:ok, body}
         {:ok, %{status: status}} -> {:error, {:sesh_http, status}}
         {:error, _} -> {:error, :sesh_transport}
