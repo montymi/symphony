@@ -18,3 +18,6 @@ Goal: run upstream Symphony with a native Sesh tracker through Connect, then del
 
 ## Current status
 Bootstrap contract only; implementation, credentials, tests, registration, Railway deployment and worker launch remain outstanding. Upstream prototype is evaluation-only; production hardening is separate.
+
+## Runtime identity (Sesh #41)
+The bootstrap service generates a 3072-bit RSA identity only when the dedicated Railway volume is mounted at /identity. The key lives at /identity/styx/private.pem (0600, directory 0700); it is never returned by HTTP or written to Git. A public PEM and SHA-256 SPKI fingerprint are available at /.well-known/symphony-identity.json and in bootstrap logs. Verify the fingerprint before approving Hades admission. The single replica and private volume are interim custody, not an HSM: Railway administrators, privileged runtime processes and volume backups remain in the trust boundary. Do not mount this volume into workers. Loss or compromise requires Hades key rotation/revocation and an explicit recovery procedure. Dispatch remains disabled. JWT renewal and authorized Sesh smoke test remain separate work under #41/#42.
