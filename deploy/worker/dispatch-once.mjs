@@ -48,6 +48,8 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
  const item=await readTicket();
  if(item?.status!=="ready")return {status:"not_ready"};
  const binding=approvedTicket(item);
+ if(repo?.name!=="montymi/sesh"||!SHA.test(repo.commit)||Buffer.byteLength(binding.task)>16384)
+   throw Error("invalid approved run scope");
  if(!Array.isArray(files)||!Array.isArray(newFiles)||!files.length||files.length+newFiles.length>16||
     new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f\x7f]/.test(p)))
