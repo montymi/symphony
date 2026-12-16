@@ -70,8 +70,11 @@ defmodule SymphonyElixir.Sesh.Execution do
           when is_map(result) ->
             {:ok, result}
 
-          {:ok, %{status: status}} -> {:error, {:sesh_refused, status}}
-          _ -> {:error, :sesh_transport_uncertain}
+          {:ok, %{status: status}} ->
+            {:error, {:sesh_refused, status}}
+
+          _ ->
+            {:error, :sesh_transport_uncertain}
         end
 
       _ ->
