@@ -11,6 +11,7 @@ COPY deploy/runtime_identity.exs /app/runtime_identity.exs
 COPY deploy/marathon_smoke.exs /app/marathon_smoke.exs
 COPY deploy/bootstrap_health.exs /app/bootstrap_health.exs
 COPY deploy/worker/ /app/worker/
+COPY docs/contracts/ /docs/contracts/
 RUN node --test /app/worker/*.test.mjs
 ENV PORT=8080
 EXPOSE 8080
