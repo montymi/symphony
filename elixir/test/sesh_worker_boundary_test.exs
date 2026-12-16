@@ -9,6 +9,7 @@ defmodule SymphonyElixir.Sesh.WorkerBoundaryTest do
 
   test "a tracker reload cannot route an existing Sesh issue through the legacy runner" do
     assert {:error, :isolated_worker_not_connected} = WorkerBoundary.authorize("linear", %Issue{identifier: "SESH-30"})
+
     assert {:error, :isolated_worker_not_connected} =
              WorkerBoundary.authorize("linear", %Issue{native_ref: %{"ready_revision" => 1, "text_hash" => "hash"}})
   end
