@@ -45,6 +45,14 @@ export function openRunStore(path) {
       PRIMARY KEY(run_name,request_id)
     ) STRICT;`);
   db.exec("PRAGMA foreign_keys=ON");
+  db.exec(`CREATE TABLE IF NOT EXISTS spend_limits (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), remaining_microdollars INTEGER NOT NULL CHECK(remaining_microdollars>=0)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS spend_reservations (
+    run_name TEXT NOT NULL, request_id TEXT NOT NULL, microdollars INTEGER NOT NULL CHECK(microdollars>0),
+    PRIMARY KEY(run_name,request_id),
+    FOREIGN KEY(run_name,request_id) REFERENCES broker_requests(run_name,request_id)
+  ) STRICT;`);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -125,8 +133,33 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO broker_requests VALUES(?,?,?,?,?)").run(run.name,request.requestId,request.kind,units,now);
         db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
           .run(units,reads,calls,run.name);
-        return Object.freeze({runId:run.name,kind:request.kind,reservedUnits:units,
+        return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
           ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path}:{model:request.model,input:request.input,maxOutputTokens:request.maxOutputTokens})});
+      });
+    },
+    // Set once by the trusted controller, never by a worker.
+    grantSpend(name,microdollars,now=Date.now()) {
+      if(!Number.isSafeInteger(microdollars)||microdollars<1||microdollars>100000000||
+         !Number.isSafeInteger(now))throw Error("invalid spend limit");
+      return transaction(()=>{
+        const run=get(name);
+        if(!run||run.state!=="running"||now<run.updated_at||now>=run.expires_at-30000)throw Error("spend denied");
+        db.prepare("INSERT INTO spend_limits VALUES(?,?)").run(name,microdollars);
+      });
+    },
+    reserveSpend(op,microdollars,now=Date.now()) {
+      if(!Number.isSafeInteger(microdollars)||microdollars<1||!Number.isSafeInteger(now)||
+         !op||op.kind!=="model.infer")throw Error("spend denied");
+      return transaction(()=>{
+        const run=get(op.runId);
+        const grant=db.prepare("SELECT revoked FROM broker_grants WHERE run_name=?").get(op.runId);
+        const request=db.prepare("SELECT kind FROM broker_requests WHERE run_name=? AND request_id=?").get(op.runId,op.requestId);
+        if(!run||run.state!=="running"||!grant||grant.revoked||now<run.updated_at||now>=run.expires_at-30000||
+           request?.kind!=="model.infer")throw Error("spend denied");
+        db.prepare("INSERT INTO spend_reservations VALUES(?,?,?)").run(op.runId,op.requestId,microdollars);
+        const result=db.prepare("UPDATE spend_limits SET remaining_microdollars=remaining_microdollars-? WHERE run_name=? AND remaining_microdollars>=?")
+          .run(microdollars,op.runId,microdollars);
+        if(result.changes!==1)throw Error("spend budget exhausted");
       });
     },
     revokeBroker(name) {
