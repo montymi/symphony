@@ -33,7 +33,7 @@ test("launcher rejects failed or oversized worker output",async()=>{
  vm.runCommand=async()=>({exitCode:0,stdout:async()=>"x".repeat(65537)});
  await assert.rejects(adapter.launch(vm,{config,token:"f".repeat(64)}));
 });
-function gitMock(){
+function gitMock(newFile=false){
  const calls=[], root="https://api.github.com/repos/montymi/sesh", proposed="e".repeat(40), head="f".repeat(40);
  const fetcher=async(url,opts)=>{
   assert.ok(url.startsWith(root)); const path=url.slice(root.length),method=opts.method??"GET";
@@ -44,7 +44,7 @@ function gitMock(){
   else if(path==="/git/commits/"+commit)data={sha:commit,tree:{sha:tree}};
   else if(path==="/git/trees/"+tree)data={sha:tree,truncated:false,tree:[{path:"a.py",mode:"100644",type:"blob",sha:blob,size:4}]};
   else if(path==="/git/blobs/"+blob)data={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
-  else if(path==="/git/trees"&&method==="POST"){assert.deepEqual(body,{base_tree:tree,tree:[{path:"a.py",mode:"100644",type:"blob",content:"x=2\n"}]});data={sha:proposed};}
+  else if(path==="/git/trees"&&method==="POST"){assert.deepEqual(body,{base_tree:tree,tree:[{path:newFile?"migration.py":"a.py",mode:"100644",type:"blob",content:"x=2\n"}]});data={sha:proposed};}
   else if(path==="/git/commits"&&method==="POST"){assert.deepEqual(body.parents,[commit]);data={sha:head};}
   else if(path==="/git/refs"&&method==="POST"){assert.equal(body.ref,"refs/heads/symphony/"+run);data={ref:body.ref,object:{sha:head}};}
   else if(path==="/pulls"&&method==="POST")data={number:7,html_url:"https://github.com/montymi/sesh/pull/7",head:{sha:head},base:{ref:"main"}};
@@ -65,4 +65,15 @@ test("writer refuses out-of-scope changes, stale claims and no-op replacements",
  assert.equal(calls.length,0);
  await assert.rejects(write({...args,replacements:{"a.py":"x=1\n"}}));
  assert.equal(calls.filter(c=>c.method==="POST").length,0);
+});
+
+test("writer creates only explicitly approved absent files and refuses overwrite",async()=>{
+ const {calls,fetcher}=gitMock(true),write=githubWriter({token:"write",readToken:"read",files:["a.py"],newFiles:["migration.py"],fetcher});
+ await assert.rejects(write({...args,replacements:{"unknown.py":"x"}}));
+ assert.equal(calls.length,0);
+ assert.equal(await write({...args,replacements:{"migration.py":"x=2\n"}}),"https://github.com/montymi/sesh/pull/7");
+ const other=gitMock(),bad=githubWriter({token:"write",readToken:"read",files:["other.py"],newFiles:["a.py"],fetcher:other.fetcher});
+ await assert.rejects(bad(args),/already exists/);
+ assert.equal(other.calls.filter(c=>c.method==="POST").length,0);
+ assert.throws(()=>githubWriter({token:"write",readToken:"read",files:["a.py"],newFiles:["a.py"],fetcher}));
 });
