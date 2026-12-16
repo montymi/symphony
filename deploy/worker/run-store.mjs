@@ -4,6 +4,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
 import { planRun } from "./lifecycle.mjs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { authorizeOperation } from "./broker-policy.mjs";
 import { dirname, isAbsolute } from "node:path";
 
 const transitions = {
@@ -30,7 +32,19 @@ export function openRunStore(path) {
       claim_id INTEGER NOT NULL UNIQUE, repo TEXT NOT NULL, commit_sha TEXT NOT NULL,
       expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','starting','running','stopping','stopped')),
       updated_at INTEGER NOT NULL, UNIQUE(ticket_id,revision)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS broker_grants (
+      run_name TEXT PRIMARY KEY REFERENCES runs(name), digest TEXT NOT NULL,
+      models TEXT NOT NULL, max_output INTEGER NOT NULL,
+      remaining_units INTEGER NOT NULL, remaining_reads INTEGER NOT NULL,
+      remaining_calls INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS broker_requests (
+      run_name TEXT NOT NULL REFERENCES runs(name), request_id TEXT NOT NULL,
+      kind TEXT NOT NULL, reserved_units INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY(run_name,request_id)
     ) STRICT;`);
+  db.exec("PRAGMA foreign_keys=ON");
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -68,6 +82,55 @@ export function openRunStore(path) {
         if(result.changes!==1) throw Error("run transition conflict");
         return get(name);
       });
+    },
+    // Trusted controller only. Issue once; no general token-mint endpoint.
+    grantBroker(name,limits,now=Date.now()) {
+      const integer=(n,max)=>Number.isSafeInteger(n)&&n>0&&n<=max;
+      if(!Number.isSafeInteger(now)||!limits||!Array.isArray(limits.models)||limits.models.length>16||
+         limits.models.some(m=>typeof m!=="string"||!m||m.length>128)||
+         !integer(limits.maxOutputTokens,100000)||!integer(limits.totalUnits,10000000)||
+         !integer(limits.reads,10000)||!integer(limits.calls,10000)) throw Error("invalid broker limits");
+      const token=randomBytes(32).toString("hex");
+      const digest=createHash("sha256").update(token).digest("hex");
+      return transaction(()=>{
+        const run=get(name);
+        if(!run||run.state!=="running"||now>=run.expires_at-30000||now<run.updated_at) throw Error("broker denied");
+        db.prepare("INSERT INTO broker_grants VALUES(?,?,?,?,?,?,?,0)")
+          .run(name,digest,JSON.stringify(limits.models),limits.maxOutputTokens,limits.totalUnits,limits.reads,limits.calls);
+        return token;
+      });
+    },
+    authorizeBroker(token,request,now=Date.now()) {
+      if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
+         typeof request.runId!=="string"||typeof request.requestId!=="string"||
+         !/^[0-9a-f]{32}$/.test(request.requestId)||!Number.isSafeInteger(now)) throw Error("broker denied");
+      const digest=createHash("sha256").update(token).digest();
+      return transaction(()=>{
+        const run=get(request.runId);
+        const grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(request.runId);
+        if(!run||!grant||grant.revoked||now<run.updated_at||
+           !timingSafeEqual(digest,Buffer.from(grant.digest,"hex"))||
+           !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
+             repo:run.repo,commit:run.commit_sha,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
+          throw Error("broker denied");
+        let units=0,reads=0,calls=0;
+        if(request.kind==="repo.read") reads=1;
+        else {
+          // Input bytes plus output ceiling are conservative work units, not billing tokens.
+          if(typeof request.input!=="string"||Buffer.byteLength(request.input)>65536) throw Error("broker denied");
+          units=Buffer.byteLength(request.input)+request.maxOutputTokens;
+          calls=1;
+        }
+        if(grant.remaining_units<units||grant.remaining_reads<reads||grant.remaining_calls<calls) throw Error("broker budget exhausted");
+        db.prepare("INSERT INTO broker_requests VALUES(?,?,?,?,?)").run(run.name,request.requestId,request.kind,units,now);
+        db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
+          .run(units,reads,calls,run.name);
+        return Object.freeze({runId:run.name,kind:request.kind,reservedUnits:units,
+          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path}:{model:request.model,input:request.input,maxOutputTokens:request.maxOutputTokens})});
+      });
+    },
+    revokeBroker(name) {
+      return transaction(()=>db.prepare("UPDATE broker_grants SET revoked=1 WHERE run_name=?").run(name).changes===1);
     },
     get,
     unresolved() {return db.prepare("SELECT * FROM runs WHERE state!='stopped' ORDER BY updated_at").all();},
