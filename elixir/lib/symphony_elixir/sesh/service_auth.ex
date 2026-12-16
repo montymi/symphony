@@ -79,18 +79,46 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
 
   @doc false
   @spec validate_grants(term()) :: {:ok, [String.t()]} | {:error, atom()}
-  def validate_grants(%{"service" => "symphony", "grants" => [%{"app_id" => "sesh", "verbs" => verbs}], "audiences" => [project]})
-      when is_list(verbs) do
-    # Hades replaces the entire service/app grant. Accept only the exact
-    # bootstrap read set or the owner-approved claim/submit set, never wildcards.
-    allowed = Enum.sort(verbs) in [["sesh.tickets@1"], ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"]]
+  def validate_grants(%{"service" => "symphony", "grants" => grants, "audiences" => projects})
+      when is_list(grants) and is_list(projects) do
+    # Accept only the exact bootstrap or execution grant, optionally paired
+    # with an explicit read-only Ariadne grant. No wildcard or other app.
+    apps = Enum.map(grants, &grant_app/1)
 
     cond do
-      not allowed -> {:error, :unexpected_styx_grants}
-      not digits?(project) -> {:error, :invalid_styx_audience}
-      true -> {:ok, [project]}
+      Enum.sort(apps) not in [["sesh"], ["ariadne", "sesh"]] ->
+        {:error, :unexpected_styx_grants}
+
+      not Enum.all?(grants, &allowed_grant?/1) ->
+        {:error, :unexpected_styx_grants}
+
+      length(projects) != length(apps) or length(Enum.uniq(projects)) != length(projects) or
+          not Enum.all?(projects, &digits?/1) ->
+        {:error, :invalid_styx_audience}
+
+      true ->
+        {:ok, projects}
     end
   end
 
   def validate_grants(_), do: {:error, :unexpected_styx_grants}
+
+  defp grant_app(%{"app_id" => app}) when is_binary(app), do: app
+  defp grant_app(_), do: ""
+
+  defp allowed_grant?(%{"app_id" => "sesh", "verbs" => verbs}) when is_list(verbs) do
+    Enum.sort(verbs) in [["sesh.tickets@1"], ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"]]
+  end
+
+  defp allowed_grant?(%{"app_id" => "ariadne", "verbs" => verbs}) when is_list(verbs) do
+    Enum.sort(verbs) == [
+      "ariadne.connections@1",
+      "ariadne.decisions@1",
+      "ariadne.neighbors@1",
+      "ariadne.query@1",
+      "ariadne.repos@1"
+    ]
+  end
+
+  defp allowed_grant?(_), do: false
 end
