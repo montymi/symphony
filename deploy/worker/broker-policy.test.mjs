@@ -14,3 +14,10 @@ test("model and output ceilings",()=>{
  assert.equal(authorizeOperation(record,request,0),true);
  for(const r of [{...request,model:"other"},{...request,maxOutputTokens:1025},{...request,maxOutputTokens:-1}]) assert.equal(authorizeOperation(record,r,0),false);
 });
+
+test("malformed record and encoded path fail closed",()=>{
+ assert.equal(authorizeOperation(record,{...read,path:"%2e%2e/secret"},0),false);
+ assert.equal(authorizeOperation({...record,runId:undefined},{...read,runId:undefined},0),false);
+ assert.equal(authorizeOperation(record,read,NaN),false);
+ assert.equal(authorizeOperation({...record,maxOutputTokens:"1024"},{runId:"r1",kind:"model.infer",model:"approved-model",maxOutputTokens:1},0),false);
+});
