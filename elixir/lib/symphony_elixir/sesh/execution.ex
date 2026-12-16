@@ -1,0 +1,72 @@
+defmodule SymphonyElixir.Sesh.Execution do
+  @moduledoc "Trusted controller-only, revision-bound Sesh claim and submission."
+  alias SymphonyElixir.Sesh.ServiceAuth
+  @root "https://connect.montymi.com/rest/v1/capabilities/"
+
+  def claim(revision, hash, opts \\ []) do
+    nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+    with {:ok, fields} <- fields(revision, hash, nonce),
+         {:ok, result} <- invoke("claim", "claim " <> fields, opts),
+         {:ok, receipt} <- claim_receipt(result, revision, hash, nonce) do
+      {:ok, receipt}
+    end
+  end
+
+  def submit(%{"service" => "symphony", "id" => 30, "claim_id" => claim_id,
+               "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, pr, opts \\ []) do
+    with true <- is_integer(claim_id) and claim_id > 0,
+         true <- is_binary(pr) and Regex.match?(~r|^https://github\.com/montymi/sesh/pull/[1-9][0-9]*$|, pr),
+         {:ok, fields} <- fields(revision, hash, nonce),
+         {:ok, result} <- invoke("submit", "submit " <> fields <> " pr " <> pr, opts),
+         %{"id" => 30, "claim_id" => ^claim_id, "ready_revision" => ^revision, "pr" => ^pr} <- result do
+      {:ok, true}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :submission_unconfirmed}
+    end
+  end
+
+  defp fields(revision, hash, nonce) do
+    if is_integer(revision) and revision in 1..2147483647 and
+       is_binary(hash) and Regex.match?(~r/^sha256:[0-9a-f]{64}$/, hash) and
+       is_binary(nonce) and Regex.match?(~r/^[0-9a-f]{32}$/, nonce) do
+      {:ok, "ticket #30 revision #{revision} hash #{hash} nonce #{nonce}"}
+    else
+      {:error, :invalid_claim_binding}
+    end
+  end
+
+  @doc false
+  def claim_receipt(%{"id" => 30, "claim_id" => id, "ready_revision" => revision,
+                      "text_hash" => hash, "expires_at" => expires}, revision, hash, nonce)
+      when is_integer(id) and id > 0 and is_binary(expires) do
+    with {:ok, at, _} <- DateTime.from_iso8601(expires),
+         true <- DateTime.diff(at, DateTime.utc_now(), :second) >= 40 do
+      {:ok, %{"service" => "symphony", "id" => 30, "claim_id" => id,
+              "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce, "expires_at" => expires}}
+    else
+      _ -> {:error, :invalid_claim_receipt}
+    end
+  end
+  def claim_receipt(_, _, _, _), do: {:error, :invalid_claim_receipt}
+
+  defp invoke(verb, sentence, opts) do
+    auth = Keyword.get(opts, :auth, &ServiceAuth.token/0)
+    post = Keyword.get(opts, :post, &Req.post/2)
+    capability = "sesh." <> verb
+    with {:ok, token} when is_binary(token) and byte_size(token) > 0 <- auth.() do
+      case post.(@root <> capability <> "/invoke",
+            json: %{sentence: sentence},
+            headers: [{"authorization", "Bearer " <> token}],
+            retry: false, redirect: false, receive_timeout: 10_000) do
+        {:ok, %{status: 200, body: %{"ok" => true, "capability" => ^capability, "result" => result}}} when is_map(result) -> {:ok, result}
+        {:ok, %{status: status}} -> {:error, {:sesh_refused, status}}
+        _ -> {:error, :sesh_transport_uncertain}
+      end
+    else
+      _ -> {:error, :sesh_auth_unavailable}
+    end
+  rescue
+    _ -> {:error, :sesh_transport_uncertain}
+  end
+end
