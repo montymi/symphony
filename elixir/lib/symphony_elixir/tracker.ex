@@ -16,6 +16,7 @@ defmodule SymphonyElixir.Tracker do
     "gitlab" => SymphonyElixir.GitLab.Adapter,
     "jira" => SymphonyElixir.Jira.Adapter,
     "linear" => SymphonyElixir.Linear.Adapter,
+    "sesh" => SymphonyElixir.Sesh.Adapter,
     "memory" => SymphonyElixir.Tracker.Memory
   }
 
