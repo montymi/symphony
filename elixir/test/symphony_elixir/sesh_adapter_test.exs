@@ -44,6 +44,7 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
   test "declares service token as a secret" do
     assert Adapter.secret_environment_names(%{}) == ["STYX_SERVICE_ACCESS_TOKEN", "STYX_SERVICE_PRIVATE_KEY"]
   end
+
   test "JWT assertion binds the machine identity, key id, issuer and five-minute lifetime" do
     key = :public_key.generate_key({:rsa, 2048, 65537})
     jwt = SymphonyElixir.Sesh.ServiceAuth.assertion("123", "456", key, 1000)
