@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Sesh.Execution do
 
   @spec claim(integer(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def claim(revision, hash, opts \\ []) do
-    nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+    nonce = Keyword.get_lazy(opts, :nonce, fn -> :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower) end)
 
     with {:ok, fields} <- fields(revision, hash, nonce),
          {:ok, result} <- invoke("claim", "claim " <> fields, opts) do
@@ -55,12 +55,13 @@ defmodule SymphonyElixir.Sesh.Execution do
     auth = Keyword.get(opts, :auth, &ServiceAuth.token/0)
     post = Keyword.get(opts, :post, &Req.post/2)
     capability = "sesh." <> verb
+    key = :crypto.hash(:sha256, sentence) |> Base.encode16(case: :lower)
 
     case auth.() do
       {:ok, token} when is_binary(token) and byte_size(token) > 0 ->
         case post.(@root <> capability <> "/invoke",
                json: %{sentence: sentence},
-               headers: [{"authorization", "Bearer " <> token}],
+               headers: [{"authorization", "Bearer " <> token}, {"idempotency-key", key}],
                retry: false,
                redirect: false,
                receive_timeout: 10_000
