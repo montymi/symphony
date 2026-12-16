@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Sesh.AdapterTest do
   use ExUnit.Case, async: true
-  alias SymphonyElixir.Sesh.Adapter
+  alias SymphonyElixir.Sesh.{Adapter, ServiceAuth}
 
   defp response do
     %{
@@ -47,8 +47,8 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
   end
 
   test "JWT assertion binds the machine identity, key id, issuer and five-minute lifetime" do
-    key = :public_key.generate_key({:rsa, 2048, 65537})
-    jwt = SymphonyElixir.Sesh.ServiceAuth.assertion("123", "456", key, 1000)
+    key = :public_key.generate_key({:rsa, 2048, 65_537})
+    jwt = ServiceAuth.assertion("123", "456", key, 1000)
     [h, p, sig] = String.split(jwt, ".")
     assert Jason.decode!(Base.url_decode64!(h, padding: false)) == %{"alg" => "RS256", "typ" => "JWT", "kid" => "456"}
     assert Jason.decode!(Base.url_decode64!(p, padding: false)) == %{"iss" => "123", "sub" => "123", "aud" => "https://styx.montymi.com", "iat" => 1000, "exp" => 1300}
