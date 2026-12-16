@@ -47,12 +47,19 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   defp encode(value), do: value |> Jason.encode!() |> Base.url_encode64(padding: false)
 
   defp issue(user, kid, key, projects) do
-    scope = Enum.join(["openid" | Enum.map(projects, &"urn:zitadel:iam:org:project:id:#{&1}:aud")] ++
-      ["urn:zitadel:iam:org:projects:roles"], " ")
+    scope =
+      Enum.join(
+        ["openid" | Enum.map(projects, &"urn:zitadel:iam:org:project:id:#{&1}:aud")] ++
+          ["urn:zitadel:iam:org:projects:roles"],
+        " "
+      )
+
     case Req.post(@issuer <> "/oauth/v2/token",
-           form: [grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-             assertion: assertion(user, kid, key, System.system_time(:second)), scope: scope],
-           redirect: false, retry: false, receive_timeout: 10_000) do
+           form: [grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: assertion(user, kid, key, System.system_time(:second)), scope: scope],
+           redirect: false,
+           retry: false,
+           receive_timeout: 10_000
+         ) do
       {:ok, %{status: 200, body: %{"access_token" => token}}} when is_binary(token) and byte_size(token) > 0 -> {:ok, token}
       {:ok, %{status: status}} -> {:error, {:styx_token_http, status}}
       {:error, _} -> {:error, :styx_token_transport}
@@ -62,19 +69,20 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
   end
 
   defp audiences(token) do
-    case Req.get(@grants, headers: [{"authorization", "Bearer " <> token}],
-           redirect: false, retry: false, receive_timeout: 10_000) do
+    case Req.get(@grants, headers: [{"authorization", "Bearer " <> token}], redirect: false, retry: false, receive_timeout: 10_000) do
       {:ok, %{status: 200, body: body}} -> validate_grants(body)
       {:ok, %{status: status}} -> {:error, {:styx_grants_http, status}}
       {:error, _} -> {:error, :styx_grants_transport}
     end
   end
+
   @doc false
   def validate_grants(%{"service" => "symphony", "grants" => [%{"app_id" => "sesh", "verbs" => verbs}], "audiences" => [project]})
       when is_list(verbs) do
     # Hades replaces the entire service/app grant. Accept only the exact
     # bootstrap read set or the owner-approved claim/submit set, never wildcards.
     allowed = Enum.sort(verbs) in [["sesh.tickets@1"], ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"]]
+
     cond do
       not allowed -> {:error, :unexpected_styx_grants}
       not digits?(project) -> {:error, :invalid_styx_audience}
