@@ -2,7 +2,8 @@
 // Requires Node >=22.13 with node:sqlite. Place DB on a dedicated persistent
 // local filesystem, never inside a worker or on a shared network filesystem.
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
+import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
+import { planRun } from "./lifecycle.mjs";
 import { dirname, isAbsolute } from "node:path";
 
 const transitions = {
@@ -15,6 +16,12 @@ const transitions = {
 export function openRunStore(path) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
+  const parent = lstatSync(dirname(path));
+  if (!parent.isDirectory() || (parent.mode & 0o077) !== 0) throw Error("private store directory required");
+  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  closeSync(fd);
+  const file = lstatSync(path);
+  if (!file.isFile() || file.nlink !== 1 || (file.mode & 0o077) !== 0) throw Error("private regular store file required");
   const db = new DatabaseSync(path);
   chmodSync(path,0o600);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -40,6 +47,8 @@ export function openRunStore(path) {
           !/^[0-9a-f]{40}$/.test(plan.repo?.commit??"") ||
           !Number.isSafeInteger(plan.expiresAt) || !Number.isSafeInteger(now) ||
           plan.expiresAt-now<40_000) throw Error("invalid reservation");
+      const canonical = planRun(claim,plan.repo,now);
+      if (canonical.name !== plan.name || canonical.expiresAt !== plan.expiresAt) throw Error("reservation binding mismatch");
       return transaction(()=>{
         db.prepare("INSERT INTO runs VALUES(?,?,?,?,?,?,?,'reserved',?)")
           .run(plan.name,claim.id,claim.ready_revision,claim.claim_id,plan.repo.name,plan.repo.commit,plan.expiresAt,now);
@@ -47,9 +56,10 @@ export function openRunStore(path) {
       });
     },
     mark(next,name,expected,now=Date.now()) {
+      if (!Number.isSafeInteger(now)) throw Error("invalid transition time");
       return transaction(()=>{
         const row=get(name), allowed=Array.isArray(expected)?expected:[expected];
-        if(!row || !allowed.includes(row.state) || !transitions[row.state]?.includes(next))
+        if(!row || now < row.updated_at || !allowed.includes(row.state) || !transitions[row.state]?.includes(next))
           throw Error("run transition conflict");
         if((next==="starting"||next==="running") && row.expires_at-now<30_000)
           throw Error("run lease expired");
