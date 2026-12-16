@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
   alias SymphonyElixir.Tracker.Issue
 
   @endpoint "https://connect.montymi.com/rest/v1/capabilities/sesh.tickets/invoke"
-  @token_env "STYX_SERVICE_ACCESS_TOKEN"
+  alias SymphonyElixir.Sesh.ServiceAuth
   @states ~w(open ready doing review done)
 
   @impl true
@@ -18,7 +18,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
   end
 
   @impl true
-  def secret_environment_names(_settings), do: [@token_env]
+  def secret_environment_names(_settings), do: ["STYX_SERVICE_ACCESS_TOKEN", "STYX_SERVICE_PRIVATE_KEY"]
 
   @impl true
   def fetch_issues_by_states([]), do: {:ok, []}
@@ -45,22 +45,15 @@ defmodule SymphonyElixir.Sesh.Adapter do
   end
 
   defp request(sentence) do
-    case System.get_env(@token_env) do
-      token when is_binary(token) and byte_size(token) > 0 ->
-        case Req.post(@endpoint,
-               json: %{sentence: sentence},
-               headers: [{"authorization", "Bearer " <> token}],
-               redirect: false,
-               retry: false,
-               receive_timeout: 10_000
-             ) do
-          {:ok, %{status: 200, body: body}} -> {:ok, body}
-          {:ok, %{status: status}} -> {:error, {:sesh_http, status}}
-          {:error, _} -> {:error, :sesh_transport}
-        end
-
-      _ ->
-        {:error, :missing_styx_service_access_token}
+    with {:ok, token} <- ServiceAuth.token() do
+      case Req.post(@endpoint,
+             json: %{sentence: sentence},
+             headers: [{"authorization", "Bearer " <> token}],
+             redirect: false, retry: false, receive_timeout: 10_000) do
+        {:ok, %{status: 200, body: body}} -> {:ok, body}
+        {:ok, %{status: status}} -> {:error, {:sesh_http, status}}
+        {:error, _} -> {:error, :sesh_transport}
+      end
     end
   end
 
