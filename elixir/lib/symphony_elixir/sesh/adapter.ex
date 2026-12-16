@@ -81,7 +81,7 @@ defmodule SymphonyElixir.Sesh.Adapter do
          id: "30",
          identifier: "SESH-30",
          title: title,
-         description: Enum.join([description | Enum.map(comments, & &1["text"])], "\n\n"),
+         description: description,
          state: state,
          native_ref: %{"ready_revision" => revision, "text_hash" => hash},
          dispatchable: false
