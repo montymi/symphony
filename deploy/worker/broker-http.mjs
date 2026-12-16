@@ -1,4 +1,6 @@
 import {createServer} from "node:https";
+import {randomBytes} from "node:crypto";
+import {normalizeChat} from "./chat-contract.mjs";
 const MAX_BODY=131072;
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
 // The trusted controller owns the TLS configuration and provider functions.
@@ -6,13 +8,23 @@ const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application
 export function brokerHandler({store,readFile,infer}){
   return async(req,res)=>{
     try{
-      if(req.method!=="POST"||req.url!=="/v1/operation")return send(res,404,{error:"not found"});
+      const match=/^\/runs\/(sesh-[0-9a-f]{64})\/v1\/chat\/completions$/.exec(req.url);
+      if(req.method!=="POST"||(req.url!=="/v1/operation"&&!match))return send(res,404,{error:"not found"});
       const auth=req.headers.authorization;
       if(typeof auth!=="string"||!/^Bearer [0-9a-f]{64}$/.test(auth))return send(res,403,{error:"refused"});
       if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"unsupported media"});
       let size=0;const chunks=[];
       for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY){send(res,413,{error:"too large"});return;}chunks.push(chunk);}
-      const request=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      let request=body;
+      if(match){
+        if(!body||typeof body!=="object"||Array.isArray(body)||!Object.keys(body).every(k=>["model","messages","tools","tool_choice","max_tokens","stream","n"].includes(k))||
+           (body.stream!==undefined&&body.stream!==false)||(body.n!==undefined&&body.n!==1)||
+           !Number.isSafeInteger(body.max_tokens)||body.max_tokens<1)throw Error("unsupported chat request");
+        const {model,messages,tools,tool_choice,max_tokens}=body;
+        const chat=normalizeChat({messages,...(tools===undefined?{}:{tools}),...(tool_choice===undefined?{}:{tool_choice})});
+        request={kind:"model.infer",runId:match[1],requestId:randomBytes(16).toString("hex"),model,chat,maxOutputTokens:max_tokens};
+      }
       const op=store.authorizeBroker(auth.slice(7),request);
       let result;
       try{
@@ -20,6 +32,12 @@ export function brokerHandler({store,readFile,infer}){
       }catch{return send(res,502,{error:"provider failed"});}
       // Providers must return bounded plain-text results, not headers or credentials.
       if(typeof result!=="string"||Buffer.byteLength(result)>MAX_BODY)return send(res,502,{error:"invalid provider response"});
+      if(match){
+        let completion;
+        try{completion=JSON.parse(result);}catch{return send(res,502,{error:"invalid completion"});}
+        if(completion?.model!==request.model||!Array.isArray(completion.choices)||completion.choices.length!==1||completion.choices[0]?.message?.role!=="assistant")return send(res,502,{error:"invalid completion"});
+        return send(res,200,completion);
+      }
       return send(res,200,{result});
     }catch{
       if(!res.headersSent)send(res,403,{error:"refused"});

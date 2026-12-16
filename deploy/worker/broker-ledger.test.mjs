@@ -46,9 +46,9 @@ test("stopping disables broker even without explicit revocation",t=>{
  store.mark("stopping",plan.name,"running",now);
  assert.throws(()=>store.authorizeBroker(token,read,now));
 });
-async function call(handler,token,body){
+async function call(handler,token,body,url="/v1/operation"){
  const req=Readable.from([Buffer.from(JSON.stringify(body))]);
- Object.assign(req,{method:"POST",url:"/v1/operation",headers:{authorization:"Bearer "+token,"content-type":"application/json"}});
+ Object.assign(req,{method:"POST",url,headers:{authorization:"Bearer "+token,"content-type":"application/json"}});
  const res={headersSent:false,writeHead(status){this.status=status;this.headersSent=true;},end(body){this.body=JSON.parse(body);}};
  await handler(req,res);return res;
 }
@@ -87,4 +87,23 @@ test("structured chat charges full serialized message and tool schema budget",t=
  assert.equal(op.reservedUnits,Buffer.byteLength(JSON.stringify(chat))+10);
  assert.throws(()=>store.authorizeBroker(token,{...base,chat,input,requestId:"7".repeat(32)},now));
  assert.throws(()=>store.authorizeBroker(token,{...base,chat:{messages:[{role:"user",content:"x".repeat(400)}]},requestId:"8".repeat(32)},now));
+});
+
+test("run-bound OpenAI endpoint preserves completion and refuses unsupported requests",async t=>{
+ const {store,token,plan}=setup(t,400);
+ const url="/runs/"+plan.name+"/v1/chat/completions";
+ const body={model:"test",messages:[{role:"user",content:"hello"}],max_tokens:10,stream:false};
+ let count=0;
+ const completion={id:"test",model:"test",object:"chat.completion",choices:[{message:{role:"assistant",content:"hello"},finish_reason:"stop",index:0}]};
+ const handler=brokerHandler({store,readFile:async()=>assert.fail("not a read"),infer:async op=>{count++;assert.equal(op.runId,plan.name);assert.deepEqual(op.chat.messages,body.messages);return JSON.stringify(completion);}});
+ assert.equal((await call(handler,"0".repeat(64),body,url)).status,403);
+ assert.equal((await call(handler,token,{...body,stream:true},url)).status,403);
+ assert.equal((await call(handler,token,{...body,model:"other"},url)).status,403);
+ assert.equal((await call(handler,token,{...body,max_tokens:11},url)).status,403);
+ assert.equal((await call(handler,token,{...body,base_url:"https://example.com"},url)).status,403);
+ assert.equal((await call(handler,token,body,"/runs/sesh-"+"a".repeat(64)+"/v1/chat/completions")).status,403);
+ assert.deepEqual((await call(handler,token,body,url)).body,completion);
+ assert.deepEqual((await call(handler,token,body,url)).body,completion);
+ assert.equal((await call(handler,token,body,url)).status,403);
+ assert.equal(count,2);
 });
