@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Sesh.Execution do
   alias SymphonyElixir.Sesh.ServiceAuth
   @root "https://connect.montymi.com/rest/v1/capabilities/"
 
+  @spec claim(integer(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def claim(revision, hash, opts \\ []) do
     nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
@@ -13,6 +14,7 @@ defmodule SymphonyElixir.Sesh.Execution do
     end
   end
 
+  @spec submit(map(), String.t(), keyword()) :: {:ok, true} | {:error, term()}
   def submit(%{"service" => "symphony", "id" => 30, "claim_id" => claim_id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, pr, opts \\ []) do
     with true <- is_integer(claim_id) and claim_id > 0,
          true <- is_binary(pr) and Regex.match?(~r|^https://github\.com/montymi/sesh/pull/[1-9][0-9]*$|, pr),
@@ -37,6 +39,7 @@ defmodule SymphonyElixir.Sesh.Execution do
   end
 
   @doc false
+  @spec claim_receipt(term(), integer(), String.t(), String.t()) :: {:ok, map()} | {:error, atom()}
   def claim_receipt(%{"id" => 30, "claim_id" => id, "ready_revision" => revision, "text_hash" => hash, "expires_at" => expires}, revision, hash, nonce)
       when is_integer(id) and id > 0 and is_binary(expires) do
     with {:ok, at, _} <- DateTime.from_iso8601(expires),
