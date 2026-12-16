@@ -1,5 +1,6 @@
 // Trusted controller only; workers never receive upstream credentials.
 // Fixed upstream endpoints, no redirects, bounded responses, no retries.
+import {normalizeChat,chatBytes} from "./chat-contract.mjs";
 const MAX=131072;
 async function jsonResponse(fetcher,url,options){
  const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(15000)});
@@ -68,5 +69,31 @@ export function modelInference({token,models,reserveSpend,fetcher=fetch}){
   });
   if(data.model!==op.model||!Array.isArray(data.choices)||data.choices.length!==1||typeof data.choices[0]?.message?.content!=="string")throw Error("invalid model response");
   return data.choices[0].message.content;
+ };
+}
+
+// Subconscious-specific adapter. No worker-supplied endpoint or credentials.
+// Pricing must be verified and supplied by the trusted controller.
+export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,fetcher=fetch}){
+ if(typeof token!=="string"||!token||baseURL!=="https://api.subconscious.dev/v1"||
+    typeof model!=="string"||!model.startsWith("subconscious/")||typeof reserveSpend!=="function"||!tariff)throw Error("invalid Subconscious configuration");
+ for(const n of [tariff.inputPerMillion,tariff.outputPerMillion,tariff.overheadTokens])
+  if(!Number.isSafeInteger(n)||n<1)throw Error("invalid tariff");
+ if(tariff.overheadTokens<64)throw Error("invalid overhead");
+ return async op=>{
+  if(op.kind!=="model.infer"||op.model!==model||!Number.isSafeInteger(op.maxOutputTokens)||op.maxOutputTokens<1)throw Error("model scope refused");
+  const chat=normalizeChat(op.chat??{messages:[{role:"user",content:op.input}]});
+  const cost=(BigInt(chatBytes(chat)+tariff.overheadTokens)*BigInt(tariff.inputPerMillion)+BigInt(op.maxOutputTokens)*BigInt(tariff.outputPerMillion)+999999n)/1000000n;
+  if(cost<=0n||cost>BigInt(Number.MAX_SAFE_INTEGER))throw Error("invalid reservation");
+  await reserveSpend(op,Number(cost));
+  const data=await jsonResponse(fetcher,baseURL+"/chat/completions",{
+   method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+   body:JSON.stringify({...chat,model,max_tokens:op.maxOutputTokens,stream:false})
+  });
+  if(data.model!==model||!Array.isArray(data.choices)||data.choices.length!==1)throw Error("invalid completion");
+  const m=data.choices[0].message;
+  if(!m||m.role!=="assistant"||(m.content!==null&&typeof m.content!=="string"))throw Error("invalid assistant");
+  // Preserve the wire completion for LangChain, including function calls.
+  return JSON.stringify(data);
  };
 }
