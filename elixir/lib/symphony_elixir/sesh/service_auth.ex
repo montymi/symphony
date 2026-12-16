@@ -10,9 +10,8 @@ defmodule SymphonyElixir.Sesh.ServiceAuth do
     with {:ok, [user, kid, gateway]} <- config(),
          {:ok, key} <- read_key(),
          {:ok, first} <- issue(user, kid, key, [gateway]),
-         {:ok, audiences} <- audiences(first),
-         {:ok, token} <- issue(user, kid, key, Enum.uniq([gateway | audiences])) do
-      {:ok, token}
+         {:ok, audiences} <- audiences(first) do
+      issue(user, kid, key, Enum.uniq([gateway | audiences]))
     end
   end
 
