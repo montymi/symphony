@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
             "id" => 30,
             "session" => "Sesh",
             "title" => "Edit tickets",
-            "description" => "",
+            "description" => "Approved requirements",
             "status" => "ready",
             "ready_revision" => 1,
             "text_hash" => "sha256:" <> String.duplicate("a", 64),
@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
     assert issue.identifier == "SESH-30"
     assert issue.state == "ready"
     assert issue.native_ref["ready_revision"] == 1
-    assert String.contains?(issue.description, "Requirements")
+    assert issue.description == "Approved requirements"
+    refute String.contains?(issue.description, "Requirements")
     refute issue.dispatchable
   end
 
