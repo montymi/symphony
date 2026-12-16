@@ -9,7 +9,8 @@ defmodule SymphonyElixir.Sesh.ExecutionTest do
     auth = fn -> {:ok, "service-token"} end
 
     post = fn url, opts ->
-      assert opts[:headers] == [{"authorization", "Bearer service-token"}]
+      key = :crypto.hash(:sha256, opts[:json].sentence) |> Base.encode16(case: :lower)
+      assert opts[:headers] == [{"authorization", "Bearer service-token"}, {"idempotency-key", key}]
       assert opts[:retry] == false
       assert opts[:redirect] == false
       sentence = opts[:json].sentence
@@ -36,6 +37,8 @@ defmodule SymphonyElixir.Sesh.ExecutionTest do
     assert Regex.match?(~r/^[0-9a-f]{32}$/, nonce)
     assert_receive {:request, "https://connect.montymi.com/rest/v1/capabilities/sesh.claim/invoke", sentence}
     assert sentence == "claim ticket #30 revision 1 hash #{@hash} nonce #{nonce}"
+    assert {:ok, %{"nonce" => ^nonce, "claim_id" => 4}} = Execution.claim(1, @hash, Keyword.put(opts, :nonce, nonce))
+    assert_receive {:request, "https://connect.montymi.com/rest/v1/capabilities/sesh.claim/invoke", ^sentence}
     assert {:ok, true} = Execution.submit(claim, @pr, opts)
     assert_receive {:request, "https://connect.montymi.com/rest/v1/capabilities/sesh.submit/invoke", sentence}
     assert sentence == "submit ticket #30 revision 1 hash #{@hash} nonce #{nonce} pr #{@pr}"
