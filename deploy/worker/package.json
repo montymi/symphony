@@ -1,0 +1,11 @@
+{
+  "name": "symphony-worker-controller",
+  "private": true,
+  "description": "The trusted control plane image's only third-party Node dependency. Installed by the Dockerfile with npm ci --omit=dev --ignore-scripts.",
+  "dependencies": {
+    "@vercel/sandbox": "5.4.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
