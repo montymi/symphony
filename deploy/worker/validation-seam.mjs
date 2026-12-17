@@ -8,6 +8,7 @@
 //   SYMPHONY_VALIDATION_GIT_READ_TOKEN  OPTIONAL read-only token for the checkout, only if the repository is not publicly cloneable
 // SYMPHONY_VALIDATION_CHECKS and _ALLOWED_HOSTS are retired: they now live in the policy, and their presence
 // refuses startup so a stale copy can never silently disagree with it.
+import {withinReplacementLimits} from "./edits.mjs";
 import {SeamError} from "./dispatch-seams.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo,isTicketId,repoUrl} from "./repo-policy.mjs";
@@ -15,7 +16,7 @@ import {policy} from "./policy.mjs";
 export const VALIDATION_ENV_KEYS=Object.freeze(["SYMPHONY_VALIDATION_VERCEL_TOKEN","SYMPHONY_VALIDATION_VERCEL_TEAM_ID","SYMPHONY_VALIDATION_VERCEL_PROJECT_ID","SYMPHONY_VALIDATION_GIT_READ_TOKEN"]);
 const RETIRED=Object.freeze(["SYMPHONY_VALIDATION_ALLOWED_HOSTS","SYMPHONY_VALIDATION_CHECKS"]);
 const REQUIRED=VALIDATION_ENV_KEYS.slice(0,3);
-const MAX_OUTPUT=1048576,MAX_FILES=16,MAX_BYTES=65536;
+const MAX_OUTPUT=1048576,MAX_FILES=16;
 const SHA=/^[0-9a-f]{40}$/,SECRET=/^[\x21-\x7e]{8,512}$/,ID=/^[A-Za-z0-9_-]{1,128}$/;
 const SEG=/^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$/;
 const invalid=()=>new SeamError("invalid_validation_config");
@@ -48,7 +49,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox}){
   async validate({repo,replacements,claim}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
-   if(!entries.length||entries.length>MAX_FILES||Buffer.byteLength(JSON.stringify(replacements))>MAX_BYTES||
+   if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
       entries.some(([p,v])=>!safeWrite(p)||typeof v!=="string"||v.includes("\x00")))throw refused("proposal");
    // The repository's profile, from the operator's policy. isRepo() already guarantees one exists.
    const profile=policy().profileFor(repo.name);

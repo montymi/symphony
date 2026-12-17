@@ -60,7 +60,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
  const rt=await seam.build(scope);
  assert.equal(rt.broker,broker);assert.equal(rt.spend,500000);assert.deepEqual(rt.limits.models,["subconscious/deepseek-v4.1-flash-marathon"]);
- assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","spend","writePR"]);
+ assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","readSource","spend","writePR"]);
  assert.equal(await rt.create({name:run,timeout:60000}),vm);
  assert.equal(created.source.snapshotId,"snap_abc");assert.deepEqual(created.networkPolicy,{allow:["symphony.montymi.com"]});assert.equal(created.token,"vercel-secret-token");
  const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"]};
@@ -75,6 +75,17 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
  assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
+});
+test("readSource reads only an admitted existing file at the pinned commit, with the read token",async()=>{
+ const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher}),rt=await seam.build(scope);
+ assert.equal(await rt.readSource("a.py"),"x=1\n");
+ assert.ok(git.calls.length>0&&git.calls.every(c=>c.method==="GET"&&c.auth==="Bearer github-read-token"));
+ const before=git.calls.length;
+ for(const bad of ["other.py","../a.py","a.py/","",undefined,null,{}])await assert.rejects(rt.readSource(bad),/outside admitted scope/);
+ assert.equal(git.calls.length,before);   // refused before any GitHub call
+ // an admitted NEW file is not something to read: there is nothing at the pinned commit
+ const withNew=await seam.build({...scope,newFiles:["n.py"]});
+ await assert.rejects(withNew.readSource("n.py"),/outside admitted scope/);
 });
 test("writePR rejects writes outside the admitted scope before any GitHub call",async()=>{
  const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher}),rt=await seam.build(scope);

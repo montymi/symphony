@@ -40,3 +40,56 @@ test("ambiguous PR operation persists intent and never submits",async t=>{
  await assert.rejects(executeApproved(args));assert.equal(args.store.getDelivery(run).state,"writing");assert.deepEqual(events,["launch","stop","validate"]);
  await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate"]);
 });
+
+// The worker proposes edits; the controller applies them to the pinned commit's real files.
+function proposeEdits(args,{edits,newFiles,extra={}}){
+ const launch=args.launch;
+ args.launch=async(...a)=>{const {replacements,...result}=await launch(...a);return {...result,edits,...(newFiles?{newFiles}:{}),...extra};};
+}
+test("edits to a large file are applied by the controller and reach validation and the PR as complete text",async t=>{
+ const {args,events}=setup(t);
+ const big="line\n".repeat(20000)+"target = 1\n"+"line\n".repeat(20000);   // 200 KB: far past the old 64 KiB result limit
+ const read=[];args.readSource=async p=>{read.push(p);return big;};
+ proposeEdits(args,{edits:[{path:"a.py",old:"target = 1",new:"target = 2"}]});
+ let validated,written;
+ args.validate=async({replacements})=>{validated=replacements;events.push("validate");return true;};
+ args.writePR=async({replacements})=>{written=replacements;events.push("pr");return "https://github.com/montymi/sesh/pull/1";};
+ assert.equal((await executeApproved(args)).pr,"https://github.com/montymi/sesh/pull/1");
+ assert.deepEqual(read,["a.py"]);
+ assert.equal(validated["a.py"],big.replace("target = 1","target = 2"));
+ assert.equal(written["a.py"],validated["a.py"]);
+ assert.deepEqual(events.filter(e=>e!=="submit"),["launch","stop","validate","pr"]);
+});
+test("edits and approved new files together; a new file outside the approval is refused",async t=>{
+ const {args}=setup(t);args.newFiles=["migration.py"];args.readSource=async()=>"x=1\n";
+ proposeEdits(args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{"migration.py":"y=1\n"}});
+ let got;args.validate=async({replacements})=>{got=replacements;return true;};
+ await executeApproved(args);
+ assert.deepEqual(got,{"a.py":"x=2\n","migration.py":"y=1\n"});
+ const second=setup(t);second.args.newFiles=["migration.py"];second.args.readSource=async()=>"x=1\n";
+ proposeEdits(second.args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{"other.py":"y=1\n"}});
+ await assert.rejects(executeApproved(second.args),/invalid worker proposal/);
+});
+for(const [name,make] of Object.entries({
+ "an edit to a file outside the approved scope":a=>({edits:[{path:"other.py",old:"x",new:"y"}]}),
+ "an edit whose text is not in the file":a=>({edits:[{path:"a.py",old:"absent",new:"y"}]}),
+ "an edit whose text is ambiguous":a=>({edits:[{path:"a.py",old:"x",new:"y"}],files:null}),
+ "edits that change nothing":a=>({edits:[]}),
+ "edits together with whole-file replacements":a=>({edits:[{path:"a.py",old:"x=1",new:"x=2"}],extra:{replacements:{"a.py":"x=2\n"}}}),
+ "edits that are not a list":a=>({edits:{path:"a.py"}}),
+})){
+ test("refused before validation or any write: "+name,async t=>{
+  const {args,events}=setup(t);const reads=[];
+  args.readSource=async p=>{reads.push(p);return "x=1\nx=2\n";};
+  proposeEdits(args,make(args));
+  await assert.rejects(executeApproved(args),/invalid worker proposal/);
+  assert.ok(!events.includes("validate")&&!events.includes("pr")&&!events.includes("submit"));
+  assert.ok(reads.every(p=>p==="a.py"));   // never a read outside the approved files
+ });
+}
+test("edits cannot be applied without the controller's own reader",async t=>{
+ const {args,events}=setup(t);
+ proposeEdits(args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}]});
+ await assert.rejects(executeApproved(args),/invalid worker proposal/);
+ assert.ok(!events.includes("validate")&&!events.includes("pr"));
+});

@@ -14,6 +14,7 @@
 import {SeamError} from "./dispatch-seams.mjs";
 import {vercelWorker} from "./vercel-launcher.mjs";
 import {policy} from "./policy.mjs";
+import {githubReader} from "./provider-adapters.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo} from "./repo-policy.mjs";
@@ -51,8 +52,15 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
    const worker=vercelWorker({Sandbox,token:c.token,teamId:c.teamId,projectId:c.projectId,snapshotId:c.snapshotId,broker:c.broker});
    const write=githubWriter({token:c.write,readToken:c.read,repo:scope.repo.name,files:[...scope.files],newFiles:[...scope.newFiles],...(fetcher?{fetcher}:{})});
    const allowed=new Set([...scope.files,...scope.newFiles]);
+   // The controller's own read of an admitted existing file at the pinned commit, to apply the worker's edits to.
+   const reader=githubReader({token:c.read,repo:scope.repo.name,commit:scope.repo.commit,...(fetcher?{fetcher}:{})});
+   const existing=new Set(scope.files);
    return Object.freeze({
     broker:c.broker,create:worker.create,
+    readSource:async path=>{
+     if(!existing.has(path))throw Error("read outside admitted scope");
+     return reader({kind:"repo.read",repo:scope.repo.name,commit:scope.repo.commit,path});
+    },
     // Only the fixed run envelope keys can reach the sandbox, and only for this admitted scope.
     launch:async(vm,{config,token}={})=>{
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||

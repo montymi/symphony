@@ -33,9 +33,17 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_broker_error` | the broker or the model provider answered with a 5xx |
 | `worker_broker_unreachable` | the worker could not reach the broker, or it timed out |
 | `worker_tool_refused` | the agent asked for a file outside its scope, or one it had not read |
-| `worker_patch_budget` | the proposed replacements outgrew the 64 KiB result limit |
+| `worker_patch_budget` | the proposed edits and new files outgrew the 60 KB result budget, or there were more than 200 edits |
 | `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
 | `worker_result_too_large` | the result outgrew the size limit |
 | `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
 
 The lock stays held after a failure (`lock_retained`) and the claim keeps its lease; the owner recovers it with `recover ticket #<id> revision <n>` once it expires.
+
+## What the worker returns: edits, not files
+
+The worker never returns a whole existing file. It reads files in its approved scope, then proposes **edits** (`path`, exact `old` text, `new` text) and, for approved new paths only, the complete text of a new file. Its result is `{run, repo, commit, edits, newFiles}`, at most 60 KB of content (the sandbox wrapper refuses more than 64 KiB).
+
+The trusted controller applies the edits to the pinned commit's real files, which it reads itself with the read token (`readSource` in `runtime-seam.mjs`, admitted existing files only). Each edit must name an admitted existing file and replace text that occurs exactly once in what the file currently is; anything else, or an edit to a path outside the scope, refuses the whole proposal before validation or any GitHub write. The result is the same complete-text map the validation step and the GitHub writer already take, bounded at 256 KiB per file and 1 MiB in all (`edits.mjs`). The older whole-file `replacements` result is still accepted, with its old 64 KiB limit.
+
+Operator limits the worker needs: `SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS` at least 8192 (a reply must be able to hold an edit or a new file), and a `SYMPHONY_RUNTIME_TOTAL_UNITS` large enough for several calls, since each call reserves its input, the overhead and 8192 output tokens.

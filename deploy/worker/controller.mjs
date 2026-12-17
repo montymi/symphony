@@ -1,7 +1,8 @@
 // Trusted controller. All injected operations are privileged; no worker chooses them.
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {githubReader,subconsciousInference} from "./provider-adapters.mjs";
-export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],architecture,broker,create,launch,validate,writePR,submit,limits,spend}){
+import {applyEdits} from "./edits.mjs";
+export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],architecture,broker,create,launch,validate,writePR,submit,limits,spend,readSource}){
  if(!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -16,15 +17,29 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
      return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.revokeBroker(plan.name);}
  }});
- if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit||
-    !result.replacements||typeof result.replacements!=="object"||Array.isArray(result.replacements)||
-    !Object.keys(result.replacements).length||Buffer.byteLength(JSON.stringify(result.replacements))>65536||
-    Object.entries(result.replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
+ if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
+ let replacements;
+ if(result.edits!==undefined){
+  // The worker proposes edits; the controller applies them to the pinned commit's real files, read with its own token.
+  if(result.replacements!==undefined||typeof readSource!=="function"||!Array.isArray(result.edits))throw Error("invalid worker proposal");
+  const originals={};
+  for(const path of new Set(result.edits.map(e=>e?.path))){
+   if(!files.includes(path))throw Error("invalid worker proposal");
+   originals[path]=await readSource(path);
+  }
+  try{replacements=applyEdits({edits:result.edits,newFiles:result.newFiles,files,addable:newFiles,originals});}
+  catch{throw Error("invalid worker proposal");}
+ }else{
+  replacements=result.replacements;
+  if(!replacements||typeof replacements!=="object"||Array.isArray(replacements)||
+    !Object.keys(replacements).length||Buffer.byteLength(JSON.stringify(replacements))>65536||
+    Object.entries(replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
+ }
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
- if(await validate({repo,replacements:result.replacements,claim})!==true)throw Error("proposal validation refused");
+ if(await validate({repo,replacements,claim})!==true)throw Error("proposal validation refused");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
  store.beginDelivery(plan.name);
- const pr=await writePR({repo,replacements:result.replacements,claim,run:plan.name,title:task.split("\n")[0],session});
+ const pr=await writePR({repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session});
  if(typeof pr!=="string"||!pr.startsWith("https://github.com/"+repo.name+"/pull/")||!/^\d+$/.test(pr.split("/").at(-1)))throw Error("invalid PR reference");
  store.recordPR(plan.name,pr);
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile recorded receipt");

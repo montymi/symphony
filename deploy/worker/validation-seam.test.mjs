@@ -112,10 +112,12 @@ test("bad bindings or proposals are refused before any sandbox exists; ticket/wo
  const bad=[{...args,repo:{name:"x/y",commit}},{...args,repo:{name:"evil/sesh",commit}},{...args,repo:{name:"montymi/a/b",commit}},{...args,repo:{name:"montymi/sesh",commit:"zz"}},{...args,repo:undefined},
   {...args,claim:{id:0}},{...args,claim:{id:-1}},{...args,claim:{id:1.5}},{...args,claim:undefined},
   {...args,replacements:{}},{...args,replacements:[]},{...args,replacements:null},{...args,replacements:{"../x":"a"}},{...args,replacements:{".github/w.yml":"a"}},{...args,replacements:{"a b":"a"}},
-  {...args,replacements:{"a.py":5}},{...args,replacements:{"a.py":"x\u0000"}},{...args,replacements:{"a.py":"x".repeat(70000)}},
+  {...args,replacements:{"a.py":5}},{...args,replacements:{"a.py":"x\u0000"}},{...args,replacements:{"a.py":"x".repeat(262145)}},{...args,replacements:Object.fromEntries(Array.from({length:5},(_,i)=>["f"+i+".py","x".repeat(250000)]))},
   {...args,replacements:Object.fromEntries(Array.from({length:17},(_,i)=>["f"+i+".py","x"]))},undefined];
  for(const b of bad)await assert.rejects(seam.validate(b),e=>e instanceof SeamError&&["validation_binding","validation_proposal"].includes(e.code));
  assert.equal(sb.log.created,null);
+ // a file of the size a real change to a large file produces is within the limits (the worker returns edits, not text)
+ await seamFor(fakeSandbox()).validate({...args,replacements:{"a.py":"x".repeat(100000)}});
  // any ticket id is fine: which work is permitted is the signed statement's decision
  await seam.validate({...args,claim:{id:61}});
  // extra inputs (e.g. checks smuggled via the call or replacements) are ignored
