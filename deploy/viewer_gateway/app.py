@@ -31,6 +31,7 @@ from authkit import AppConfig, ConfigError, SignInFailed, discover, network
 from authkit.kits import router as kits_router
 from authkit.sessions import BrowserSessions, StoredSession
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from langkit import Verb, accepted, grammar, refused, token
 
@@ -194,10 +195,11 @@ def create_app(
         app_name="Symphony",
     )
 
-    def allowed(request: Request) -> bool:
-        """Signed in through authkit (so holding a role here), and the one subject the operator named."""
+    def who(request: Request) -> tuple[bool, bool]:
+        """(signed in, may look): signed in through authkit, which holds the role here, and the one subject the operator
+        named. Blocking (it may fetch the sign-in configuration or renew roles), so it never runs on the event loop."""
         subject = sessions.signed_in(request)
-        return subject is not None and hmac.compare_digest(subject.encode(), viewer_subject.encode())
+        return subject is not None, subject is not None and hmac.compare_digest(subject.encode(), viewer_subject.encode())
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
@@ -248,10 +250,9 @@ def create_app(
     # ---- the data: the viewer only, through the internal token ----
     @app.get("/ui/api/{path:path}")
     async def api(path: str, request: Request) -> Response:
-        if not allowed(request):
-            if sessions.signed_in(request) is None:
-                return JSONResponse({"error": "sign in first"}, 401)
-            return JSONResponse({"error": "not permitted"}, 403)
+        signed_in, may = await run_in_threadpool(who, request)
+        if not may:
+            return JSONResponse({"error": "not permitted" if signed_in else "sign in first"}, 403 if signed_in else 401)
         if not API_PATH.fullmatch(path) or not API_QUERY.fullmatch(request.url.query):
             return JSONResponse({"error": "not found"}, 404)
         try:
