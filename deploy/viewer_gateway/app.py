@@ -1,13 +1,14 @@
 """The Symphony run viewer's gateway.
 
-Three jobs, all read-only:
+Four jobs, all read-only:
 
 1. Sign the owner in through authkit (BrowserSessions): the flow every montymi app uses, with the `player` role
    on this app's Styx project. Only the one configured viewer subject gets past it.
 2. Answer for the app to Charon: the card (`/.well-known/montymi.json`) and the grammar, so the owner can admit it
-   (private) and Charon creates its Styx project and its PKCE sign-in client. The grammar has one read verb
-   and no `run`: nothing can be done through Connect.
-3. Serve the page and proxy `/ui/api/*` to the controller's token-gated read API, adding the internal token the
+   (private) and Charon creates its Styx project and its PKCE sign-in client.
+3. Answer the language through Connect: `runs`, `run`, `events` and `usage` read the same controller API the page
+   does (`POST /styx/run`), for a Styx gateway's access token holding the player role. Nothing here changes a run.
+4. Serve the page and proxy `/ui/api/*` to the controller's token-gated read API, adding the internal token the
    browser never sees. Only GETs of three exact shapes pass.
 
 It decides nothing about runs and holds no run data. Until the sign-in configuration is available it refuses
@@ -22,16 +23,21 @@ import os
 import re
 import threading
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from authkit import AppConfig, ConfigError, SignInFailed, discover, network
+import langkit
+from authkit import PLAYER, AppConfig, ConfigError, SignInFailed, discover, network
+from authkit.fastapi import require_bearer
 from authkit.kits import router as kits_router
 from authkit.sessions import BrowserSessions, StoredSession
-from fastapi import FastAPI, Request
+from authkit.tokens import KeySource
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from langkit import Verb, accepted, grammar, refused, token
 
@@ -56,11 +62,23 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 
+# The one Styx gateway whose access tokens this app trusts for the language. An id, never a secret.
+GATEWAY_CLIENT = "404399031482113977"
+EXAMPLE_RUN = "sesh-" + "0" * 64
+BY_RUN = {"run": "One run: its ticket, revision, state and when it expires.",
+          "events": "One run's trace, step by step, oldest first.",
+          "usage": "What one run cost: the model calls, repository reads and units it used."}
+VERBS = [
+    Verb("runs", "question", "read", "Symphony's recent runs, newest first, with their state and spend."),
+    *(Verb(word, "question", "read", about) for word, about in BY_RUN.items()),
+]
 GRAMMAR = grammar(
     "the symphony language",
-    "One sentence reads what Symphony's agents have done: runs lists them. Nothing here can change anything.",
-    [Verb("runs", "question", "read", "Symphony's recent runs, newest first, with their state and spend.")],
-    ["runs", "runs", "runs"],
+    "Sentences read what Symphony's agents have done: runs lists them, and run, events and usage open one by its id. "
+    "Nothing here can change anything.",
+    VERBS,
+    ["runs", f"run {EXAMPLE_RUN}", f"events {EXAMPLE_RUN}", f"usage {EXAMPLE_RUN}"],
+    run_options=langkit.runs(),
 )
 
 
@@ -84,11 +102,24 @@ def card(public_url: str) -> dict[str, Any]:
 
 
 def check_sentence(query: str) -> dict[str, Any]:
-    """`runs` is the one sentence there is. Anything else is refused with what to type."""
-    words = query.strip().split()
-    if words == ["runs"]:
-        return accepted(GRAMMAR, "runs", [token("runs", 0, "verb")])
-    return refused("Symphony reads one sentence: type runs.", 0, [], ["runs"])
+    """`runs`, or `run`, `events` or `usage` and one run id. Anything else is refused with what to type."""
+    found = list(re.finditer(r"\S+", query))
+    word = found[0] if found else None
+    if word is None or word[0].lower() not in ("runs", *BY_RUN):
+        return refused("Choose runs, or run, events or usage with a run id.", word.start() if word else 0, [], GRAMMAR["examples"][:3])
+    verb = word[0].lower()
+    tokens = [token(word[0], word.start(), "verb")]
+    if verb == "runs":
+        if len(found) != 1:
+            return refused("runs takes nothing after it.", found[1].start(), tokens, ["runs"])
+        return accepted(GRAMMAR, "runs", tokens)
+    if len(found) != 2:
+        return refused(f"{verb} takes one run id, as in {verb} {EXAMPLE_RUN}.", len(query), tokens, [f"{verb} {EXAMPLE_RUN}"])
+    arg = found[1]
+    tokens.append(token(arg[0], arg.start(), "value"))
+    if not re.fullmatch(RUN, arg[0]):
+        return refused("A run id is sesh- and 64 hex digits; runs lists them.", arg.start(), tokens, ["runs"])
+    return accepted(GRAMMAR, f"{verb} {arg[0]}", tokens)
 
 
 class ConfigSource:
@@ -196,6 +227,9 @@ def create_app(
     source: ConfigSource,
     controller_url: str = "http://127.0.0.1:8081",
     transport: httpx.AsyncBaseTransport | None = None,
+    sync_transport: httpx.BaseTransport | None = None,
+    gateway_clients: Collection[str] = (GATEWAY_CLIENT,),
+    keys: KeySource | None = None,
     secure: bool = True,
 ) -> FastAPI:
     if not re.fullmatch(r"[0-9a-f]{64}", ui_token):
@@ -251,6 +285,57 @@ def create_app(
     @app.get("/styx/check")
     def the_check(q: str = "") -> dict[str, Any]:
         return check_sentence(q[:200])
+
+    # ---- the language, run: a gateway's access token with the player role, never a browser cookie ----
+    reader = httpx.Client(base_url=controller_url, transport=sync_transport, timeout=10, follow_redirects=False)
+    guards: dict[int, Any] = {}
+
+    def bearer(request: Request, cfg: AppConfig):
+        guard = guards.get(id(cfg))
+        if guard is None:
+            guards.clear()
+            guard = guards[id(cfg)] = require_bearer(PLAYER, cfg, clients=tuple(gateway_clients), keys=keys)
+        return guard(request)
+
+    def controller_read(path: str) -> Any:
+        try:
+            upstream = reader.get(f"/ui/api/{path}", headers={"Authorization": f"Bearer {ui_token}"})
+        except httpx.HTTPError:
+            raise langkit.Refused(502, refused("Symphony's controller is not answering. Try again in a minute.", 0)) from None
+        if upstream.status_code == 404:
+            raise langkit.Refused(404, refused("There is no such run. runs lists them.", 0, [], ["runs"]))
+        if upstream.status_code != 200 or len(upstream.content) > 4_194_304:
+            raise langkit.Refused(502, refused("Symphony's controller is not answering. Try again in a minute.", 0))
+        return upstream.json()
+
+    def read_answer(canonical: str) -> Any:
+        verb, _, run_id = canonical.partition(" ")
+        if verb == "runs":
+            return controller_read("runs")
+        return controller_read(f"runs/{run_id}" + {"run": "", "events": "/events", "usage": "/usage"}[verb])
+
+    @app.post("/styx/run")
+    def the_run(body: Annotated[Any, Body()], request: Request):
+        cfg = source.get()
+        if cfg is None:
+            return JSONResponse({"error": "sign-in is not available yet"}, 503)
+        try:
+            who_is = bearer(request, cfg)
+        except HTTPException as error:
+            return JSONResponse({"error": error.detail}, error.status_code, headers=error.headers)
+        if not isinstance(body, dict):
+            return JSONResponse(refused("Send a JSON object with q.", 0), 400)
+        try:
+            status, result = langkit.run_request(
+                body, GRAMMAR, APP_ID,
+                read=check_sentence,
+                dry=lambda answer: (GRAMMAR["verbs"][0]["about"], []),
+                execute=lambda answer: read_answer(answer["canonical"]),
+            )
+        except langkit.Refused as error:
+            status, result = error.status, error.answer
+        log.info("styx_run subject=%s status=%s", who_is.subject, status)
+        return JSONResponse(jsonable_encoder(result), status_code=status)
 
     # ---- the page: no data in it, so no credential to fetch it ----
     for path, name, kind in (
@@ -308,9 +393,11 @@ def from_env(env: dict[str, str] | None = None) -> FastAPI:
     if not re.fullmatch(r"[0-9a-f]{64}", secret):
         raise ValueError("AUTH_STATE_SECRET must be 64 hex characters")
     source = ConfigSource(public_url, env.get("AUTH_NETWORK_KEY", ""), bytes.fromhex(secret), values=sign_in_values(env))
+    extra = tuple(c.strip() for c in env.get("GATEWAY_CLIENTS", "").split(",") if c.strip())
     return create_app(
         public_url=public_url,
         ui_token=env.get("SYMPHONY_UI_TOKEN", ""),
         source=source,
         controller_url=env.get("SYMPHONY_CONTROLLER_URL", "http://127.0.0.1:8081"),
+        gateway_clients=extra or (GATEWAY_CLIENT,),
     )

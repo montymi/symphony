@@ -78,7 +78,7 @@ Three parts, so that no browser ever holds a credential that reads runs:
 
 | Part | Does |
 |---|---|
-| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), lets in anyone Styx gives the player role on this app (no person is named in the settings; a role taken away ends the session), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, a one-verb grammar (`runs`, read) and `kits.json`. There is no `run`, so nothing can be done through Connect. |
+| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), lets in anyone Styx gives the player role on this app (no person is named in the settings; a role taken away ends the session), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, `kits.json` and a four-verb read-only grammar (`runs`, `run <id>`, `events <id>`, `usage <id>`). `POST /styx/run` answers them for a Styx gateway's access token holding the player role (the gateway client is `GATEWAY_CLIENTS`, comma-separated, default the montymi gateway), by reading the same controller API the page does. Nothing can change a run through Connect. |
 | `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
 | `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
 
