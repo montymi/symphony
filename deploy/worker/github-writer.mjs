@@ -2,6 +2,16 @@
 import {githubReader} from "./provider-adapters.mjs";
 const SHA=/^[0-9a-f]{40}$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
+// Every branch is montymi/<session>/<ticket>/<description>; the description is the slug of the approved,
+// hash-verified ticket title (never worker output), so a branch always names the work it carries.
+const SLUG=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const branchFor=(ticket,title)=>{
+ if(!Number.isSafeInteger(ticket)||ticket<1||typeof title!=="string"||!title.trim())throw Error("branch binding refused");
+ const slug=title.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,40).replace(/-+$/,"")||"change";
+ const branch="montymi/sesh/"+ticket+"/"+slug;
+ if(!SLUG.test(slug)||branch.length>80)throw Error("branch binding refused");
+ return branch;
+};
 const ROOT="https://api.github.com/repos/montymi/sesh";
 const safe=p=>typeof p==="string"&&p.length<=512&&p.split("/").every(x=>x&&x!=="."&&x!==".."&&x.toLowerCase()!==".git")&&!/[%\\\x00-\x1f\x7f]/.test(p);
 export function githubWriter({token,readToken,files,newFiles=[],fetcher=fetch}){
@@ -16,8 +26,9 @@ export function githubWriter({token,readToken,files,newFiles=[],fetcher=fetch}){
  };
  const get=path=>request("GET",path,undefined,readToken);
  const post=(path,body)=>request("POST",path,body);
- return async({repo,replacements,claim,run})=>{
+ return async({repo,replacements,claim,run,title})=>{
   if(repo?.name!=="montymi/sesh"||!SHA.test(repo.commit)||claim?.id!==30||claim.service!=="symphony"||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
+  const branch=branchFor(claim.id,title);
   const entries=Object.entries(replacements);
   if(!entries.length||entries.length>allowed.size||Buffer.byteLength(JSON.stringify(replacements))>65536||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\x00")))throw Error("writer scope refused");
   const fresh=()=>{if(!Number.isFinite(Date.parse(claim.expires_at))||Date.now()>=Date.parse(claim.expires_at)-30000)throw Error("claim expired");};
@@ -50,7 +61,6 @@ export function githubWriter({token,readToken,files,newFiles=[],fetcher=fetch}){
   if(!SHA.test(proposed.sha))throw Error("invalid proposed tree");
   const commit=await post("/git/commits",{message:"Sesh #30: approved revision "+claim.ready_revision,tree:proposed.sha,parents:[repo.commit]});
   if(!SHA.test(commit.sha))throw Error("invalid proposed commit");
-  const branch="symphony/"+run;
   fresh();await assertBase();
   const ref=await post("/git/refs",{ref:"refs/heads/"+branch,sha:commit.sha});
   if(ref.ref!=="refs/heads/"+branch||ref.object?.sha!==commit.sha)throw Error("unconfirmed branch");

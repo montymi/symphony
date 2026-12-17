@@ -67,7 +67,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  for(const bad of [{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
   await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
  await assert.rejects(rt.launch(vm),/outside admitted scope/);
- const args={repo:scope.repo,claim,run,replacements:{"a.py":"x=2\n"}};
+ const args={repo:scope.repo,claim,run,title:"Approved ticket edit",replacements:{"a.py":"x=2\n"}};
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
  assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
