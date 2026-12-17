@@ -40,7 +40,7 @@ export async function buildSnapshot({Sandbox,env,requirements}){
   vm=await Sandbox.create({token:c.token,teamId:c.teamId,projectId:c.projectId,persistent:false,timeout:TIMEOUT,
    resources:{vcpus:2},ports:[],networkPolicy:{allow:[...HOSTS]}});
   await vm.writeFiles([{path:"requirements.lock",content:Buffer.from(reqs)}]);
-  const install=await vm.runCommand({cmd:"python3",args:["-m","pip","install","--no-cache-dir","--disable-pip-version-check","-r","requirements.lock"],sudo:true});
+  const install=await vm.runCommand({cmd:"python3",args:["-m","pip","install","--no-cache-dir","--disable-pip-version-check","--ignore-installed","-r","requirements.lock"],sudo:true});
   if(install.exitCode!==0)throw fail("snapshot_install_failed");
   const check=await vm.runCommand({cmd:"python3",args:["-I","-c",CHECK]});
   if(check.exitCode!==0)throw fail("snapshot_import_check_failed");

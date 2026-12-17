@@ -34,6 +34,7 @@ test("builds a snapshot after the worker imports load under python3 -I, and retu
  const install=f.calls.commands[0];
  assert.equal(install.cmd,"python3");
  assert.ok(install.args.includes("--no-cache-dir")&&install.args.includes("-r")&&install.args.includes("requirements.lock"));
+ assert.ok(install.args.includes("--ignore-installed"),"pip must ignore the distro-owned packages it cannot uninstall");
  assert.equal(install.sudo,true,"system site-packages are the only ones python3 -I reads");
  const check=f.calls.commands.at(-1);
  assert.deepEqual(check.args.slice(0,2),["-I","-c"]);
