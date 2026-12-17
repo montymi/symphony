@@ -3,21 +3,28 @@ import {readFile} from "node:fs/promises";
 const ORIGIN=/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 const MAX=65536;
+// The worker's stderr is discarded (it could carry a credential), so it says why it failed by its exit
+// code, a fixed secret-free reason. Keep in step with EXIT in deepagents_worker.py. The wrapper adds 11
+// (result over the size limit) and passes the rest through; anything else is "worker_failed".
+export const WORKER_EXIT=Object.freeze({2:"worker_config_invalid",3:"worker_envelope_invalid",4:"worker_import_failed",
+ 5:"worker_broker_refused",6:"worker_broker_error",7:"worker_broker_unreachable",8:"worker_tool_refused",
+ 9:"worker_patch_budget",10:"worker_agent_failed",11:"worker_result_too_large"});
 const wrapper=String.raw`
 import os, resource, subprocess, sys, tempfile
 from pathlib import Path
 p=Path("symphony-envelope.json")
 data=p.read_bytes()
 p.unlink()
-if len(data)>65536: sys.exit(1)
+if len(data)>65536: sys.exit(3)
 with tempfile.TemporaryFile() as out:
     def limit():
         resource.setrlimit(resource.RLIMIT_FSIZE,(65536,65536))
     r=subprocess.run([sys.executable,"symphony-worker.py"],input=data,stdout=out,stderr=subprocess.DEVNULL,preexec_fn=limit)
-    if r.returncode: sys.exit(1)
+    if r.returncode == -25: sys.exit(11)  # SIGXFSZ: the result outgrew the file size limit
+    if r.returncode: sys.exit(r.returncode if 2 <= r.returncode <= 10 else 1)
     out.seek(0)
     result=out.read(65537)
-    if len(result)>65536: sys.exit(1)
+    if len(result)>65536: sys.exit(11)
     sys.stdout.buffer.write(result)
 `;
 // `broker` is the one origin the worker may reach, from the operator policy (never a constant here).
@@ -35,7 +42,7 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
    const code=workerSource??await readFile(new URL("./deepagents_worker.py",import.meta.url));
    await vm.writeFiles([{path:"symphony-worker.py",content:Buffer.from(code)},{path:"symphony-envelope.json",content:data}]);
    const r=await vm.runCommand({cmd:"python3",args:["-I","-c",wrapper]});
-   if(r.exitCode!==0)throw Error("worker failed");
+   if(r.exitCode!==0){const e=Error("worker failed");e.code=WORKER_EXIT[r.exitCode]??"worker_failed";throw e;}
    const output=await r.stdout();
    if(typeof output!=="string"||Buffer.byteLength(output)>MAX)throw Error("worker output too large");
    try{return JSON.parse(output);}catch{throw Error("invalid worker output");}

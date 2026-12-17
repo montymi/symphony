@@ -19,3 +19,23 @@ Variables on the Symphony service (set values in Railway; never commit them):
 - Optional `SYMPHONY_ADMISSION_INTAKE_PORT` (default 8084) and `SYMPHONY_ADMISSION_INTAKE_HOST` (default `::`).
 
 Same Railway project: Hades sets `CHARON_ADMISSION_DELIVER_URL=http://<symphony service name>.railway.internal:8084/internal/v1/admission-statements`. Different project (Hades is in `charon`, Symphony in `symphony`, and a private network does not cross projects): Hades sets `CHARON_ADMISSION_DELIVER_URL=https://symphony.montymi.com/internal/v1/admission-statements`. The public listener on 8080 then forwards exactly that one path (POST only, `application/json`, at most 64 KiB, the timestamp and signature headers) to the intake on 127.0.0.1:8084, and answers what the intake answers. It authenticates nothing itself: the intake checks the HMAC and then the statement's own Ed25519 signature against the pinned keys. Add no TCP proxy for port 8084; the rest of the public domain stays `/healthz`, the identity document and the broker routes. Startup prints `SESH_ADMISSION_INTAKE disabled|enabled|refused <code>`.
+
+## Why a dispatch failed
+
+The worker's stderr is discarded on purpose, so a failed run says why by a fixed, secret-free code in the service log: `SESH_DISPATCH failed <code> lock_retained`.
+
+| Code | Meaning |
+|---|---|
+| `worker_config_invalid` | the launch configuration was not one the worker accepts |
+| `worker_envelope_invalid` | the launch envelope was oversized or not JSON |
+| `worker_import_failed` | a Python package the worker needs did not load (the snapshot) |
+| `worker_broker_refused` | the broker answered with a 4xx (credential, budget, scope or a rejected request) |
+| `worker_broker_error` | the broker or the model provider answered with a 5xx |
+| `worker_broker_unreachable` | the worker could not reach the broker, or it timed out |
+| `worker_tool_refused` | the agent asked for a file outside its scope, or one it had not read |
+| `worker_patch_budget` | the proposed replacements outgrew the 64 KiB result limit |
+| `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
+| `worker_result_too_large` | the result outgrew the size limit |
+| `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
+
+The lock stays held after a failure (`lock_retained`) and the claim keeps its lease; the owner recovers it with `recover ticket #<id> revision <n>` once it expires.
