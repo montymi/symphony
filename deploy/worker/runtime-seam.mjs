@@ -37,7 +37,7 @@ export function parseRuntime(env){
  if(typeof rawModels!=="string")throw invalid();
  const models=rawModels.split(",");
  if(models.length>4||new Set(models).size!==models.length||!models.every(m=>MODEL.test(m)))throw invalid();
- const limits=Object.freeze({models:Object.freeze(models),maxOutputTokens:int(e("MAX_OUTPUT_TOKENS"),100000),totalUnits:int(e("TOTAL_UNITS"),10000000),reads:int(e("READS"),10000),calls:int(e("CALLS"),10000)});
+ const limits=Object.freeze({models:Object.freeze(models),maxOutputTokens:int(e("MAX_OUTPUT_TOKENS"),100000),totalUnits:int(e("TOTAL_UNITS"),1000000000),reads:int(e("READS"),10000),calls:int(e("CALLS"),10000)});
  return Object.freeze({token,teamId,projectId,snapshotId,write,read,broker:policy().brokerOrigin,limits,spend:int(e("SPEND_MICRODOLLARS"),100000000)});
 }
 const checkScope=s=>{

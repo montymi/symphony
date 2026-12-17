@@ -1,5 +1,6 @@
 // Trusted controller adapter. Snapshot is prepared and reviewed outside any run.
 import {readFile} from "node:fs/promises";
+import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
 const ORIGIN=/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 const MAX=65536;
@@ -32,7 +33,7 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
  if(!Sandbox?.create||![token,teamId,projectId,snapshotId].every(x=>typeof x==="string"&&x.length>0)||!/^snap_[A-Za-z0-9_-]+$/.test(snapshotId)||typeof broker!=="string"||!ORIGIN.test(broker))throw Error("missing reviewed sandbox configuration");
  return {
   async create(opts){
-   if(!RUN.test(opts?.name)||!Number.isSafeInteger(opts.timeout)||opts.timeout<10000||opts.timeout>600000)throw Error("invalid sandbox scope");
+   if(!RUN.test(opts?.name)||!Number.isSafeInteger(opts.timeout)||opts.timeout<10000||opts.timeout>MAX_SANDBOX_MS)throw Error("invalid sandbox scope");
    return Sandbox.create({name:opts.name,token,teamId,projectId,source:{type:"snapshot",snapshotId},persistent:false,timeout:opts.timeout,resources:{vcpus:1},ports:[],networkPolicy:{allow:[new URL(broker).hostname]}});
   },
   async launch(vm,{config,token:runToken}){

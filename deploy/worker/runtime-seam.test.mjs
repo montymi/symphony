@@ -27,6 +27,9 @@ test("strict all-or-none parsing: every key required, no defaults",()=>{
  bad("SYMPHONY_RUNTIME_BROKER_MODELS","a,a");bad("SYMPHONY_RUNTIME_BROKER_MODELS","a b");bad("SYMPHONY_RUNTIME_BROKER_MODELS","a,b,c,d,e");bad("SYMPHONY_RUNTIME_BROKER_MODELS",1);
  for(const k of ["MAX_OUTPUT_TOKENS","TOTAL_UNITS","READS","CALLS","SPEND_MICRODOLLARS"])for(const v of ["0","-1","01","1.5","1e3","x","99999999999999",5])bad("SYMPHONY_RUNTIME_"+k,v);
  bad("SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","100001");bad("SYMPHONY_RUNTIME_SPEND_MICRODOLLARS","100000001");
+ bad("SYMPHONY_RUNTIME_TOTAL_UNITS","1000000001");   // the ceiling is a billion; the spend limit is what really bounds a run
+ assert.equal(parseRuntime({...good,SYMPHONY_RUNTIME_TOTAL_UNITS:"1000000000"}).limits.totalUnits,1000000000);
+ assert.equal(parseRuntime({...good,SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS:"32768",SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"10000000"}).spend,10000000);
  assert.equal(hasRuntimeEnv({}),false);assert.equal(hasRuntimeEnv(undefined),false);assert.equal(hasRuntimeEnv({SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"1"}),true);
 });
 

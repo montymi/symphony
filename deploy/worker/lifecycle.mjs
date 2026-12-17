@@ -6,6 +6,9 @@ import { isRepo } from "./repo-policy.mjs";
 import { policy } from "./policy.mjs";
 
 const hex = (v,n) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
+// A sandbox may live as long as the claim lease allows, up to this. The lease (30 minutes) is what binds in practice.
+export const MAX_SANDBOX_MS = 2_400_000;
+
 export function planRun(claim, repo, now = Date.now()) {
   if (!claim || claim.service !== policy().service.id ||
       !Number.isSafeInteger(claim.id) || claim.id < 1 ||
@@ -16,7 +19,7 @@ export function planRun(claim, repo, now = Date.now()) {
   if (!repo || !isRepo(repo.name) ||
       !hex(repo.commit,40)) throw Error("invalid repository binding");
   const expiry = Date.parse(claim.expires_at);
-  const timeout = Math.min(600_000, expiry - now - 30_000);
+  const timeout = Math.min(MAX_SANDBOX_MS, expiry - now - 30_000);
   if (!Number.isFinite(timeout) || timeout < 10_000) throw Error("claim lease too short");
   const binding = JSON.stringify([claim.id, claim.claim_id, claim.ready_revision, claim.text_hash, claim.nonce, repo.name, repo.commit]);
   const name = "sesh-" + createHash("sha256").update(binding).digest("hex");

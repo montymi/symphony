@@ -2,6 +2,7 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {vercelWorker,WORKER_EXIT} from "./vercel-launcher.mjs";
+import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
 import {githubWriter,branchFor} from "./github-writer.mjs";
 
 const run="sesh-"+"a".repeat(64), commit="b".repeat(40), tree="c".repeat(40), blob="d".repeat(40);
@@ -26,6 +27,9 @@ test("launcher supplies only the run credential to the worker, and restricts egr
  assert.equal(command.cmd,"python3");
  await assert.rejects(adapter.launch(vm,{config:{...config,broker:"https://example.org"},token}));
  await assert.rejects(adapter.create({name:"other",timeout:60000}));
+ // a long run may live as long as the lease allows, up to the cap, and no longer
+ assert.equal(await adapter.create({name:run,timeout:MAX_SANDBOX_MS}),vm);
+ await assert.rejects(adapter.create({name:run,timeout:MAX_SANDBOX_MS+1}));
 });
 test("launcher rejects failed or oversized worker output",async()=>{
  const adapter=vercelWorker({Sandbox:{create:async()=>{}},token:"t",teamId:"t",projectId:"p",snapshotId:"snap_test",broker:"https://symphony.montymi.com",workerSource:"x"});

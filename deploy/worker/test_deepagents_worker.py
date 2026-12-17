@@ -1,6 +1,6 @@
 import unittest
 import json
-from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, RESULT_BUDGET,
+from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
                                ConfigError, Proposal, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
@@ -149,6 +149,11 @@ class ProposalTest(unittest.TestCase):
     def test_a_reply_can_hold_an_edit_and_the_result_fits_the_sandbox_wrapper(self):
         self.assertGreaterEqual(MAX_OUTPUT_TOKENS, 8192)
         self.assertLess(RESULT_BUDGET, 65536)            # the wrapper refuses anything over 64 KiB
+
+    def test_a_marathon_run_has_the_time_and_steps_it_needs(self):
+        self.assertLess(MODEL_TIMEOUT_SECONDS, 295)      # the broker proxy waits 295 s; the worker gives up first
+        self.assertGreaterEqual(MODEL_TIMEOUT_SECONDS, 120)
+        self.assertGreaterEqual(RECURSION_LIMIT, 200)    # each call is a model step and a tool step
 
     def test_budget_errors_map_to_their_own_exit_code(self):
         with self.assertRaises(ToolError) as caught:
