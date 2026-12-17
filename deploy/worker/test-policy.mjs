@@ -4,7 +4,9 @@
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 export const TEST_POLICY_DOC={
  version:1,
- service:{id:"symphony",issuer:"charon",styx_subject:"404153149151043513",grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]},
+ service:{id:"symphony",issuer:"charon",styx_subject:"404153149151043513",grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"],read_only_grants:["sesh.tickets@1"],
+  context_grants:["ariadne.connections@1","ariadne.decisions@1","ariadne.neighbors@1","ariadne.query@1","ariadne.repos@1"]},
+ connect:{origin:"https://connect.montymi.com",issuer:"https://styx.montymi.com"},
  broker:{origin:"https://symphony.montymi.com"},
  branches:{prefix:"montymi"},
  inference:{base_url:"https://api.subconscious.dev/v1",model:"subconscious/deepseek-v4.1-flash-marathon"},

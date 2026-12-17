@@ -70,11 +70,15 @@ defmodule SymphonyElixir.Sesh.Bridge do
   it as a wake-up hint and re-reads the live ticket itself.
   """
   @spec payload(Issue.t() | term()) :: {:ok, map()} | {:error, :not_ready_ticket}
-  def payload(%Issue{id: "30", state: "ready", native_ref: %{"ready_revision" => revision, "text_hash" => hash}})
-      when is_integer(revision) and revision in 1..2_147_483_647 and is_binary(hash) do
-    if Regex.match?(~r/^sha256:[0-9a-f]{64}$/, hash),
-      do: {:ok, %{"id" => 30, "ready_revision" => revision, "text_hash" => hash}},
-      else: {:error, :not_ready_ticket}
+  def payload(%Issue{id: id, state: "ready", native_ref: %{"ready_revision" => revision, "text_hash" => hash}})
+      when is_binary(id) and is_integer(revision) and revision in 1..2_147_483_647 and is_binary(hash) do
+    with {ticket, ""} <- Integer.parse(id),
+         true <- ticket in 1..2_147_483_647 and Integer.to_string(ticket) == id,
+         true <- Regex.match?(~r/^sha256:[0-9a-f]{64}$/, hash) do
+      {:ok, %{"id" => ticket, "ready_revision" => revision, "text_hash" => hash}}
+    else
+      _ -> {:error, :not_ready_ticket}
+    end
   end
 
   def payload(_), do: {:error, :not_ready_ticket}

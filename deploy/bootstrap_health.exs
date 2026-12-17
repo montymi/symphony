@@ -50,6 +50,13 @@ defmodule StyxBootstrap.Health do
 end
 
 {:ok, _} = Application.ensure_all_started(:bandit)
+# The operator policy: who this service is and where it invokes capabilities. Unset or invalid, every
+# Sesh call refuses. The digest is the same one the Node controller reports for the same text.
+case SymphonyElixir.Sesh.Policy.boot(System.get_env()) do
+  {:ok, policy} -> IO.puts("SESH_POLICY_ELIXIR loaded " <> String.slice(policy.digest, 0, 12))
+  :unset -> IO.puts("SESH_POLICY_ELIXIR not_configured")
+  {:error, _} -> IO.puts("SESH_POLICY_ELIXIR refused invalid_policy")
+end
 identity = StyxBootstrap.Identity.init!()
 {:ok, _} = Application.ensure_all_started(:req)
 broker = Port.open({:spawn_executable, "/usr/local/bin/node"}, [:binary, :exit_status, args: ["/app/worker/controller-server.mjs"]])

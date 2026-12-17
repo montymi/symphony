@@ -1,3 +1,5 @@
 ExUnit.start()
 Code.require_file("support/snapshot_support.exs", __DIR__)
 Code.require_file("support/test_support.exs", __DIR__)
+Code.require_file("support/sesh_policy.exs", __DIR__)
+SymphonyElixir.TestSeshPolicy.install()

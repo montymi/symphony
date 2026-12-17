@@ -19,7 +19,21 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
   }
 
   defp issue(attrs \\ %{}) do
-    struct(Issue, Map.merge(%{id: "30", identifier: "SESH-30", title: "T", description: "D", state: "ready", native_ref: %{"ready_revision" => 1, "text_hash" => @hash}, dispatchable: false}, attrs))
+    struct(
+      Issue,
+      Map.merge(
+        %{
+          id: "30",
+          identifier: "SESH-30",
+          title: "T",
+          description: "D",
+          state: "ready",
+          native_ref: %{"ready_revision" => 1, "text_hash" => @hash, "session" => "Sesh"},
+          dispatchable: false
+        },
+        attrs
+      )
+    )
   end
 
   defp env(extra \\ %{}), do: Map.merge(%{"SYMPHONY_SESH_DISPATCH" => "enabled", "SYMPHONY_BRIDGE_SECRET" => @secret}, extra)
@@ -83,10 +97,17 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
   describe "payload and notify" do
     test "payload carries only id, revision and hash, and only for ready tickets" do
       assert Bridge.payload(issue()) == {:ok, %{"id" => 30, "ready_revision" => 1, "text_hash" => @hash}}
+      # any ticket: which work is permitted is the signed statement's decision, not this payload's
+      assert Bridge.payload(issue(%{id: "61"})) == {:ok, %{"id" => 61, "ready_revision" => 1, "text_hash" => @hash}}
 
       for bad <- [
             issue(%{state: "doing"}),
-            issue(%{id: "31"}),
+            issue(%{id: "0"}),
+            issue(%{id: "030"}),
+            issue(%{id: "abc"}),
+            issue(%{id: "30x"}),
+            issue(%{id: "2147483648"}),
+            issue(%{id: nil}),
             issue(%{native_ref: nil}),
             issue(%{native_ref: %{"ready_revision" => 0, "text_hash" => @hash}}),
             issue(%{native_ref: %{"ready_revision" => 2_147_483_648, "text_hash" => @hash}}),
@@ -230,14 +251,24 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       assert call("/internal/v1/sesh/ticket", "[1]").status == 400
     end
 
-    test "ticket read returns live adapter data only for ticket 30" do
-      fetch = fn ["30"] -> {:ok, [issue(%{title: "Title", description: "Desc"})]} end
+    test "ticket read returns live adapter data for the ticket asked, in its own session" do
+      fetch = fn [id] -> {:ok, [issue(%{id: id, title: "Title", description: "Desc"})]} end
       conn = call("/internal/v1/sesh/ticket", %{"id" => 30}, fetch_ticket: fetch)
       assert conn.status == 200
       assert get_resp_header(conn, "cache-control") == ["no-store"]
       assert json(conn) == %{"id" => 30, "session" => "Sesh", "status" => "ready", "ready_revision" => 1, "text_hash" => @hash, "title" => "Title", "description" => "Desc"}
 
-      assert call("/internal/v1/sesh/ticket", %{"id" => 31}, fetch_ticket: fetch).status == 422
+      other = call("/internal/v1/sesh/ticket", %{"id" => 61}, fetch_ticket: fetch)
+      assert other.status == 200
+      assert json(other)["id"] == 61
+
+      styx = fn ["60"] -> {:ok, [issue(%{id: "60", native_ref: %{"ready_revision" => 3, "text_hash" => @hash, "session" => "Styx"}})]} end
+      assert json(call("/internal/v1/sesh/ticket", %{"id" => 60}, fetch_ticket: styx))["session"] == "Styx"
+
+      for bad <- [0, -1, 1.5, "30", nil, 2_147_483_648] do
+        assert call("/internal/v1/sesh/ticket", %{"id" => bad}, fetch_ticket: fetch).status == 422, inspect(bad)
+      end
+
       assert call("/internal/v1/sesh/ticket", %{"id" => 30, "extra" => 1}, fetch_ticket: fetch).status == 422
       assert call("/internal/v1/sesh/ticket", %{"id" => 30}, fetch_ticket: fn _ -> {:error, :sesh_transport} end).status == 502
       assert call("/internal/v1/sesh/ticket", %{"id" => 30}, fetch_ticket: fn _ -> {:ok, [issue(%{native_ref: nil})]} end).status == 502
@@ -247,24 +278,28 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       parent = self()
       nonce = String.duplicate("1", 32)
 
-      claim = fn revision, hash, opts ->
-        send(parent, {:claim, revision, hash, opts})
+      claim = fn ticket, revision, hash, opts ->
+        send(parent, {:claim, ticket, revision, hash, opts})
         {:ok, @receipt}
       end
 
       body = %{"id" => 30, "ready_revision" => 1, "text_hash" => @hash, "nonce" => nonce}
       conn = call("/internal/v1/sesh/claim", body, claim: claim)
       assert conn.status == 200 and json(conn) == @receipt
-      assert_receive {:claim, 1, @hash, [nonce: ^nonce]}
+      assert_receive {:claim, 30, 1, @hash, [nonce: ^nonce]}
 
       assert call("/internal/v1/sesh/claim", Map.put(body, "title", "x"), claim: claim).status == 422
-      assert call("/internal/v1/sesh/claim", Map.put(body, "id", 31), claim: claim).status == 422
-      refute_receive {:claim, _, _, _}
+      for bad <- [0, -1, 1.5, "30", nil, 2_147_483_648], do: assert(call("/internal/v1/sesh/claim", Map.put(body, "id", bad), claim: claim).status == 422, inspect(bad))
+      refute_receive {:claim, _, _, _, _}
+
+      # any ticket reaches Execution with its own id; the signed statement already bound which are permitted
+      assert call("/internal/v1/sesh/claim", Map.put(body, "id", 61), claim: claim).status == 200
+      assert_receive {:claim, 61, 1, @hash, [nonce: ^nonce]}
     end
 
     test "claim failure outcomes distinguish provable refusal from uncertainty" do
       body = %{"id" => 30, "ready_revision" => 1, "text_hash" => @hash, "nonce" => String.duplicate("1", 32)}
-      run = fn reason -> call("/internal/v1/sesh/claim", body, claim: fn _, _, _ -> {:error, reason} end) end
+      run = fn reason -> call("/internal/v1/sesh/claim", body, claim: fn _, _, _, _ -> {:error, reason} end) end
 
       for reason <- [{:sesh_refused, 409}, :invalid_claim_binding, :sesh_auth_unavailable] do
         conn = run.(reason)
@@ -301,13 +336,26 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       assert conn.status == 200 and json(conn) == %{"ok" => true}
       assert_receive {:submit, @receipt, ^pr}
 
-      for claim <- [Map.delete(@receipt, "nonce"), Map.put(@receipt, "extra", 1), %{@receipt | "service" => "other"}, %{@receipt | "id" => 31}, "x"] do
+      for claim <- [
+            Map.delete(@receipt, "nonce"),
+            Map.put(@receipt, "extra", 1),
+            %{@receipt | "service" => "other"},
+            %{@receipt | "id" => 0},
+            %{@receipt | "id" => "30"},
+            %{@receipt | "id" => 2_147_483_648},
+            "x"
+          ] do
         conn = call("/internal/v1/sesh/submit", %{"claim" => claim, "pr" => pr}, submit: submit)
         assert conn.status == 422
       end
 
       assert call("/internal/v1/sesh/submit", %{"claim" => @receipt}, submit: submit).status == 422
       refute_receive {:submit, _, _}
+
+      # a receipt for another ticket is a receipt like any other: the service name must be this service's
+      other = %{@receipt | "id" => 61}
+      assert call("/internal/v1/sesh/submit", %{"claim" => other, "pr" => pr}, submit: submit).status == 200
+      assert_receive {:submit, ^other, ^pr}
       conn = call("/internal/v1/sesh/submit", %{"claim" => @receipt, "pr" => pr}, submit: fn _, _ -> {:error, :submission_unconfirmed} end)
       assert conn.status == 502 and json(conn)["outcome"] == "uncertain"
       conn = call("/internal/v1/sesh/submit", %{"claim" => @receipt, "pr" => pr}, submit: fn _, _ -> {:error, {:sesh_refused, 409}} end)
