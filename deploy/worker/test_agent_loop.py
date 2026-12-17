@@ -25,14 +25,14 @@ class AgentLoopTest(unittest.TestCase):
             self.assertFalse(body.get("stream",False))
             names={t["function"]["name"] for t in body["tools"]}
             self.assertIn("read_source",names)
-            self.assertIn("propose_replacement",names)
+            self.assertIn("propose_edit",names)
             n=calls.count("infer")
             calls.append("infer")
             if n==0:
                 name,args="read_source",{"path":"a.py"}
             elif n==1:
                 self.assertTrue(any(m["role"]=="tool" and "answer = 1" in m["content"] for m in body["messages"]))
-                name,args="propose_replacement",{"path":"a.py","content":"answer = 2\n"}
+                name,args="propose_edit",{"path":"a.py","old":"answer = 1","new":"answer = 2"}
             else:
                 name=None
             message={"role":"assistant","content":"Done" if name is None else None}
@@ -40,8 +40,34 @@ class AgentLoopTest(unittest.TestCase):
                 message["tool_calls"]=[{"id":"call_"+str(n),"type":"function","function":{"name":name,"arguments":json.dumps(args)}}]
             return httpx.Response(200,json={"id":"mock-"+str(n),"object":"chat.completion","created":1,"model":MODEL,"choices":[{"index":0,"message":message,"finish_reason":"tool_calls" if name else "stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
         result=run(cfg,token,transport=httpx.MockTransport(broker))
-        self.assertEqual(result["replacements"],{"a.py":"answer = 2\n"})
+        self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
         self.assertEqual(calls,["infer","read","infer","infer"])
+
+    def test_an_empty_reply_that_ran_out_of_room_is_asked_again(self):
+        """Rev 5, call 16: finish "length", no text, no tool call. The run must go on, not end."""
+        token="c"*64
+        cfg=dict(broker="https://broker.example.com",run="sesh-"+"a"*64,
+                 repo="montymi/sesh",commit="b"*40,task="Change answer from 1 to 2",files=["a.py"])
+        seen=[]
+        def broker(req):
+            body=json.loads(req.content)
+            if req.url.path=="/v1/operation":
+                return httpx.Response(200,json={"result":"answer = 1\n"})
+            n=len(seen)
+            seen.append([m["role"] for m in body["messages"]])
+            if n==0:
+                message,finish={"role":"assistant","content":""},"length"
+            elif n==1:
+                self.assertIn("ended before it said anything",json.dumps(body["messages"][-1]))
+                message,finish={"role":"assistant","content":None,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read_source","arguments":json.dumps({"path":"a.py"})}}]},"tool_calls"
+            elif n==2:
+                message,finish={"role":"assistant","content":None,"tool_calls":[{"id":"c2","type":"function","function":{"name":"propose_edit","arguments":json.dumps({"path":"a.py","old":"answer = 1","new":"answer = 2"})}}]},"tool_calls"
+            else:
+                message,finish={"role":"assistant","content":"Done"},"stop"
+            return httpx.Response(200,json={"id":"m"+str(n),"object":"chat.completion","created":1,"model":MODEL,"choices":[{"index":0,"message":message,"finish_reason":finish}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})
+        result=run(cfg,token,transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
+        self.assertGreaterEqual(len(seen),3)
 
 if __name__=="__main__":
     unittest.main()
