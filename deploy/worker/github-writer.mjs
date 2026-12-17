@@ -1,4 +1,5 @@
 // Trusted controller only. Never expose this adapter to a worker.
+import {withinReplacementLimits} from "./edits.mjs";
 import {githubReader} from "./provider-adapters.mjs";
 import {apiRoot,isRepo,isTicketId,slug} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
@@ -35,7 +36,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],fe
   const branch=branchFor(claim.id,session,title);
   const headline=String(title).split("\n")[0].trim().slice(0,200);
   const entries=Object.entries(replacements);
-  if(!entries.length||entries.length>allowed.size||Buffer.byteLength(JSON.stringify(replacements))>65536||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\x00")))throw Error("writer scope refused");
+  if(!entries.length||entries.length>allowed.size||!withinReplacementLimits(replacements)||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\x00")))throw Error("writer scope refused");
   const fresh=()=>{if(!Number.isFinite(Date.parse(claim.expires_at))||Date.now()>=Date.parse(claim.expires_at)-30000)throw Error("claim expired");};
   // The base is the repository's default branch (main, master, ...), read once and pinned for this write.
   fresh(); // an expired claim makes no GitHub call at all

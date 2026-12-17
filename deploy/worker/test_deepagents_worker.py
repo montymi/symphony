@@ -1,6 +1,7 @@
 import unittest
 import json
-from deepagents_worker import EXIT, ConfigError, ToolError, exit_code, validate_config
+from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, RESULT_BUDGET,
+                               ConfigError, Proposal, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -57,6 +58,96 @@ class ExitCodeTest(unittest.TestCase):
     def test_a_bad_configuration_is_a_config_error(self):
         with self.assertRaises(ConfigError):
             validate_config({"broker": "https://b.example.com"})
+
+CFG = {"run": "sesh-" + "a" * 64, "repo": "montymi/sesh", "commit": "b" * 40}
+
+class ProposalTest(unittest.TestCase):
+    def setUp(self):
+        self.p = Proposal(["a.py", "b.py"], ["n.py"])
+        self.p.record_source("a.py", "one\ntwo\nthree\n")
+        self.p.record_source("b.py", "alpha\nbeta\n")
+
+    def refused(self, call, *args, message=None):
+        with self.assertRaises(ToolError) as caught:
+            call(*args)
+        if message:
+            self.assertIn(message, str(caught.exception))
+
+    def test_edits_build_on_each_other_and_the_result_has_the_controllers_shape(self):
+        self.p.edit("a.py", "two", "2")
+        self.p.edit("a.py", "2\nthree", "3")      # sees the result of the first edit
+        self.p.new_file("n.py", "print(1)\n")
+        self.assertEqual(self.p.working["a.py"], "one\n3\n")
+        result = self.p.result(CFG)
+        self.assertEqual(result["edits"], [{"path": "a.py", "old": "two", "new": "2"}, {"path": "a.py", "old": "2\nthree", "new": "3"}])
+        self.assertEqual(result["newFiles"], {"n.py": "print(1)\n"})
+        self.assertEqual(set(result), {"run", "repo", "commit", "edits", "newFiles"})
+        self.assertNotIn("replacements", result)        # never a whole existing file
+        json.dumps(result)
+
+    def test_text_that_is_missing_or_ambiguous_is_refused_with_a_message_that_lets_the_agent_retry(self):
+        self.refused(self.p.edit, "a.py", "absent", "x", message="not found")
+        self.refused(self.p.edit, "a.py", "t", "x", message="occurs 2 times")
+        self.assertEqual(self.p.edits, [])
+
+    def test_an_edit_needs_a_read_and_an_admitted_path(self):
+        p = Proposal(["a.py"], ["n.py"])
+        self.refused(p.edit, "a.py", "x", "y", message="read the approved source first")
+        self.refused(p.record_source, "other.py", "x", message="outside scope")
+        self.refused(p.record_source, "n.py", "x", message="outside scope")      # a new file is never read
+        self.refused(p.edit, "n.py", "x", "y")
+
+    def test_the_edit_itself_is_checked(self):
+        for old, new in [("", "x"), ("two", "two"), ("two", "x\x00"), ("tw\x00o", "x"), (5, "x"), ("two", None),
+                         ("two", "y" * (MAX_EDIT_SIDE + 1)), ("y" * (MAX_EDIT_SIDE + 1), "x")]:
+            with self.subTest(old=str(old)[:8], new=str(new)[:8]):
+                self.refused(self.p.edit, "a.py", old, new)
+
+    def test_new_files_only_at_approved_paths_and_never_empty_or_too_large(self):
+        for path, content in [("a.py", "x"), ("other.py", "x"), ("n.py", ""), ("n.py", "x\x00"), ("n.py", 5),
+                              ("n.py", "x" * (MAX_NEW_FILE + 1))]:
+            with self.subTest(path=path):
+                self.refused(self.p.new_file, path, content)
+        self.assertEqual(self.p.created, {})
+
+    def test_the_result_budget_holds_and_a_refused_proposal_leaves_nothing_behind(self):
+        # enough valid edits to fill the budget, then one that does not fit
+        text = "".join("M%d\n" % i for i in range(MAX_EDITS + 5))
+        p = Proposal(["a.py"], ["n.py"])
+        p.record_source("a.py", text)
+        chunk = "z" * (MAX_EDIT_SIDE - 10)
+        done = 0
+        with self.assertRaises(ToolError) as caught:
+            for i in range(MAX_EDITS + 1):
+                p.edit("a.py", "M%d\n" % i, chunk + "\n")
+                done += 1
+        self.assertIn("patch budget", str(caught.exception))
+        self.assertLess(done, MAX_EDITS)
+        self.assertLessEqual(p.size(), RESULT_BUDGET)
+        self.assertEqual(len(p.edits), done)
+        before = dict(p.working)
+        self.refused(p.edit, "a.py", "M%d\n" % done, chunk + "\n", message="patch budget")
+        self.assertEqual(p.working, before)
+        # a new file that does not fit is not kept either
+        self.refused(p.new_file, "n.py", "q" * MAX_NEW_FILE, message="patch budget")
+        self.assertEqual(p.created, {})
+
+    def test_the_edit_count_is_capped(self):
+        text = "".join("M%d\n" % i for i in range(MAX_EDITS + 2))
+        p = Proposal(["a.py"], [])
+        p.record_source("a.py", text)
+        for i in range(MAX_EDITS):
+            p.edit("a.py", "M%d\n" % i, "m%d\n" % i)
+        self.refused(p.edit, "a.py", "M%d\n" % MAX_EDITS, "x\n", message="patch budget")
+
+    def test_a_reply_can_hold_an_edit_and_the_result_fits_the_sandbox_wrapper(self):
+        self.assertGreaterEqual(MAX_OUTPUT_TOKENS, 8192)
+        self.assertLess(RESULT_BUDGET, 65536)            # the wrapper refuses anything over 64 KiB
+
+    def test_budget_errors_map_to_their_own_exit_code(self):
+        with self.assertRaises(ToolError) as caught:
+            self.p.new_file("n.py", "q" * MAX_NEW_FILE)      # over the result budget on its own
+        self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
 
 if __name__ == "__main__":
     unittest.main()
