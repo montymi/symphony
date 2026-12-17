@@ -49,5 +49,5 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
 }
 export function controllerProviders({store,githubToken,provider}){
  return {readFile:op=>githubReader({token:githubToken,repo:op.repo,commit:op.commit})(op),
- infer:subconsciousInference({...provider,reserveSpend:(op,cost)=>store.reserveSpend(op,cost)})};
+ infer:subconsciousInference({...provider,reserveSpend:(op,cost)=>store.reserveSpend(op,cost),settleSpend:(op,o)=>store.settleSpend(op,o)})};
 }

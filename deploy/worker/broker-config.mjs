@@ -21,6 +21,14 @@ export function configuredProviders(store,env=process.env){
   outputPerMillion:positive("SYMPHONY_MARATHON_OUTPUT_MICRODOLLARS_PER_MILLION"),
   overheadTokens:positive("SYMPHONY_MARATHON_OVERHEAD_TOKENS")};
  if(tariff.overheadTokens<64||tariff.overheadTokens>100000)throw Error("invalid provider overhead");
+ // Optional: what a cached prompt token costs. Never above the input rate. Without it cached tokens cost the full rate.
+ if(env.SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION!==undefined){
+  tariff.cachedInputPerMillion=positive("SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION");
+  if(tariff.cachedInputPerMillion>tariff.inputPerMillion)throw Error("invalid provider tariff");
+ }
+ // Settling a call to its reported usage is on unless the operator turns it off (the reservation then stands, as before).
+ const switchValue=env.SYMPHONY_SPEND_SETTLE;
+ if(switchValue!==undefined&&!["on","off"].includes(switchValue))throw Error("invalid broker configuration");
  if(typeof store?.reserveSpend!=="function")throw Error("missing spend ledger");
- return {mode:"configured",...controllerProviders({store,githubToken,provider:{token,baseURL,model,tariff}})};
+ return {mode:"configured",...controllerProviders({store,githubToken,provider:{token,baseURL,model,tariff,settle:switchValue!=="off"}})};
 }

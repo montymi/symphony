@@ -18,6 +18,10 @@ const transitions = {
   stopped: []
 };
 // What a run's trace may hold: events and bytes per run, and how long events are kept.
+// A call settled to a reported cost below this share of its reservation is charged this share: a guard against OUR
+// parsing mistakes (a unit mix-up would otherwise refund nearly everything). It is not a defence against a provider
+// that misreports, which the ledger can only mirror.
+export const SETTLE_FLOOR_PERCENT = 10;
 export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_KEEP_MS = 14 * 24 * 3600 * 1000;
 export function openRunStore(path) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
@@ -88,6 +92,24 @@ export function openRunStore(path) {
     ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL, text_hash TEXT NOT NULL CHECK(length(text_hash)=71),
     statement_id TEXT NOT NULL UNIQUE CHECK(length(statement_id)=32), envelope BLOB NOT NULL,
     expires_at INTEGER NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(ticket_id,revision)
+  ) STRICT;`);
+  // The usage ledger: one row per model call, written in the same transaction that settles its spend. It is the
+  // source of truth for tokens and money; the trace holds content previews only and is joined to this by request id.
+  // Conservation, for every run: granted = remaining + sum(charged of settled calls) + sum(reserved of calls not
+  // settled). A settled call is charged its actual cost, never more than it reserved unless it overran (then the run
+  // is revoked); an unsettled call (a crash, a missing report, settling switched off) keeps its whole reservation.
+  db.exec(`CREATE TABLE IF NOT EXISTS model_usage (
+    run_name TEXT NOT NULL, request_id TEXT NOT NULL, call_no INTEGER NOT NULL, at INTEGER NOT NULL,
+    model TEXT NOT NULL, max_tokens INTEGER NOT NULL, conversation_bytes INTEGER NOT NULL,
+    reserved_microdollars INTEGER NOT NULL CHECK(reserved_microdollars>0),
+    charged_microdollars INTEGER NOT NULL CHECK(charged_microdollars>0),
+    refunded_microdollars INTEGER NOT NULL CHECK(refunded_microdollars>=0),
+    settlement TEXT NOT NULL CHECK(settlement IN ('settled','kept','overrun')),
+    reason TEXT NOT NULL CHECK(length(reason)<=24),
+    prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, cached_tokens INTEGER, reasoning_tokens INTEGER,
+    finish_reason TEXT, latency_ms INTEGER, tool_calls TEXT NOT NULL, composition TEXT NOT NULL,
+    PRIMARY KEY(run_name,request_id),
+    FOREIGN KEY(run_name,request_id) REFERENCES spend_reservations(run_name,request_id)
   ) STRICT;`);
   // A bounded trace of what the agent did in each run, for the run viewer (ui-server.mjs). It holds previews of
   // the conversation and so is as sensitive as the run itself: capped per run, and pruned by age at open.
@@ -302,6 +324,59 @@ export function openRunStore(path) {
         if(result.changes!==1)throw Error("spend budget exhausted");
       });
     },
+    // Settle one reserved model call to what it actually cost. Idempotent per (run, request): the second call returns
+    // the first row and credits nothing. `actual` is the cost in whole microdollars computed from the provider's
+    // report, or null when there is no usable report, in which case the whole reservation is kept. Never throws away
+    // money: a refund is at most reservation minus charge, once. Past its reservation a call is an OVERRUN: the
+    // excess is debited as far as the budget goes, the row says so, and the run's broker grant is revoked.
+    settleSpend(op,{actual=null,reason="",usage=null,meta={}}={},now=Date.now()) {
+      if(!op||op.kind!=="model.infer"||typeof op.runId!=="string"||typeof op.requestId!=="string"||
+         (actual!==null&&(!Number.isSafeInteger(actual)||actual<1))||typeof reason!=="string"||!Number.isSafeInteger(now))throw Error("settlement denied");
+      const int=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+      return transaction(()=>{
+        const existing=db.prepare("SELECT * FROM model_usage WHERE run_name=? AND request_id=?").get(op.runId,op.requestId);
+        if(existing!==undefined)return existing;
+        const reservation=db.prepare("SELECT microdollars FROM spend_reservations WHERE run_name=? AND request_id=?").get(op.runId,op.requestId);
+        if(reservation===undefined)throw Error("settlement denied");
+        const reserved=reservation.microdollars;
+        let charged=reserved,settlement="kept",why=reason.slice(0,24);
+        if(actual!==null){
+          const floor=Math.ceil(reserved*SETTLE_FLOOR_PERCENT/100);
+          if(actual>reserved){charged=actual;settlement="overrun";why="overrun";}
+          else if(actual<floor){charged=floor;settlement="settled";why="floor";}
+          else{charged=actual;settlement="settled";why="";}
+        }
+        const refunded=charged<reserved?reserved-charged:0;
+        if(refunded>0)db.prepare("UPDATE spend_limits SET remaining_microdollars=remaining_microdollars+? WHERE run_name=?").run(refunded,op.runId);
+        if(settlement==="overrun"){
+          const left=db.prepare("SELECT remaining_microdollars AS r FROM spend_limits WHERE run_name=?").get(op.runId)?.r??0;
+          db.prepare("UPDATE spend_limits SET remaining_microdollars=? WHERE run_name=?").run(Math.max(0,left-(charged-reserved)),op.runId);
+          db.prepare("UPDATE broker_grants SET revoked=1 WHERE run_name=?").run(op.runId);
+        }
+        const callNo=db.prepare("SELECT coalesce(max(call_no),0)+1 AS n FROM model_usage WHERE run_name=?").get(op.runId).n;
+        const u=usage??{};
+        db.prepare("INSERT INTO model_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          op.runId,op.requestId,callNo,now,String(meta.model??"").slice(0,128),int(meta.maxTokens)??0,int(meta.conversationBytes)??0,
+          reserved,charged,refunded,settlement,why,int(u.prompt),int(u.completion),int(u.total),int(u.cached),int(u.reasoning),
+          typeof meta.finishReason==="string"?meta.finishReason.slice(0,32):null,int(meta.latencyMs),
+          JSON.stringify(Array.isArray(meta.toolCalls)?meta.toolCalls.slice(0,16):[]),JSON.stringify(meta.composition&&typeof meta.composition==="object"?meta.composition:{}));
+        return db.prepare("SELECT * FROM model_usage WHERE run_name=? AND request_id=?").get(op.runId,op.requestId);
+      });
+    },
+    // Every settled or kept call of a run, in order, and the run's totals. The viewer reads these, not the trace.
+    usageForRun(runName) {
+      if(typeof runName!=="string")return {calls:[],totals:null};
+      const calls=db.prepare("SELECT * FROM model_usage WHERE run_name=? ORDER BY call_no").all(runName)
+        .map(r=>({...r,tool_calls:JSON.parse(r.tool_calls),composition:JSON.parse(r.composition)}));
+      const t=db.prepare(`SELECT count(*) AS calls, coalesce(sum(reserved_microdollars),0) AS reserved, coalesce(sum(charged_microdollars),0) AS charged,
+          coalesce(sum(refunded_microdollars),0) AS refunded, coalesce(sum(prompt_tokens),0) AS prompt, coalesce(sum(completion_tokens),0) AS completion,
+          coalesce(sum(total_tokens),0) AS total, coalesce(sum(cached_tokens),0) AS cached, coalesce(sum(reasoning_tokens),0) AS reasoning
+        FROM model_usage WHERE run_name=?`).get(runName);
+      const unsettled=db.prepare(`SELECT count(*) AS n, coalesce(sum(s.microdollars),0) AS held FROM spend_reservations s
+        WHERE s.run_name=? AND NOT EXISTS (SELECT 1 FROM model_usage u WHERE u.run_name=s.run_name AND u.request_id=s.request_id)`).get(runName);
+      const remaining=db.prepare("SELECT remaining_microdollars AS r FROM spend_limits WHERE run_name=?").get(runName)?.r??null;
+      return {calls,totals:{...t,unsettledCalls:unsettled.n,heldMicrodollars:unsettled.held,remainingMicrodollars:remaining}};
+    },
     revokeBroker(name) {
       return transaction(()=>db.prepare("UPDATE broker_grants SET revoked=1 WHERE run_name=?").run(name).changes===1);
     },
@@ -374,7 +449,9 @@ export function openRunStore(path) {
           (SELECT coalesce(sum(b.reserved_units),0) FROM broker_requests b WHERE b.run_name=r.name) AS units,
           (SELECT g.remaining_calls FROM broker_grants g WHERE g.run_name=r.name) AS calls_left,
           (SELECT d.state FROM deliveries d WHERE d.run_name=r.name) AS delivery,
-          (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr
+          (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr,
+          (SELECT s.remaining_microdollars FROM spend_limits s WHERE s.run_name=r.name) AS remaining_microdollars,
+          (SELECT coalesce(sum(u.charged_microdollars),0) FROM model_usage u WHERE u.run_name=r.name) AS charged_microdollars
         FROM runs r ORDER BY r.updated_at DESC LIMIT ?`).all(limit);
     },
     getRun(name) {return get(name);},

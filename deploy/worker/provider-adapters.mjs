@@ -74,9 +74,51 @@ export function modelInference({token,models,reserveSpend,fetcher=fetch}){
  };
 }
 
+// The provider's usage report, read strictly. Anything missing, non-integer, negative, out of range, inconsistent
+// (total not the sum, cached tokens beyond the prompt) or not an object is refused, and the call keeps its whole
+// reservation. Reasoning tokens are informational and never priced.
+const USAGE_LIMIT=2_000_000_000;
+export function readUsage(u){
+ if(u===undefined||u===null)return {reason:"no_usage"};
+ if(typeof u!=="object"||Array.isArray(u))return {reason:"invalid_usage"};
+ const n=v=>Number.isSafeInteger(v)&&v>=0&&v<=USAGE_LIMIT?v:undefined;
+ const prompt=n(u.prompt_tokens),completion=n(u.completion_tokens);
+ if(prompt===undefined||completion===undefined)return {reason:"invalid_usage"};
+ if(u.total_tokens!==undefined&&u.total_tokens!==prompt+completion)return {reason:"invalid_usage"};
+ const cachedRaw=u.prompt_tokens_details?.cached_tokens??u.cached_tokens;
+ let cached;
+ if(cachedRaw!==undefined){cached=n(cachedRaw);if(cached===undefined||cached>prompt)return {reason:"invalid_usage"};}
+ let reasoning=n(u.completion_tokens_details?.reasoning_tokens);
+ if(reasoning!==undefined&&reasoning>completion)reasoning=undefined;
+ return {usage:{prompt,completion,total:prompt+completion,...(cached!==undefined?{cached}:{}),...(reasoning!==undefined?{reasoning}:{})}};
+}
+// What the reported usage cost, in whole microdollars. Each side is rounded UP, as the reservation is, and a call is
+// never free. Cached prompt tokens cost the operator's cached rate only when there is one (never above the input
+// rate), otherwise the full input rate: conservative until the tariff says otherwise.
+export function actualCost(usage,tariff){
+ const input=BigInt(tariff.inputPerMillion),output=BigInt(tariff.outputPerMillion);
+ const cachedRate=tariff.cachedInputPerMillion===undefined?input:BigInt(tariff.cachedInputPerMillion);
+ const cached=BigInt(usage.cached??0),fresh=BigInt(usage.prompt)-cached;
+ const up=v=>(v+999999n)/1000000n;
+ const cost=up(fresh*input+cached*(cachedRate<input?cachedRate:input))+up(BigInt(usage.completion)*output);
+ return cost<1n?1:Number(cost);
+}
+// How a conversation's bytes divide between who said what, and the tool definitions: what the model was made to read.
+export function compositionOf(chat){
+ const out={};
+ for(const m of chat.messages)out[m.role]=(out[m.role]??0)+Buffer.byteLength(JSON.stringify(m));
+ if(Array.isArray(chat.tools))out.tools=Buffer.byteLength(JSON.stringify(chat.tools));
+ return out;
+}
+const briefCall=c=>{
+ const name=String(c?.function?.name??"").slice(0,64),raw=c?.function?.arguments;
+ let path;try{const a=typeof raw==="string"?JSON.parse(raw):raw;if(typeof a?.path==="string")path=a.path.slice(0,512);}catch{}
+ return {name,...(path?{path}:{}),argsBytes:typeof raw==="string"?Buffer.byteLength(raw):0};
+};
+
 // Subconscious-specific adapter. No worker-supplied endpoint or credentials.
 // Pricing must be verified and supplied by the trusted controller.
-export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,fetcher=fetch}){
+export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,settleSpend,settle=true,fetcher=fetch}){
  if(typeof token!=="string"||!token||typeof baseURL!=="string"||!baseURL.startsWith("https://")||baseURL.endsWith("/")||/[@?#\s]/.test(baseURL)||
     typeof model!=="string"||!model||typeof reserveSpend!=="function"||!tariff)throw Error("invalid Subconscious configuration");
  for(const n of [tariff.inputPerMillion,tariff.outputPerMillion,tariff.overheadTokens])
@@ -88,6 +130,7 @@ export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,f
   const cost=(BigInt(chatBytes(chat)+tariff.overheadTokens)*BigInt(tariff.inputPerMillion)+BigInt(op.maxOutputTokens)*BigInt(tariff.outputPerMillion)+999999n)/1000000n;
   if(cost<=0n||cost>BigInt(Number.MAX_SAFE_INTEGER))throw Error("invalid reservation");
   await reserveSpend(op,Number(cost));
+  const started=Date.now();
   const data=await jsonResponse(fetcher,baseURL+"/chat/completions",{
    method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
    body:JSON.stringify({...chat,model,max_tokens:op.maxOutputTokens,stream:false})
@@ -95,6 +138,18 @@ export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,f
   if(data.model!==model||!Array.isArray(data.choices)||data.choices.length!==1)throw Error("invalid completion");
   const m=data.choices[0].message;
   if(!m||m.role!=="assistant"||(m.content!==null&&typeof m.content!=="string"))throw Error("invalid assistant");
+  // Settle the reservation to what the call cost, BEFORE the answer goes back: the worker's next call must see the
+  // credit. Best effort and fail-safe: a settlement that cannot be made leaves the whole reservation standing.
+  if(typeof settleSpend==="function"){
+   try{
+    const read=settle?readUsage(data.usage):{reason:"disabled"};
+    await settleSpend(op,{
+     actual:read.usage?actualCost(read.usage,tariff):null,reason:read.reason??"",usage:read.usage??null,
+     meta:{model:op.model,maxTokens:op.maxOutputTokens,conversationBytes:chatBytes(chat),finishReason:data.choices[0].finish_reason,
+      latencyMs:Date.now()-started,toolCalls:Array.isArray(m.tool_calls)?m.tool_calls.slice(0,16).map(briefCall):[],composition:compositionOf(chat)}
+    });
+   }catch{}
+  }
   // Preserve the wire completion for LangChain, including function calls.
   return JSON.stringify(data);
  };
