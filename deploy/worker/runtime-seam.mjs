@@ -21,7 +21,7 @@ import {isRepo} from "./repo-policy.mjs";
 export const RUNTIME_ENV_KEYS=Object.freeze(["SYMPHONY_RUNTIME_VERCEL_TOKEN","SYMPHONY_RUNTIME_VERCEL_TEAM_ID","SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","SYMPHONY_RUNTIME_SNAPSHOT_ID","SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN","SYMPHONY_RUNTIME_GITHUB_READ_TOKEN","SYMPHONY_RUNTIME_BROKER_MODELS","SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","SYMPHONY_RUNTIME_TOTAL_UNITS","SYMPHONY_RUNTIME_READS","SYMPHONY_RUNTIME_CALLS","SYMPHONY_RUNTIME_SPEND_MICRODOLLARS"]);
 const invalid=()=>new SeamError("invalid_runtime_config");
 const SHA=/^[0-9a-f]{40}$/,SECRET=/^[\x21-\x7e]{8,512}$/,ID=/^[A-Za-z0-9_-]{1,128}$/,MODEL=/^[A-Za-z0-9._\/-]{1,128}$/;
-const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture"]);
+const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens"]);
 const secret=v=>{if(typeof v!=="string"||!SECRET.test(v))throw invalid();return v;};
 const int=(v,max)=>{if(typeof v!=="string"||!/^[1-9][0-9]{0,11}$/.test(v))throw invalid();const n=Number(v);if(!Number.isSafeInteger(n)||n>max)throw invalid();return n;};
 const RETIRED="SYMPHONY_RUNTIME_BROKER_URL";

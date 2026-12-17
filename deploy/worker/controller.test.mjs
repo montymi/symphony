@@ -93,3 +93,10 @@ test("edits cannot be applied without the controller's own reader",async t=>{
  await assert.rejects(executeApproved(args),/invalid worker proposal/);
  assert.ok(!events.includes("validate")&&!events.includes("pr"));
 });
+test("the worker is told the operator's output limit, the same number the broker grants",async t=>{
+ const {args}=setup(t);let seen;
+ const launch=args.launch;args.launch=async(vm,a)=>{seen=a.config.maxOutputTokens;return launch(vm,a);};
+ args.limits={...args.limits,maxOutputTokens:32768};
+ await executeApproved(args);
+ assert.equal(seen,32768);
+});

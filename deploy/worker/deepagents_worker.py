@@ -16,8 +16,10 @@ RESULT_BUDGET = 60000
 MAX_EDITS = 200
 MAX_EDIT_SIDE = 16384
 MAX_NEW_FILE = 65536
-# A reply must be able to hold an edit or a complete new file; the broker's grant must allow at least this.
+# A reply must be able to hold an edit or a complete new file. The controller passes the operator's limit
+# (SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS, the same number the broker grants), so the two cannot disagree.
 MAX_OUTPUT_TOKENS = 8192
+MAX_OUTPUT_FLOOR, MAX_OUTPUT_CEILING = 1024, 100000
 MODEL = "subconscious/deepseek-v4.1-flash-marathon"
 
 # The worker's stderr is discarded on purpose (it could carry a credential), so a failure says why
@@ -66,7 +68,7 @@ def exit_code(error):
 
 def validate_config(config):
     required = {"broker", "run", "repo", "commit", "task", "files"}
-    if not required <= set(config) or set(config) - required - {"newFiles", "architecture"}:
+    if not required <= set(config) or set(config) - required - {"newFiles", "architecture", "maxOutputTokens"}:
         raise ConfigError("invalid configuration")
     url = urlsplit(config["broker"])
     if (url.scheme != "https" or not url.hostname or url.username or url.password
@@ -80,6 +82,9 @@ def validate_config(config):
         raise ConfigError("invalid commit")
     if not isinstance(config["task"], str) or not 0 < len(config["task"].encode()) <= 16384:
         raise ConfigError("invalid task")
+    tokens = config.get("maxOutputTokens", MAX_OUTPUT_TOKENS)
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or not MAX_OUTPUT_FLOOR <= tokens <= MAX_OUTPUT_CEILING:
+        raise ConfigError("invalid output limit")
     architecture = config.get("architecture")
     if architecture is not None and (not isinstance(architecture, str) or not 0 < len(architecture.encode()) <= 12000):
         raise ConfigError("invalid architecture context")
@@ -200,7 +205,7 @@ def run(config, token, *, transport=None, verify=True):
 
         model = ChatOpenAI(model=MODEL, api_key=token,
             base_url=origin + "/runs/" + config["run"] + "/v1",
-            max_tokens=MAX_OUTPUT_TOKENS, max_retries=0, timeout=20, streaming=False,
+            max_tokens=config.get("maxOutputTokens", MAX_OUTPUT_TOKENS), max_retries=0, timeout=20, streaming=False,
             use_responses_api=False, http_client=client, stream_usage=False, disabled_params={"parallel_tool_calls": None}, model_kwargs={})
         agent = create_deep_agent(model=model, tools=[read_source, propose_edit, propose_new_file],
             system_prompt="Implement the approved task. Read each file you will change with read_source, then change it "
