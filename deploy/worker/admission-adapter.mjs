@@ -4,7 +4,8 @@
 import {createHash} from "node:crypto";
 import {readFileSync,openSync,closeSync,fstatSync,lstatSync,constants,readSync} from "node:fs";
 import {join,isAbsolute} from "node:path";
-import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,REQUIRED_GRANTS,REPO,SERVICE_ID,SERVICE_STYX_SUBJECT,
+import {isRepo,isTicketId} from "./repo-policy.mjs";
+import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,serviceMatches,
   parseStrict,pinKeys,verifyEnvelope} from "./admission-statement.mjs";
 
 const fail = code => { throw new AdmissionError(code); };
@@ -13,15 +14,15 @@ const SHA = /^[0-9a-f]{40}$/;
 const REASON = {not_entitled:"user_not_entitled",repo_not_visible:"repo_not_visible",repo_not_indexed:"repo_not_indexed"};
 
 // ---- statement source: operator-owned private directory (no network, no public endpoint) ----
-// File name is derived only from the live, re-verified binding: admission-30-<rev>-<64hex>.json
+// File name is derived only from the live, re-verified binding: admission-<ticket>-<rev>-<64hex>.json
 export function createFileStatementSource(dir) {
   if (typeof dir !== "string" || !isAbsolute(dir) || dir.includes("\0")) fail("admission_config_invalid");
   return ({ticketId,revision,textHash}) => {
-    if (ticketId !== 30 || !Number.isSafeInteger(revision) || revision < 1 || !/^sha256:[0-9a-f]{64}$/.test(textHash)) fail("admission_statement_missing");
+    if (!isTicketId(ticketId) || !Number.isSafeInteger(revision) || revision < 1 || !/^sha256:[0-9a-f]{64}$/.test(textHash)) fail("admission_statement_missing");
     try {
       const d = lstatSync(dir);
       if (!d.isDirectory() || (d.mode & 0o022) !== 0) fail("admission_source_unsafe");
-      const fd = openSync(join(dir,`admission-30-${revision}-${textHash.slice(7)}.json`),constants.O_RDONLY|constants.O_NOFOLLOW);
+      const fd = openSync(join(dir,`admission-${ticketId}-${revision}-${textHash.slice(7)}.json`),constants.O_RDONLY|constants.O_NOFOLLOW);
       try {
         const st = fstatSync(fd);
         if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o022) !== 0) fail("admission_source_unsafe");
@@ -59,7 +60,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
   // subject, ticket binding, time window, policy-clean scope) WITHOUT consuming it. The scope seam
   // takes the per-ticket repo, commit and file scope from here. Consumption stays in admit().
   async function readStatement(binding) {
-    if (!binding || binding.ticketId !== 30 || !Number.isSafeInteger(binding.revision) || binding.revision < 1 || !/^sha256:[0-9a-f]{64}$/.test(binding.textHash))
+    if (!binding || !isTicketId(binding.ticketId) || !Number.isSafeInteger(binding.revision) || binding.revision < 1 || !/^sha256:[0-9a-f]{64}$/.test(binding.textHash))
       fail("admission_binding_mismatch");
     let raw;
     try { raw = await fetchStatement({ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash}); }
@@ -74,7 +75,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     return s;
   }
   async function admit(binding,repo,scope) {
-    if (!binding || !repo || !scope || binding.ticketId !== 30 || repo.name !== REPO || !SHA.test(repo.commit) ||
+    if (!binding || !repo || !scope || !isTicketId(binding.ticketId) || !isRepo(repo.name) || !SHA.test(repo.commit) ||
         !Array.isArray(scope.files) || !Array.isArray(scope.newFiles) || scope.files.length < 1 || scope.files.length + scope.newFiles.length > 16)
       fail("admission_scope_invalid");
     // Recompute the file-scope hash exactly as dispatchOnce does; never trust the passed-in value alone.
@@ -83,9 +84,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     const s = await readStatement(binding);
     // Exact bound-field match against the controller's own scope (the ticket binding was checked on read).
     if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash) fail("admission_binding_mismatch");
-    if (s.service.id !== SERVICE_ID || s.service.styx_subject !== SERVICE_STYX_SUBJECT ||
-        s.service.grants.length !== REQUIRED_GRANTS.length || !s.service.grants.every((g,i) => g === REQUIRED_GRANTS[i]) ||
-        s.service_authorized !== true) fail("admission_service_denied");
+    if (!serviceMatches(s) || s.service_authorized !== true) fail("admission_service_denied");
     if (s.user_authorized !== true) fail("admission_user_denied");
     const a = s.ariadne;
     let ariadne;

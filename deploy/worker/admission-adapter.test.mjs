@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync,writeFileSync,mkdirSync,symlinkSync,chmodSync,readFileSync} from "node:fs";
@@ -5,7 +6,9 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {createAdmissionAdapter,createFileStatementSource,admissionSeamFromEnv} from "./admission-adapter.mjs";
-import {pinKeys,verifyEnvelope,parseStrict,canonicalize,REQUIRED_GRANTS} from "./admission-statement.mjs";
+import {pinKeys,verifyEnvelope,parseStrict,canonicalize} from "./admission-statement.mjs";
+import {TEST_POLICY_DOC} from "./test-policy.mjs";
+const REQUIRED_GRANTS=TEST_POLICY_DOC.service.grants;
 import {checkAdmission} from "./dispatch-once.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {testKey,payload,envelope,generate,hex,scopeHash,scoped,withoutKey,BASE,NOW,VECTOR_PATH} from "./admission-test-vectors.mjs";
@@ -81,7 +84,11 @@ test("live-side drift: stale revision/hash, wrong repo/base, tampered file scope
  assert.equal(await code(env,{binding:{...binding,revision:BASE.revision+1}}),"admission_binding_mismatch");
  assert.equal(await code(env,{binding:{...binding,textHash:"sha256:"+hex("edited")}}),"admission_binding_mismatch");
  assert.equal(await code(env,{repo:{name:"montymi/sesh",commit:"c".repeat(40)}}),"admission_binding_mismatch");
- assert.equal(await code(env,{repo:{name:"montymi/other",commit:BASE.commit}}),"admission_scope_invalid");
+ // another policy-approved repo is well formed but is not what the statement was signed for
+ assert.equal(await code(env,{repo:{name:"montymi/other",commit:BASE.commit}}),"admission_binding_mismatch");
+ // a repo the policy does not name, or a malformed name, is no authority at all
+ for(const name of ["evil/sesh","montymi","montymi/","montymi/a/b","montymi/..","montymi/x.git","","MONTYMI/sesh/x"])
+  assert.equal(await code(env,{repo:{name,commit:BASE.commit}}),"admission_scope_invalid",name);
  const wider={files:[...BASE.files,"lib/extra.ex"],newFiles:BASE.newFiles};
  assert.equal(await code(env,{scope:{...wider,fileScopeHash:scopeHash(wider.files,wider.newFiles)}}),"admission_binding_mismatch");
  assert.equal(await code(env,{scope:{...scope(),fileScopeHash:hex("lie")}}),"admission_binding_mismatch");

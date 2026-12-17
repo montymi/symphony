@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {SeamError} from "./dispatch-seams.mjs";
@@ -6,7 +7,7 @@ import {loadSandbox} from "./sandbox-loader.mjs";
 
 const commit="b".repeat(40),tree="c".repeat(40),blob="d".repeat(40),run="sesh-"+"a".repeat(64),broker="https://symphony.montymi.com";
 const good={SYMPHONY_RUNTIME_VERCEL_TOKEN:"vercel-secret-token",SYMPHONY_RUNTIME_VERCEL_TEAM_ID:"team_1",SYMPHONY_RUNTIME_VERCEL_PROJECT_ID:"prj_1",SYMPHONY_RUNTIME_SNAPSHOT_ID:"snap_abc",
- SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",SYMPHONY_RUNTIME_BROKER_URL:broker,
+ SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",
  SYMPHONY_RUNTIME_BROKER_MODELS:"subconscious/deepseek-v4.1-flash-marathon",SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS:"2048",SYMPHONY_RUNTIME_TOTAL_UNITS:"200000",SYMPHONY_RUNTIME_READS:"40",SYMPHONY_RUNTIME_CALLS:"20",SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"500000"};
 const scope=Object.freeze({repo:{name:"montymi/sesh",commit},files:["a.py"],newFiles:["n.py"],fileScopeHash:"x"});
 const refuses=env=>assert.throws(()=>parseRuntime(env),e=>e instanceof SeamError&&e.code==="invalid_runtime_config");
@@ -17,7 +18,9 @@ test("strict all-or-none parsing: every key required, no defaults",()=>{
  for(const k of RUNTIME_ENV_KEYS){const e={...good};delete e[k];refuses(e);}
  refuses(undefined);refuses(null);
  const bad=(k,v)=>refuses({...good,[k]:v});
- bad("SYMPHONY_RUNTIME_BROKER_URL","https://example.org");
+ // the broker origin is policy now; a leftover env copy refuses startup so it can never disagree with the policy
+ bad("SYMPHONY_RUNTIME_BROKER_URL",broker);bad("SYMPHONY_RUNTIME_BROKER_URL","https://example.org");
+ assert.equal(hasRuntimeEnv({SYMPHONY_RUNTIME_BROKER_URL:broker}),true);
  bad("SYMPHONY_RUNTIME_SNAPSHOT_ID","abc");bad("SYMPHONY_RUNTIME_VERCEL_TEAM_ID","a b");bad("SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","");
  bad("SYMPHONY_RUNTIME_VERCEL_TOKEN","short");bad("SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN",good.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN);
  bad("SYMPHONY_RUNTIME_GITHUB_READ_TOKEN",good.SYMPHONY_RUNTIME_VERCEL_TOKEN);bad("SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN",5);
@@ -32,7 +35,8 @@ function fakeGit(){
  const fetcher=async(url,opts)=>{
   const path=url.slice(root.length),method=opts.method??"GET";calls.push({path,method,auth:opts.headers.Authorization});
   const body=opts.body?JSON.parse(opts.body):undefined;let d;
-  if(path==="/git/ref/heads/main")d={object:{sha:commit}};
+  if(path==="")d={default_branch:"main"};
+  else if(path==="/git/ref/heads/main")d={object:{sha:commit}};
   else if(path==="/git/commits/"+commit)d={sha:commit,tree:{sha:tree}};
   else if(path==="/git/trees/"+tree)d={sha:tree,truncated:false,tree:[{path:"a.py",mode:"100644",type:"blob",sha:blob,size:4}]};
   else if(path==="/git/blobs/"+blob)d={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
@@ -67,7 +71,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  for(const bad of [{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
   await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
  await assert.rejects(rt.launch(vm),/outside admitted scope/);
- const args={repo:scope.repo,claim,run,title:"Approved ticket edit",replacements:{"a.py":"x=2\n"}};
+ const args={repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
  assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));

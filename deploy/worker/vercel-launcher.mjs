@@ -1,6 +1,6 @@
 // Trusted controller adapter. Snapshot is prepared and reviewed outside any run.
 import {readFile} from "node:fs/promises";
-export const BROKER="https://symphony.montymi.com";
+const ORIGIN=/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 const MAX=65536;
 const wrapper=String.raw`
@@ -20,15 +20,16 @@ with tempfile.TemporaryFile() as out:
     if len(result)>65536: sys.exit(1)
     sys.stdout.buffer.write(result)
 `;
-export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,workerSource}){
- if(!Sandbox?.create||![token,teamId,projectId,snapshotId].every(x=>typeof x==="string"&&x.length>0)||!/^snap_[A-Za-z0-9_-]+$/.test(snapshotId))throw Error("missing reviewed sandbox configuration");
+// `broker` is the one origin the worker may reach, from the operator policy (never a constant here).
+export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,workerSource}){
+ if(!Sandbox?.create||![token,teamId,projectId,snapshotId].every(x=>typeof x==="string"&&x.length>0)||!/^snap_[A-Za-z0-9_-]+$/.test(snapshotId)||typeof broker!=="string"||!ORIGIN.test(broker))throw Error("missing reviewed sandbox configuration");
  return {
   async create(opts){
    if(!RUN.test(opts?.name)||!Number.isSafeInteger(opts.timeout)||opts.timeout<10000||opts.timeout>600000)throw Error("invalid sandbox scope");
-   return Sandbox.create({name:opts.name,token,teamId,projectId,source:{type:"snapshot",snapshotId},persistent:false,timeout:opts.timeout,resources:{vcpus:1},ports:[],networkPolicy:{allow:["symphony.montymi.com"]}});
+   return Sandbox.create({name:opts.name,token,teamId,projectId,source:{type:"snapshot",snapshotId},persistent:false,timeout:opts.timeout,resources:{vcpus:1},ports:[],networkPolicy:{allow:[new URL(broker).hostname]}});
   },
   async launch(vm,{config,token:runToken}){
-   if(config?.broker!==BROKER||!RUN.test(config.run)||!/^[0-9a-f]{64}$/.test(runToken))throw Error("invalid worker envelope");
+   if(config?.broker!==broker||!RUN.test(config.run)||!/^[0-9a-f]{64}$/.test(runToken))throw Error("invalid worker envelope");
    const data=Buffer.from(JSON.stringify({config,token:runToken}));
    if(data.length>MAX)throw Error("worker envelope too large");
    const code=workerSource??await readFile(new URL("./deepagents_worker.py",import.meta.url));

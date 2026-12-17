@@ -7,15 +7,16 @@ import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
 import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
+import {isTicketId} from "./repo-policy.mjs";
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const sha=v=>createHash("sha256").update(v).digest();
 const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"dispatch_failed";
 
 export function validatePayload(p){
  if(!p||typeof p!=="object"||Array.isArray(p)||Object.keys(p).sort().join()!=="id,ready_revision,text_hash"||
-    p.id!==30||!Number.isSafeInteger(p.ready_revision)||p.ready_revision<1||p.ready_revision>2147483647||
+    !isTicketId(p.id)||!Number.isSafeInteger(p.ready_revision)||p.ready_revision<1||p.ready_revision>2147483647||
     typeof p.text_hash!=="string"||!HASH.test(p.text_hash))throw new SeamError("invalid_payload");
- return Object.freeze({id:30,ready_revision:p.ready_revision,text_hash:p.text_hash});
+ return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
 export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{}}){
@@ -24,8 +25,8 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
   const lock={ticketId:p.id,revision:p.ready_revision,owner};
   let claimState="none";
   const read=async()=>{
-   const t=await client.readTicket();
-   if(t?.id!==30||t.ready_revision!==p.ready_revision||t.text_hash!==p.text_hash)throw new SeamError("stale_notification");
+   const t=await client.readTicket(p.id);
+   if(t?.id!==p.id||t.ready_revision!==p.ready_revision||t.text_hash!==p.text_hash)throw new SeamError("stale_notification");
    return t;
   };
   try{

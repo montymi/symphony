@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
@@ -8,10 +9,10 @@ import {startSeshDispatch} from "./dispatch-wiring.mjs";
 
 const secret="ab".repeat(32),hash="sha256:"+"c".repeat(64);
 const runtimeEnv={SYMPHONY_RUNTIME_VERCEL_TOKEN:"vercel-secret-token",SYMPHONY_RUNTIME_VERCEL_TEAM_ID:"team_1",SYMPHONY_RUNTIME_VERCEL_PROJECT_ID:"prj_1",SYMPHONY_RUNTIME_SNAPSHOT_ID:"snap_abc",
- SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",SYMPHONY_RUNTIME_BROKER_URL:"https://symphony.montymi.com",
+ SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",
  SYMPHONY_RUNTIME_BROKER_MODELS:"m/one",SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS:"2048",SYMPHONY_RUNTIME_TOTAL_UNITS:"200000",SYMPHONY_RUNTIME_READS:"40",SYMPHONY_RUNTIME_CALLS:"20",SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"500000"};
 const validationEnv={SYMPHONY_VALIDATION_VERCEL_TOKEN:"validation-vercel-token",SYMPHONY_VALIDATION_VERCEL_TEAM_ID:"team_1",SYMPHONY_VALIDATION_VERCEL_PROJECT_ID:"prj_2",
- SYMPHONY_VALIDATION_ALLOWED_HOSTS:"github.com",SYMPHONY_VALIDATION_CHECKS:JSON.stringify([{name:"t",cwd:".",cmd:"node",args:["-v"],timeoutMs:5000}])};
+};
 const base={SYMPHONY_SESH_DISPATCH:"enabled",SYMPHONY_BRIDGE_SECRET:secret,SYMPHONY_BRIDGE_CONTROLLER_PORT:"39031",SYMPHONY_BRIDGE_ELIXIR_PORT:"39032"};
 const ok={configured:true,admit(){},resolve(){}};
 function storeFor(t){

@@ -7,6 +7,7 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {createScopeSeam,hasScopeEnv} from "./scope-resolver.mjs";
 import {createRuntimeSeam,hasRuntimeEnv} from "./runtime-seam.mjs";
 import {createValidationSeam,hasValidationEnv} from "./validation-seam.mjs";
+import {hasPolicy} from "./policy.mjs";
 const port=(v,fallback)=>{
  const raw=v??fallback;
  const n=/^[1-9][0-9]{3,4}$/.test(raw)?Number(raw):0;
@@ -14,6 +15,7 @@ const port=(v,fallback)=>{
 };
 export function startSeshDispatch({env=process.env,store,seams,fetcher,log=console.log,loadSandbox}){
  if(env.SYMPHONY_SESH_DISPATCH!=="enabled")return {status:"disabled"};
+ if(!hasPolicy())return {status:"refused",code:"policy_not_configured"};
  const controller=port(env.SYMPHONY_BRIDGE_CONTROLLER_PORT,"8082"),elixir=port(env.SYMPHONY_BRIDGE_ELIXIR_PORT,"8083");
  const reserved=new Set([8080,8081,Number(env.PORT)||0]);
  if(!SECRET_RE.test(env.SYMPHONY_BRIDGE_SECRET??"")||!controller||!elixir||controller===elixir||reserved.has(controller)||reserved.has(elixir))

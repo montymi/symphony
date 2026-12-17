@@ -8,6 +8,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { authorizeOperation } from "./broker-policy.mjs";
 import { normalizeChat, chatBytes } from "./chat-contract.mjs";
 import { dirname, isAbsolute } from "node:path";
+import { isPrUrl, isRepo } from "./repo-policy.mjs";
 
 const transitions = {
   reserved: ["starting"],
@@ -97,7 +98,7 @@ export function openRunStore(path) {
     // a different identity after an uncertain network outcome.
     prepareClaim({ticketId,revision,textHash,repo,commit,admissionDigest,evidence},now=Date.now()) {
       if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||
-         !/^sha256:[0-9a-f]{64}$/.test(textHash)||!/^montymi\/[a-zA-Z0-9_.-]+$/.test(repo)||
+         !/^sha256:[0-9a-f]{64}$/.test(textHash)||!isRepo(repo)||
          !/^[0-9a-f]{40}$/.test(commit)||!(/^[0-9a-f]{64}$/.test(admissionDigest))||
          !Number.isSafeInteger(now)||typeof evidence!=="string"||!evidence||Buffer.byteLength(evidence)>4096)throw Error("invalid preclaim binding");
       return transaction(()=>{
@@ -148,7 +149,7 @@ export function openRunStore(path) {
           !claim || !Number.isSafeInteger(claim.id) || claim.id<1 ||
           !Number.isSafeInteger(claim.ready_revision) || claim.ready_revision<1 ||
           !Number.isSafeInteger(claim.claim_id) || claim.claim_id<1 ||
-          !/^montymi\/[a-zA-Z0-9_.-]+$/.test(plan.repo?.name??"") ||
+          !isRepo(plan.repo?.name) ||
           !/^[0-9a-f]{40}$/.test(plan.repo?.commit??"") ||
           !Number.isSafeInteger(plan.expiresAt) || !Number.isSafeInteger(now) ||
           plan.expiresAt-now<40_000) throw Error("invalid reservation");
@@ -187,7 +188,7 @@ export function openRunStore(path) {
       return transaction(()=>{
         const run=get(name),delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
         if(!run||!delivery||delivery.state!=="writing"||!Number.isSafeInteger(now)||now<delivery.updated_at||
-           typeof pr!=="string"||!/^https:\/\/github\.com\/montymi\/sesh\/pull\/[1-9][0-9]*$/.test(pr)||run.repo!=="montymi/sesh")
+           !isPrUrl(run.repo,pr))
           throw Error("PR receipt denied");
         const changed=db.prepare("UPDATE deliveries SET state='pr_recorded',pr=?,updated_at=? WHERE run_name=? AND state='writing'").run(pr,now,name);
         if(changed.changes!==1)throw Error("delivery conflict");

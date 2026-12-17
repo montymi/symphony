@@ -27,7 +27,7 @@ export function createBridgeClient({url,secret,fetcher=fetch,timeoutMs=30000}){
  };
  return Object.freeze({
   // Live, adapter-normalised ticket. Callers must still verify its hash binding.
-  readTicket:()=>call("ticket",{id:30}),
+  readTicket:id=>call("ticket",{id}),
   // Exact-revision/hash/nonce claim. The nonce is the durable preclaim nonce.
   claimTicket:({ticketId,revision,textHash,nonce})=>call("claim",{id:ticketId,ready_revision:revision,text_hash:textHash,nonce}),
   submit:async({claim,pr})=>(await call("submit",{claim,pr})).ok===true

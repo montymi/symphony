@@ -5,7 +5,7 @@
 // environment, ticket text, worker output or poller input. Invariants (repo, <=16 paths, path rules, deny
 // list) live in scope-policy.mjs, in code. A leftover SYMPHONY_SCOPE_* variable refuses startup.
 import {SeamError} from "./dispatch-seams.mjs";
-import {SCOPE_REPO} from "./scope-policy.mjs";
+import {isRepo,isTicketId} from "./repo-policy.mjs";
 
 // Any SYMPHONY_SCOPE_* variable is a stale per-ticket pin: its mere presence is refused by startSeshDispatch.
 export const hasScopeEnv=env=>!!env&&typeof env==="object"&&Object.keys(env).some(k=>k.startsWith("SYMPHONY_SCOPE_")&&env[k]!==undefined);
@@ -16,11 +16,11 @@ export function createScopeSeam({reader}={}){
  return Object.freeze({configured:true,
   async resolve(binding){
    // Only the approved binding (ticket id, revision, text hash) is consulted to find the statement.
-   if(!binding||typeof binding!=="object"||binding.ticketId!==30)throw new SeamError("scope_binding_invalid");
+   if(!binding||typeof binding!=="object"||!isTicketId(binding.ticketId))throw new SeamError("scope_binding_invalid");
    const s=await reader.readStatement(binding);
    if(!s||typeof s!=="object"||typeof s.scope!=="object"||!s.scope)throw new SeamError("scope_binding_invalid");
-   if(s.repo!==SCOPE_REPO)throw new SeamError("admission_scope_invalid");
-   return Object.freeze({repo:Object.freeze({name:SCOPE_REPO,commit:s.base_commit}),
+   if(!isRepo(s.repo))throw new SeamError("admission_scope_invalid");
+   return Object.freeze({repo:Object.freeze({name:s.repo,commit:s.base_commit}),
     files:deepFreeze(s.scope.files),newFiles:deepFreeze(s.scope.newFiles),fileScopeHash:s.file_scope_hash});
   }});
 }

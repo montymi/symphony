@@ -1,7 +1,7 @@
 // Trusted controller. All injected operations are privileged; no worker chooses them.
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {githubReader,subconsciousInference} from "./provider-adapters.mjs";
-export async function executeApproved({store,claim,repo,task,files,newFiles=[],architecture,broker,create,launch,validate,writePR,submit,limits,spend}){
+export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],architecture,broker,create,launch,validate,writePR,submit,limits,spend}){
  if(!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -24,7 +24,7 @@ export async function executeApproved({store,claim,repo,task,files,newFiles=[],a
  if(await validate({repo,replacements:result.replacements,claim})!==true)throw Error("proposal validation refused");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
  store.beginDelivery(plan.name);
- const pr=await writePR({repo,replacements:result.replacements,claim,run:plan.name,title:task.split("\n")[0]});
+ const pr=await writePR({repo,replacements:result.replacements,claim,run:plan.name,title:task.split("\n")[0],session});
  if(typeof pr!=="string"||!pr.startsWith("https://github.com/"+repo.name+"/pull/")||!/^\d+$/.test(pr.split("/").at(-1)))throw Error("invalid PR reference");
  store.recordPR(plan.name,pr);
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile recorded receipt");

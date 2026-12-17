@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -55,7 +56,8 @@ const finish=async r=>(await r.done);
 
 test("payload carries only id, revision and hash",()=>{
  assert.deepEqual(validatePayload(payload),payload);
- for(const bad of [null,[],"x",{},{...payload,title:"text"},{...payload,id:31},{...payload,ready_revision:0},{...payload,ready_revision:2**31},{...payload,ready_revision:"1"},{...payload,text_hash:"sha256:x"},{id:30,ready_revision:1}])
+ assert.deepEqual(validatePayload({...payload,id:61}),{...payload,id:61}); // any ticket: which work is permitted is the signed statement's decision
+ for(const bad of [null,[],"x",{},{...payload,title:"text"},{...payload,id:0},{...payload,id:-1},{...payload,id:1.5},{...payload,id:"30"},{...payload,id:2**31},{...payload,ready_revision:0},{...payload,ready_revision:2**31},{...payload,ready_revision:"1"},{...payload,text_hash:"sha256:x"},{id:30,ready_revision:1}])
   assert.throws(()=>validatePayload(bad),/invalid_payload/);
 });
 
@@ -78,7 +80,7 @@ test("ready notification: live re-read, durable nonce claim, run, PR, submit, lo
 
 test("invalid payloads are refused before any lock, read or claim",async t=>{
  const k=setup(t),d=k.make();
- for(const bad of [null,{...payload,text:"do anything"},{...payload,id:1}])
+ for(const bad of [null,{...payload,text:"do anything"},{...payload,id:0}])
   assert.deepEqual(await d.handle(bad),{status:"refused",code:"invalid_payload"});
  assert.equal(k.eng.claims.length,0);
  assert.equal(k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"1".repeat(32)}).acquired,true);

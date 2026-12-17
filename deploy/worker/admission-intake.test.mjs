@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync,readFileSync} from "node:fs";
@@ -99,8 +100,10 @@ test("an authentic delivery of a statement that does not verify is refused and n
  const refusals={
   wrong_key:[envelope(payload(),stranger),"admission_unknown_kid"],
   bad_json:["{not json","admission_statement_invalid"],
-  other_ticket:[envelope(payload({ticket:{id:31,ready_revision:7,text_hash:BASE.textHash}})),"admission_binding_mismatch"],
-  other_repo:[envelope(payload({repo:"montymi/other"})),"admission_binding_mismatch"],
+  // a repo the policy does not name is no authority, whatever it is signed as; a bad ticket id is not a ticket
+  foreign_repo:[envelope(payload({repo:"evil/other"})),"admission_statement_invalid"],
+  malformed_repo:[envelope(payload({repo:"montymi/x/y"})),"admission_statement_invalid"],
+  bad_ticket:[envelope(payload({ticket:{id:0,ready_revision:7,text_hash:BASE.textHash}})),"admission_binding_mismatch"],
   other_owner:[envelope(payload({initiating_subject:"someone-else"})),"admission_binding_mismatch"],
   service_denied:[envelope(payload({service_authorized:false})),"admission_service_denied"],
   bad_grants:[envelope(payload({service:{id:"symphony",styx_subject:"1",grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]}})),"admission_service_denied"],

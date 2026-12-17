@@ -2,16 +2,18 @@
 // The caller must persist the claim/run reservation before calling this function.
 import { options } from "./probe.mjs";
 import { createHash } from "node:crypto";
+import { isRepo } from "./repo-policy.mjs";
+import { policy } from "./policy.mjs";
 
 const hex = (v,n) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
 export function planRun(claim, repo, now = Date.now()) {
-  if (!claim || claim.service !== "symphony" ||
+  if (!claim || claim.service !== policy().service.id ||
       !Number.isSafeInteger(claim.id) || claim.id < 1 ||
       !Number.isSafeInteger(claim.claim_id) || claim.claim_id < 1 ||
       !Number.isSafeInteger(claim.ready_revision) || claim.ready_revision < 1 ||
       typeof claim.text_hash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(claim.text_hash) ||
       !hex(claim.nonce,32)) throw Error("invalid claim binding");
-  if (!repo || !/^montymi\/[a-zA-Z0-9_.-]+$/.test(repo.name) ||
+  if (!repo || !isRepo(repo.name) ||
       !hex(repo.commit,40)) throw Error("invalid repository binding");
   const expiry = Date.parse(claim.expires_at);
   const timeout = Math.min(600_000, expiry - now - 30_000);
