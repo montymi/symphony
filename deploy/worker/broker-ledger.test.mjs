@@ -139,3 +139,18 @@ test("the token is checked before any body is read, for this run only",async t=>
  const status=await new Promise(resolve=>{const res={writeHead(s){this.s=s;},end(){resolve(this.s);},headersSent:false};handler(req,res);});
  assert.equal(status,403);assert.equal(touched,false);
 });
+
+// Rev 6 of #30 died before its first call: the operator limit had been raised to 131072 and the store still refused
+// any grant above 100000. The largest value the operator can set must be a grant the store accepts.
+test("the store grants the largest output limit the operator can set, and no more",t=>{
+ const grantWith=(max,seed)=>{
+  const dir=mkdtempSync(join(tmpdir(),"broker-")),store=openRunStore(join(dir,"runs.sqlite")),now=Date.now();
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  const claim={service:"symphony",id:30,claim_id:seed,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+120000).toISOString()};
+  const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
+  store.reserve(plan,claim,now);store.mark("starting",plan.name,"reserved",now);store.mark("running",plan.name,"starting",now);
+  return ()=>store.grantBroker(plan.name,{models:["test"],maxOutputTokens:max,totalUnits:100000000,reads:200,calls:100},now);
+ };
+ assert.match(grantWith(131072,7)(),/^[0-9a-f]{64}$/);
+ assert.throws(grantWith(131073,8));
+});
