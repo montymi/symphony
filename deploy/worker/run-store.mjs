@@ -17,6 +17,8 @@ const transitions = {
   stopping: ["stopped"],
   stopped: []
 };
+// What a run's trace may hold: events and bytes per run, and how long events are kept.
+export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_KEEP_MS = 14 * 24 * 3600 * 1000;
 export function openRunStore(path) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
@@ -87,6 +89,13 @@ export function openRunStore(path) {
     statement_id TEXT NOT NULL UNIQUE CHECK(length(statement_id)=32), envelope BLOB NOT NULL,
     expires_at INTEGER NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(ticket_id,revision)
   ) STRICT;`);
+  // A bounded trace of what the agent did in each run, for the run viewer (ui-server.mjs). It holds previews of
+  // the conversation and so is as sensitive as the run itself: capped per run, and pruned by age at open.
+  db.exec(`CREATE TABLE IF NOT EXISTS run_events (
+    run_name TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL CHECK(length(kind)<=32),
+    data TEXT NOT NULL, PRIMARY KEY(run_name,seq)
+  ) STRICT;`);
+  db.prepare("DELETE FROM run_events WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -328,6 +337,47 @@ export function openRunStore(path) {
       return row?Buffer.from(row.envelope):undefined;
     },
     get,
+    // Best effort and never a reason for a run to fail: the caller ignores a refusal. Past the caps one
+    // `trace.truncated` event is kept and the rest is dropped.
+    recordTrace(runName,kind,data,now=Date.now()) {
+      if(typeof runName!=="string"||!/^sesh-[0-9a-f]{64}$/.test(runName)||typeof kind!=="string"||!/^[a-z][a-z.]{0,31}$/.test(kind))return false;
+      const text=JSON.stringify(data??{});
+      return transaction(()=>{
+        const {n,bytes,last}=db.prepare("SELECT count(*) AS n, coalesce(sum(length(data)),0) AS bytes, coalesce(max(seq),0) AS last FROM run_events WHERE run_name=?").get(runName);
+        // Once truncated a trace stays truncated: no later, smaller event may leave a gap in the middle of it.
+        if(db.prepare("SELECT 1 AS found FROM run_events WHERE run_name=? AND kind='trace.truncated'").get(runName)!==undefined)return false;
+        if(n>=TRACE_MAX_EVENTS||bytes+text.length>TRACE_MAX_BYTES){
+          db.prepare("INSERT INTO run_events VALUES(?,?,?,?,?)").run(runName,last+1,now,"trace.truncated","{}");
+          return false;
+        }
+        db.prepare("INSERT INTO run_events VALUES(?,?,?,?,?)").run(runName,last+1,now,kind,text);
+        return true;
+      });
+    },
+    // The same, for the run of a ticket revision (the dispatcher knows the ticket, not the run's name). Nothing is
+    // recorded when that revision has no run.
+    recordRunTrace(ticketId,revision,kind,data,now=Date.now()) {
+      const run=db.prepare("SELECT name FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision);
+      return run===undefined?false:this.recordTrace(run.name,kind,data,now);
+    },
+    traceEvents(runName,after=0,limit=200) {
+      if(typeof runName!=="string"||!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>500)return [];
+      return db.prepare("SELECT seq,at,kind,data FROM run_events WHERE run_name=? AND seq>? ORDER BY seq LIMIT ?").all(runName,after,limit)
+        .map(r=>({seq:r.seq,at:r.at,kind:r.kind,data:JSON.parse(r.data)}));
+    },
+    // The runs the viewer lists, newest first, with what the broker counted for each.
+    listRuns(limit=30) {
+      if(!Number.isSafeInteger(limit)||limit<1||limit>100)return [];
+      return db.prepare(`SELECT r.name,r.ticket_id,r.revision,r.state,r.updated_at,r.expires_at,
+          (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind='model.infer') AS model_calls,
+          (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind='repo.read') AS reads,
+          (SELECT coalesce(sum(b.reserved_units),0) FROM broker_requests b WHERE b.run_name=r.name) AS units,
+          (SELECT g.remaining_calls FROM broker_grants g WHERE g.run_name=r.name) AS calls_left,
+          (SELECT d.state FROM deliveries d WHERE d.run_name=r.name) AS delivery,
+          (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr
+        FROM runs r ORDER BY r.updated_at DESC LIMIT ?`).all(limit);
+    },
+    getRun(name) {return get(name);},
     unresolved() {return db.prepare("SELECT * FROM runs WHERE state!='stopped' ORDER BY updated_at").all();},
     close(){db.close();}
   };
