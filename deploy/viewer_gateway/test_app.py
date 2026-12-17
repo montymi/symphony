@@ -60,10 +60,12 @@ def test_card_and_grammar_say_what_charon_reads():
     card = client.get("/.well-known/montymi.json").json()
     assert card["visibility"] == "private" and card["id"] == "symphony" and card["url"] == "https://symphony.example"
     grammar = client.get("/styx/grammar").json()
-    assert [v["word"] for v in grammar["verbs"]] == ["runs"] and grammar["verbs"][0]["effect"] == "read"
+    assert [v["word"] for v in grammar["verbs"]] == ["runs", "run", "events", "usage"]
+    assert all(v["effect"] == "read" for v in grammar["verbs"])
     assert client.get("/styx/check", params={"q": "runs"}).json()["ok"] is True
-    assert client.get("/styx/check", params={"q": "stop everything"}).json()["ok"] is False
-    assert client.post("/styx/run", json={}).status_code in (404, 405)
+    assert client.get("/styx/check", params={"q": f"events {RUN}"}).json()["ok"] is True
+    for bad in ("stop everything", "run", "run nope", f"runs {RUN}", f"retrigger {RUN}", f"run {RUN} now"):
+        assert client.get("/styx/check", params={"q": bad}).json()["ok"] is False, bad
 
 
 def test_kits_document_is_public():
@@ -176,3 +178,97 @@ def test_manual_values_build_a_public_client_with_no_secret(monkeypatch):
     c = source.get()
     assert c.client_id == "123" and c.client_secret == "" and c.token_auth == "none"
     assert c.redirect_uri == "https://symphony.example/api/auth/callback" and c.org_id == "789"
+
+
+# ---- the language, run through a gateway's access token ----
+import jwt  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+GATEWAY = "404399031482113977"
+
+
+class Keys:
+    def key_for(self, token):
+        return KEY.public_key()
+
+
+def access(client_id=GATEWAY, roles=("player",), project="p", lifetime=300):
+    now = int(time.time())
+    claim = f"urn:zitadel:iam:org:project:{project}:roles"
+    return jwt.encode({"iss": "https://styx.example", "aud": [project], "sub": OWNER, "client_id": client_id,
+                       "iat": now, "exp": now + lifetime, claim: {r: {"o": "x"} for r in roles}}, KEY, algorithm="RS256")
+
+
+def language(on=True, handler=None):
+    seen = []
+
+    def default(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("authorization")))
+        return httpx.Response(200, json={"path": request.url.path})
+
+    app = gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN, source=Source(on), secure=False,
+                             sync_transport=httpx.MockTransport(handler or default), keys=Keys())
+    return TestClient(app), seen
+
+
+def say(client, q, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return client.post("/styx/run", json={"q": q, "expect": "read"}, headers=headers)
+
+
+def test_the_four_reads_answer_what_the_controller_says_with_the_internal_token_only():
+    client, seen = language()
+    token = access()
+    assert say(client, "runs", token).status_code == 200
+    for verb, tail in (("run", ""), ("events", "/events"), ("usage", "/usage")):
+        answer = say(client, f"{verb} {RUN}", token)
+        assert answer.status_code == 200 and answer.json()["result"] == {"path": f"/ui/api/runs/{RUN}{tail}"}
+    assert [p for p, _ in seen][0] == "/ui/api/runs"
+    assert {a for _, a in seen} == {f"Bearer {TOKEN}"}
+
+
+def test_no_token_a_wrong_client_or_a_missing_role_reads_nothing():
+    client, seen = language()
+    assert say(client, "runs").status_code == 401
+    assert say(client, "runs", "garbage").status_code == 401
+    assert say(client, "runs", access(client_id="999")).status_code == 401
+    assert say(client, "runs", access(roles=())).status_code == 403
+    assert say(client, "runs", access(lifetime=999999)).status_code == 401
+    assert seen == []
+
+
+def test_a_browser_session_is_not_a_token():
+    client, seen = language()
+    sign_in(client)
+    assert say(client, "runs").status_code == 401
+    assert seen == []
+
+
+def test_closed_while_sign_in_is_unavailable_for_the_language_too():
+    client, seen = language(on=False)
+    assert say(client, "runs", access()).status_code == 503
+    assert seen == []
+
+
+def test_a_sentence_that_does_not_read_is_refused_before_the_controller():
+    client, seen = language()
+    for q in ("stop", f"retrigger {RUN}", "run ../../x", f"events {RUN} extra"):
+        answer = say(client, q, access())
+        assert answer.json()["ok"] is False, q
+    assert seen == []
+
+
+def test_an_unknown_run_is_a_404_and_a_controller_failure_a_502_without_its_body():
+    client, _ = language(handler=lambda r: httpx.Response(404, json={"error": "not found"}))
+    assert say(client, f"run {RUN}", access()).status_code == 404
+    client, _ = language(handler=lambda r: httpx.Response(500, text="secret-internal-detail"))
+    answer = say(client, "runs", access())
+    assert answer.status_code == 502 and "secret-internal-detail" not in answer.text
+
+
+def test_gateway_clients_come_from_the_environment_and_default_to_the_known_gateway(monkeypatch):
+    env = {"SYMPHONY_PUBLIC_URL": "https://symphony.example", "AUTH_STATE_SECRET": "a" * 64, "SYMPHONY_UI_TOKEN": TOKEN}
+    assert gateway.from_env(env) is not None
+    assert gateway.GATEWAY_CLIENT == GATEWAY
+    assert gateway.from_env({**env, "GATEWAY_CLIENTS": "1, 2"}) is not None
