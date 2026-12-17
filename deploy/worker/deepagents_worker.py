@@ -26,6 +26,37 @@ MODEL_TIMEOUT_SECONDS = 290
 RECURSION_LIMIT = 220
 MODEL = "subconscious/deepseek-v4.1-flash-marathon"
 
+# A model can spend a whole reply on hidden thought and answer nothing: no text, no tool call, finish "length".
+# One such reply used to end a run that was otherwise working (#30 revision 5, call 16: 32768 tokens, nothing said).
+# It is asked again, at most twice, with a short note, and each ask is its own metered call at the broker.
+EMPTY_RETRIES = 2
+EMPTY_NOTE = ("Your last reply ended before it said anything. Continue now with a tool call or a short answer, "
+              "and keep any reasoning brief.")
+
+def is_empty_reply(result):
+    """True when a chat result holds one assistant message with no text and no tool call."""
+    generations = getattr(result, "generations", None)
+    if not generations:
+        return False
+    message = getattr(generations[0], "message", None)
+    if message is None:
+        return False
+    content = getattr(message, "content", None)
+    text = content.strip() if isinstance(content, str) else ("" if not content else "x")
+    return text == "" and not getattr(message, "tool_calls", None)
+
+def retry_empty(generate, messages, note, retries=EMPTY_RETRIES):
+    """Call `generate(messages)`; while the answer is empty (and tries remain) ask again with `note` added once."""
+    result = generate(messages)
+    asked = messages
+    for _ in range(retries):
+        if not is_empty_reply(result):
+            break
+        if asked is messages:
+            asked = list(messages) + [note]
+        result = generate(asked)
+    return result
+
 # The worker's stderr is discarded on purpose (it could carry a credential), so a failure says why
 # only by its exit code: a fixed, secret-free reason. The launcher turns the code into a word.
 # Keep in step with WORKER_EXIT in vercel-launcher.mjs. 1 is "unknown".
@@ -232,7 +263,14 @@ def run(config, token, *, transport=None, verify=True):
             """Propose the complete text of an explicitly approved new file (never an existing one)."""
             return guard.call(lambda: proposal.new_file(path, content), "Recorded for controller review.")
 
-        model = ChatOpenAI(model=MODEL, api_key=token,
+        from langchain_core.messages import HumanMessage
+
+        class PatientChat(ChatOpenAI):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                return retry_empty(lambda m: super(PatientChat, self)._generate(m, stop=stop, run_manager=run_manager, **kwargs),
+                                   messages, HumanMessage(content=EMPTY_NOTE))
+
+        model = PatientChat(model=MODEL, api_key=token,
             base_url=origin + "/runs/" + config["run"] + "/v1",
             max_tokens=config.get("maxOutputTokens", MAX_OUTPUT_TOKENS), max_retries=0, timeout=MODEL_TIMEOUT_SECONDS, streaming=False,
             use_responses_api=False, http_client=client, stream_usage=False, disabled_params={"parallel_tool_calls": None}, model_kwargs={})

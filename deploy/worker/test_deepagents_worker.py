@@ -209,3 +209,60 @@ class GuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyReplyTest(unittest.TestCase):
+    class Msg:
+        def __init__(self, content="", tool_calls=None):
+            self.content, self.tool_calls = content, tool_calls or []
+
+    class Gen:
+        def __init__(self, message):
+            self.message = message
+
+    class Result:
+        def __init__(self, message):
+            self.generations = [EmptyReplyTest.Gen(message)]
+
+    def result(self, content="", tool_calls=None):
+        return self.Result(self.Msg(content, tool_calls))
+
+    def test_what_counts_as_empty(self):
+        from deepagents_worker import is_empty_reply
+        self.assertTrue(is_empty_reply(self.result("")))
+        self.assertTrue(is_empty_reply(self.result("  \n")))
+        self.assertTrue(is_empty_reply(self.result(None)))
+        self.assertFalse(is_empty_reply(self.result("done")))
+        self.assertFalse(is_empty_reply(self.result("", [{"name": "read_source"}])))
+        self.assertFalse(is_empty_reply(self.Result(None)))
+        self.assertFalse(is_empty_reply(object()))
+
+    def test_asks_again_once_a_note_is_added_and_stops_at_the_first_answer(self):
+        from deepagents_worker import retry_empty
+        calls = []
+        answers = [self.result(""), self.result("ok")]
+        def generate(messages):
+            calls.append(list(messages))
+            return answers[len(calls) - 1]
+        got = retry_empty(generate, ["task"], "note")
+        self.assertEqual(got.generations[0].message.content, "ok")
+        self.assertEqual(calls, [["task"], ["task", "note"]])
+
+    def test_gives_up_after_the_limit_and_returns_the_last_empty_reply(self):
+        from deepagents_worker import retry_empty, EMPTY_RETRIES
+        n = []
+        def generate(messages):
+            n.append(1)
+            return self.result("")
+        got = retry_empty(generate, ["task"], "note")
+        self.assertEqual(len(n), 1 + EMPTY_RETRIES)
+        self.assertTrue(got is not None)
+
+    def test_a_good_first_answer_is_never_asked_again(self):
+        from deepagents_worker import retry_empty
+        n = []
+        def generate(messages):
+            n.append(1)
+            return self.result("fine")
+        retry_empty(generate, ["task"], "note")
+        self.assertEqual(len(n), 1)
