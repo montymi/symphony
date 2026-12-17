@@ -182,6 +182,17 @@ export function openRunStore(path) {
       return transaction(()=>db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=?")
         .run(ticketId,revision,owner).changes===1);
     },
+    // After the provider has confirmed that a run's sandbox is stopped, and only then: give back the one dispatch slot
+    // that run was holding, so later tickets are not blocked behind it. Refused (false) unless the run row is
+    // stopped and no PR write was ever begun for it, which is the same proof canReleaseClaim asks for. It does
+    // not touch Sesh's claim: the owner recovers or re-readies the ticket there.
+    releaseLockOfStoppedRun(name) {
+      return transaction(()=>{
+        const run=get(name);
+        if(!run||run.state!=="stopped"||db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(name)!==undefined)return false;
+        return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=?").run(run.ticket_id,run.revision).changes===1;
+      });
+    },
     reserve(plan,claim,now=Date.now()) {
       if (!plan || !/^sesh-[0-9a-f]{64}$/.test(plan.name) ||
           !claim || !Number.isSafeInteger(claim.id) || claim.id<1 ||
