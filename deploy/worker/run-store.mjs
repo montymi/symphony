@@ -116,6 +116,13 @@ export function openRunStore(path) {
     getPreclaim(ticketId,revision) {
       return db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(ticketId,revision);
     },
+    // Whether nothing outside the sandbox can have happened for this claim: no run was started, or the run is
+    // stopped (the provider confirmed it) and no PR write was ever begun. Only then may a claim be given back.
+    canReleaseClaim(ticketId,revision) {
+      const run=db.prepare("SELECT name,state FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision);
+      if(run===undefined)return true;
+      return run.state==="stopped"&&db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(run.name)===undefined;
+    },
     hasRun(ticketId,revision) {
       return db.prepare("SELECT 1 AS found FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision)!==undefined;
     },

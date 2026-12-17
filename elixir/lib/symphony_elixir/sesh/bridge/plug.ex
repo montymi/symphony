@@ -13,7 +13,8 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
   @routes %{
     "/internal/v1/sesh/ticket" => :ticket,
     "/internal/v1/sesh/claim" => :claim,
-    "/internal/v1/sesh/submit" => :submit
+    "/internal/v1/sesh/submit" => :submit,
+    "/internal/v1/sesh/release" => :release
   }
   @receipt_keys ~w(claim_id expires_at id nonce ready_revision service text_hash)
 
@@ -103,6 +104,20 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
     end
   end
 
+  defp handle(:release, %{"claim" => %{"id" => id} = receipt, "reason" => reason} = body, opts)
+       when is_integer(id) and id in 1..2_147_483_647 and is_binary(reason) and map_size(body) == 2 do
+    release = Keyword.get(opts, :release, &Execution.release/2)
+
+    if receipt |> Map.keys() |> Enum.sort() == @receipt_keys and service?(receipt) do
+      case release.(receipt, reason) do
+        {:ok, true} -> {200, %{"ok" => true}}
+        {:error, reason} -> failure(reason)
+      end
+    else
+      {422, %{"error" => "invalid_request", "outcome" => "refused"}}
+    end
+  end
+
   defp handle(_route, _body, _opts), do: {422, %{"error" => "invalid_request", "outcome" => "refused"}}
 
   defp ticket_reply(id, %{native_ref: ref} = issue) do
@@ -126,6 +141,7 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
   defp failure({:sesh_refused, _}), do: {409, %{"error" => "sesh_refused", "outcome" => "refused"}}
   defp failure(:invalid_claim_binding), do: {409, %{"error" => "invalid_claim_binding", "outcome" => "refused"}}
   defp failure(:sesh_auth_unavailable), do: {409, %{"error" => "sesh_auth_unavailable", "outcome" => "refused"}}
+  defp failure(:release_not_granted), do: {409, %{"error" => "release_not_granted", "outcome" => "refused"}}
   defp failure(:policy_not_configured), do: {409, %{"error" => "policy_not_configured", "outcome" => "refused"}}
   defp failure(_), do: {502, %{"error" => "sesh_uncertain", "outcome" => "uncertain"}}
 

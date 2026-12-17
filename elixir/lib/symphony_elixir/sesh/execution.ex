@@ -7,6 +7,16 @@ defmodule SymphonyElixir.Sesh.Execution do
   # enforced by the controller before it asks for a submission; this only refuses what is not a PR.
   @pr ~r|^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/pull/[1-9][0-9]{0,9}$|
 
+  # The reasons a claim may be given back for: a fixed list (docs/contracts/claim-release.md), never free text.
+  @release_reasons ~w(worker_config_invalid worker_envelope_invalid worker_import_failed worker_broker_refused
+                      worker_broker_error worker_broker_unreachable worker_tool_refused worker_patch_budget
+                      worker_agent_failed worker_result_too_large worker_failed validation_refused
+                      proposal_invalid dispatch_failed)
+
+  @doc "The reasons `release/3` accepts."
+  @spec release_reasons() :: [String.t()]
+  def release_reasons, do: @release_reasons
+
   @spec claim(integer(), integer(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def claim(ticket, revision, hash, opts \\ []) do
     nonce = Keyword.get_lazy(opts, :nonce, fn -> :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower) end)
@@ -29,6 +39,26 @@ defmodule SymphonyElixir.Sesh.Execution do
     else
       {:error, _} = error -> error
       _ -> {:error, :submission_unconfirmed}
+    end
+  end
+
+  @doc """
+  Give a claim back (docs/contracts/claim-release.md). Only when the operator policy lists `sesh.release@1`, only
+  with a reason from the fixed list, and only reported as done when Sesh answers for exactly this claim.
+  """
+  @spec release(map(), String.t(), keyword()) :: {:ok, true} | {:error, term()}
+  def release(%{"service" => service, "id" => ticket, "claim_id" => claim_id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, reason, opts \\ []) do
+    with {:ok, %Policy{service_id: ^service, grants: grants}} <- Policy.fetch(),
+         :ok <- if("sesh.release@1" in grants, do: :ok, else: {:error, :release_not_granted}),
+         true <- is_integer(claim_id) and claim_id > 0,
+         true <- reason in @release_reasons,
+         {:ok, fields} <- fields(ticket, revision, hash, nonce),
+         {:ok, result} <- invoke("release", "release " <> fields <> " reason " <> reason, opts),
+         %{"id" => ^ticket, "claim_id" => ^claim_id, "ready_revision" => ^revision, "released" => true} <- result do
+      {:ok, true}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :release_unconfirmed}
     end
   end
 
