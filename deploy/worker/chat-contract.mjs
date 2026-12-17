@@ -3,7 +3,7 @@ const keys=(o,allowed)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o
 const name=n=>typeof n==="string"&&/^[a-zA-Z0-9_-]{1,64}$/.test(n);
 // A run reads whole source files into the conversation and every model call resends all of it, so a
 // conversation can reach hundreds of KB. Bounded here, in tokens-as-bytes the ledger reserves for.
-export const MAX_CHAT_BYTES=1048576,MAX_CHAT_MESSAGES=512;
+export const MAX_CHAT_BYTES=8388608,MAX_CHAT_MESSAGES=512;
 const id=n=>typeof n==="string"&&/^[a-zA-Z0-9_-]{1,128}$/.test(n);
 export function normalizeChat(value){
  if(!keys(value,["messages","tools","tool_choice"])||!Array.isArray(value.messages)||!value.messages.length||value.messages.length>MAX_CHAT_MESSAGES)throw Error("invalid chat");

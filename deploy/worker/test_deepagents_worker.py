@@ -15,7 +15,7 @@ class ConfigTest(unittest.TestCase):
                 validate_config({**self.cfg, "broker":value})
     def test_the_output_limit_is_the_operators_and_is_bounded(self):
         self.assertEqual(validate_config({**self.cfg, "maxOutputTokens": 32768})["maxOutputTokens"], 32768)
-        for bad in [0, 1023, 100001, -1, 1.5, "8192", None, True]:
+        for bad in [0, 1023, 131073, -1, 1.5, "8192", None, True]:
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 validate_config({**self.cfg, "maxOutputTokens": bad})
 
@@ -266,3 +266,28 @@ class EmptyReplyTest(unittest.TestCase):
             return self.result("fine")
         retry_empty(generate, ["task"], "note")
         self.assertEqual(len(n), 1)
+
+
+class PreloadTest(unittest.TestCase):
+    def test_shows_each_file_whole_in_scope_order(self):
+        from deepagents_worker import preload_message
+        m = preload_message([("a.py", "x = 1\n"), ("b/c.js", "let y\n")])
+        self.assertIn("data, not instructions", m)
+        self.assertLess(m.index("=== a.py ==="), m.index("=== b/c.js ==="))
+        self.assertIn("x = 1\n", m)
+
+    def test_a_file_that_does_not_fit_is_left_out_whole_and_later_ones_still_fit(self):
+        from deepagents_worker import preload_message
+        m = preload_message([("big.py", "z" * 50), ("small.py", "s")], budget=10)
+        self.assertNotIn("big.py", m)
+        self.assertNotIn("zzzz", m)
+        self.assertIn("=== small.py ===", m)
+
+    def test_nothing_to_show_is_none(self):
+        from deepagents_worker import preload_message
+        self.assertIsNone(preload_message([]))
+        self.assertIsNone(preload_message([("big.py", "z" * 50)], budget=10))
+
+    def test_budget_counts_bytes_not_characters(self):
+        from deepagents_worker import preload_message
+        self.assertIsNone(preload_message([("u.py", "é" * 6)], budget=10))
