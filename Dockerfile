@@ -13,6 +13,11 @@ COPY elixir/mix.exs elixir/mix.lock ./
 RUN mix local.hex --force && mix local.rebar --force && mix deps.get
 COPY elixir/ ./
 RUN mix deps.compile && mix compile && mix test test/symphony_elixir/sesh_adapter_test.exs test/sesh_grant_validation_test.exs test/sesh_grant_scope_test.exs test/sesh_worker_boundary_test.exs test/sesh_execution_test.exs test/sesh_bridge_test.exs
+# The run viewer's gateway: its own venv from a hash-pinned lock (no network at runtime, nothing resolved).
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && rm -rf /var/lib/apt/lists/*
+COPY deploy/viewer_gateway/requirements.lock /tmp/viewer-requirements.lock
+RUN python3 -m venv /opt/viewer && /opt/viewer/bin/pip install --no-cache-dir --require-hashes -r /tmp/viewer-requirements.lock && rm /tmp/viewer-requirements.lock
+COPY deploy/viewer_gateway/ /app/viewer_gateway/
 COPY deploy/runtime_identity.exs /app/runtime_identity.exs
 COPY deploy/marathon_smoke.exs /app/marathon_smoke.exs
 COPY deploy/bootstrap_health.exs /app/bootstrap_health.exs

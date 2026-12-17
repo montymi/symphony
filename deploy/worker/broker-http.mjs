@@ -3,15 +3,17 @@ import {createServer as createHttpServer} from "node:http";
 import {randomBytes} from "node:crypto";
 import {normalizeChat} from "./chat-contract.mjs";
 import {createTracer} from "./trace.mjs";
+import {isUiPath} from "./ui-server.mjs";
 // A request carries the whole conversation (see chat-contract.mjs); a reply carries up to the granted output tokens.
 export const MAX_BODY=2097152,MAX_REPLY=524288;
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
 // The trusted controller owns the TLS configuration and provider functions.
 // No raw URL, arbitrary HTTP headers, shell commands or credentials are accepted.
-export function brokerHandler({store,readFile,infer}){
+export function brokerHandler({store,readFile,infer,ui}){
   const tracer=createTracer(store);
   return async(req,res)=>{
     try{
+      if(isUiPath(req.url))return ui?ui(req,res):send(res,404,{error:"not found"});
       const match=/^\/runs\/(sesh-[0-9a-f]{64})\/v1\/chat\/completions$/.exec(req.url);
       if(req.method!=="POST"||(req.url!=="/v1/operation"&&!match))return send(res,404,{error:"not found"});
       const auth=req.headers.authorization;
