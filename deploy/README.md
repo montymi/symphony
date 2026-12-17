@@ -10,7 +10,7 @@ Build verification: Railway build runs the focused adapter tests; full upstream 
 
 ## Admission statement intake (private, optional)
 
-Hades (a separate Railway service, no shared volume) delivers Charon-signed `symphony.admission/1` statements here over the Railway private network. Contract, HMAC form and test vector: `docs/contracts/admission-delivery.md`. It does not enable dispatch.
+Hades (a separate Railway service, no shared volume) delivers Charon-signed `symphony.admission/1` statements here over the Railway private network when both services share a project, otherwise over HTTPS (below). Contract, HMAC form and test vector: `docs/contracts/admission-delivery.md`. It does not enable dispatch.
 
 Variables on the Symphony service (set values in Railway; never commit them):
 
@@ -18,4 +18,4 @@ Variables on the Symphony service (set values in Railway; never commit them):
 - `SYMPHONY_ADMISSION_KEYS` (or `_KEYS_FILE`) and `SYMPHONY_ADMISSION_OWNER_SUBJECT`: the pinned Hades admission public key (logged by Hades at start as `hades_admission_key`) and the owner's subject. Required.
 - Optional `SYMPHONY_ADMISSION_INTAKE_PORT` (default 8084) and `SYMPHONY_ADMISSION_INTAKE_HOST` (default `::`).
 
-Hades sets `CHARON_ADMISSION_DELIVER_URL=http://<symphony service name>.railway.internal:8084/internal/v1/admission-statements`. Add no public domain or TCP proxy for port 8084; the public domain stays on 8080 (`/healthz` only). Startup prints `SESH_ADMISSION_INTAKE disabled|enabled|refused <code>`.
+Same Railway project: Hades sets `CHARON_ADMISSION_DELIVER_URL=http://<symphony service name>.railway.internal:8084/internal/v1/admission-statements`. Different project (Hades is in `charon`, Symphony in `symphony`, and a private network does not cross projects): Hades sets `CHARON_ADMISSION_DELIVER_URL=https://symphony.montymi.com/internal/v1/admission-statements`. The public listener on 8080 then forwards exactly that one path (POST only, `application/json`, at most 64 KiB, the timestamp and signature headers) to the intake on 127.0.0.1:8084, and answers what the intake answers. It authenticates nothing itself: the intake checks the HMAC and then the statement's own Ed25519 signature against the pinned keys. Add no TCP proxy for port 8084; the rest of the public domain stays `/healthz`, the identity document and the broker routes. Startup prints `SESH_ADMISSION_INTAKE disabled|enabled|refused <code>`.

@@ -72,5 +72,8 @@ readies the ticket again for a new revision.
 | `SYMPHONY_ADMISSION_INTAKE_HOST` | default `::` (Railway private network is IPv6); `0.0.0.0`, `127.0.0.1`, `::1` allowed |
 | `SYMPHONY_ADMISSION_KEYS` / `_KEYS_FILE`, `SYMPHONY_ADMISSION_OWNER_SUBJECT` | pinned keys and owner, required (as for the file source) |
 
-The endpoint listens on its own port, never on the public port 8080. Do not attach a public domain or TCP
-proxy to it; Hades reaches it at `http://<symphony service>.railway.internal:8084/internal/v1/admission-statements`.
+The endpoint listens on its own port, never on the public port 8080. Do not attach a TCP proxy to it. Hades reaches it at
+`http://<symphony service>.railway.internal:8084/internal/v1/admission-statements` when both services share a Railway
+project, and otherwise at `https://<symphony domain>/internal/v1/admission-statements`, where the public listener
+forwards that one path to the intake unchanged (the bytes and the two signature headers, 64 KiB at most) and adds no
+trust: the HMAC and the statement's Ed25519 signature are checked by the intake as before.
