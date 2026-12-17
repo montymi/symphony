@@ -156,3 +156,22 @@ def test_sign_in_needs_a_whole_configuration():
         kw.update(bad)
         with pytest.raises(ValueError):
             gateway.create_app(**kw)
+
+
+def test_manual_sign_in_values_are_all_or_none_and_ids_only():
+    ok = {"AUTH_ISSUER": "https://styx.example", "AUTH_CLIENT_ID": "123", "AUTH_PROJECT_ID": "456", "AUTH_ORG_ID": "789"}
+    assert gateway.sign_in_values({}) is None
+    assert gateway.sign_in_values(ok) == {"issuer": "https://styx.example", "client_id": "123", "project_id": "456", "org_id": "789"}
+    assert gateway.sign_in_values({**ok, "AUTH_ORG_ID": ""})["org_id"] == ""
+    for bad in ({**ok, "AUTH_CLIENT_ID": ""}, {**ok, "AUTH_ISSUER": "http://styx.example"}, {**ok, "AUTH_PROJECT_ID": "a b"}):
+        with pytest.raises(ValueError):
+            gateway.sign_in_values(bad)
+
+
+def test_manual_values_build_a_public_client_with_no_secret(monkeypatch):
+    monkeypatch.setattr(gateway, "discover", lambda issuer: cfg().provider)
+    source = gateway.ConfigSource("https://symphony.example", "", bytes(32),
+                                  values={"issuer": "https://styx.example", "client_id": "123", "project_id": "456", "org_id": "789"})
+    c = source.get()
+    assert c.client_id == "123" and c.client_secret == "" and c.token_auth == "none"
+    assert c.redirect_uri == "https://symphony.example/api/auth/callback" and c.org_id == "789"

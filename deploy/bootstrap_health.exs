@@ -204,9 +204,12 @@ await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
 # The run viewer's gateway (Python, in its own venv): only when the operator has set the three values it needs.
 # Output is not captured (it goes to the service log, with access logging off: a sign-in callback carries a code).
-viewer_env = Enum.map(["SYMPHONY_UI_TOKEN", "AUTH_STATE_SECRET", "SYMPHONY_VIEWER_SUBJECT", "AUTH_NETWORK_KEY"], &System.get_env/1)
+# Sign-in comes from ids made by hand (AUTH_ISSUER, AUTH_CLIENT_ID, AUTH_PROJECT_ID) or, for an admitted app, from Charon
+# against the pinned AUTH_NETWORK_KEY.
+viewer_env = Enum.map(["SYMPHONY_UI_TOKEN", "AUTH_STATE_SECRET", "SYMPHONY_VIEWER_SUBJECT"], &System.get_env/1)
+viewer_sign_in = Enum.all?(["AUTH_ISSUER", "AUTH_CLIENT_ID", "AUTH_PROJECT_ID"], &(System.get_env(&1, "") != "")) or System.get_env("AUTH_NETWORK_KEY", "") != ""
 
-if Enum.all?(viewer_env, &(is_binary(&1) and &1 != "")) and File.exists?("/opt/viewer/bin/uvicorn") do
+if Enum.all?(viewer_env, &(is_binary(&1) and &1 != "")) and viewer_sign_in and File.exists?("/opt/viewer/bin/uvicorn") do
   Port.open({:spawn_executable, "/opt/viewer/bin/uvicorn"},
     [:nouse_stdio, :hide, args: ["app:from_env", "--factory", "--app-dir", "/app/viewer_gateway", "--host", "127.0.0.1", "--port", "8090", "--no-access-log", "--log-level", "warning"]])
   :persistent_term.put({StyxBootstrap.Health, :viewer}, true)
