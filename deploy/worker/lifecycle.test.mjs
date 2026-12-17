@@ -1,7 +1,7 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {planRun, withReservedWorker} from "./lifecycle.mjs";
+import {planRun, withReservedWorker, MAX_SANDBOX_MS} from "./lifecycle.mjs";
 const now=Date.now();
 const claim={service:"symphony",id:30,claim_id:1,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+120000).toISOString()};
 const repo={name:"montymi/sesh",commit:"c".repeat(40)};
@@ -38,4 +38,10 @@ test("expired plan does not reserve or provision",async()=>{
 test("reservation conflict does not provision",async()=>{
   const plan=planRun(claim,repo,now);
   await assert.rejects(withReservedWorker({plan,reservation:{name:plan.name,state:"reserved"},mark:async(s,n,expected)=>{assert.equal(expected,"reserved");throw Error("conflict");},create:async()=>assert.fail("must not provision"),execute:async()=>0}));
+});
+test("a sandbox may live as long as the lease allows, up to the cap",()=>{
+ const lease=ms=>planRun({...claim,expires_at:new Date(now+ms).toISOString()},repo,now).timeout;
+ assert.equal(lease(30*60000),30*60000-30000);          // the real 30-minute lease: 29.5 minutes, no longer capped at 10
+ assert.equal(lease(2*60*60000),MAX_SANDBOX_MS);        // a longer lease is capped
+ assert.equal(MAX_SANDBOX_MS,2_400_000);
 });

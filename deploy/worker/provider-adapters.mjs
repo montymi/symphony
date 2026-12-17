@@ -3,13 +3,15 @@
 import {normalizeChat,chatBytes} from "./chat-contract.mjs";
 import {isRepo} from "./repo-policy.mjs";
 const MAX=131072;
-async function jsonResponse(fetcher,url,options){
- const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(15000)});
+// GitHub reads are small and quick; a model call may write a long reply, so it gets a larger bound and more time.
+const MODEL_MAX=524288,MODEL_TIMEOUT_MS=280000;
+async function jsonResponse(fetcher,url,options,{max=MAX,timeoutMs=15000}={}){
+ const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
  if(!response.ok||!response.body)throw Error("upstream refused");
  const reader=response.body.getReader();let size=0;const chunks=[];
  try{
   for(;;){const {done,value}=await reader.read();if(done)break;
-   size+=value.byteLength;if(size>MAX)throw Error("upstream response too large");chunks.push(Buffer.from(value));
+   size+=value.byteLength;if(size>max)throw Error("upstream response too large");chunks.push(Buffer.from(value));
   }
  }finally{await reader.cancel().catch(()=>{});}
  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -89,7 +91,7 @@ export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,f
   const data=await jsonResponse(fetcher,baseURL+"/chat/completions",{
    method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
    body:JSON.stringify({...chat,model,max_tokens:op.maxOutputTokens,stream:false})
-  });
+  },{max:MODEL_MAX,timeoutMs:MODEL_TIMEOUT_MS});
   if(data.model!==model||!Array.isArray(data.choices)||data.choices.length!==1)throw Error("invalid completion");
   const m=data.choices[0].message;
   if(!m||m.role!=="assistant"||(m.content!==null&&typeof m.content!=="string"))throw Error("invalid assistant");

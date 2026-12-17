@@ -208,7 +208,7 @@ export function openRunStore(path) {
       const integer=(n,max)=>Number.isSafeInteger(n)&&n>0&&n<=max;
       if(!Number.isSafeInteger(now)||!limits||!Array.isArray(limits.models)||limits.models.length>16||
          limits.models.some(m=>typeof m!=="string"||!m||m.length>128)||
-         !integer(limits.maxOutputTokens,100000)||!integer(limits.totalUnits,10000000)||
+         !integer(limits.maxOutputTokens,100000)||!integer(limits.totalUnits,1000000000)||
          !integer(limits.reads,10000)||!integer(limits.calls,10000)) throw Error("invalid broker limits");
       if(limits.files!==undefined&&(!Array.isArray(limits.files)||limits.files.length<1||limits.files.length>16||new Set(limits.files).size!==limits.files.length||limits.files.some(p=>typeof p!=="string"||!p||p.length>512)))throw Error("invalid file scope");
       const token=randomBytes(32).toString("hex");

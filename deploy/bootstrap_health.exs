@@ -70,12 +70,12 @@ defmodule StyxBootstrap.Health do
            [auth] <- get_req_header(conn, "authorization"),
            true <- Regex.match?(~r/^Bearer [0-9a-f]{64}$/, auth),
            ["application/json"] <- get_req_header(conn, "content-type"),
-           {:ok, body, conn} <- read_body(conn, length: 131_072, read_length: 131_073, read_timeout: 5_000),
-           true <- byte_size(body) <= 131_072 do
+           {:ok, body, conn} <- read_body(conn, length: 2_097_152, read_length: 2_097_153, read_timeout: 10_000),
+           true <- byte_size(body) <= 2_097_152 do
         case Req.post("http://127.0.0.1:8081" <> path, body: body,
                headers: [{"authorization", auth}, {"content-type", "application/json"}],
-               retry: false, redirect: false, decode_body: false, receive_timeout: 20_000) do
-          {:ok, %{status: status, body: reply}} when is_binary(reply) and byte_size(reply) <= 131_072 ->
+               retry: false, redirect: false, decode_body: false, receive_timeout: 295_000) do
+          {:ok, %{status: status, body: reply}} when is_binary(reply) and byte_size(reply) <= 524_288 ->
             conn |> put_resp_content_type("application/json") |> put_resp_header("cache-control", "no-store") |> send_resp(status, reply)
           _ -> send_resp(conn, 502, "Broker unavailable")
         end
