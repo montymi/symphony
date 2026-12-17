@@ -29,6 +29,10 @@ class AgentLoopTest(unittest.TestCase):
             n=calls.count("infer")
             calls.append("infer")
             if n==0:
+                roles=[m["role"] for m in body["messages"]]
+                self.assertIn("tool",roles)  # the scope arrives as read_source results...
+                self.assertTrue(all("answer = 1" not in str(m["content"]) for m in body["messages"] if m["role"]=="user"))  # ...never as a user message
+            if n==0:
                 name,args="read_source",{"path":"a.py"}
             elif n==1:
                 self.assertTrue(any(m["role"]=="tool" and "answer = 1" in m["content"] for m in body["messages"]))

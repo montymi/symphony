@@ -14,11 +14,21 @@ export function brokerHandler({store,readFile,infer,ui}){
   return async(req,res)=>{
     try{
       if(isUiPath(req.url))return ui?ui(req,res):send(res,404,{error:"not found"});
+      // Authenticate before reading a byte of the body: the public side accepts bodies of megabytes, so anyone holding
+      // any 64-hex string must not be able to make this process buffer and parse one.
+      const probe=/^(?:\/v1\/operation|\/runs\/(sesh-[0-9a-f]{64})\/v1\/chat\/completions)\/probe$/.exec(req.url);
+      if(probe){
+        const h=req.headers.authorization;
+        const known=req.method==="POST"&&typeof h==="string"&&/^Bearer [0-9a-f]{64}$/.test(h)&&store.grantKnown(h.slice(7),probe[1]);
+        res.writeHead(known?204:403,{"cache-control":"no-store"});res.end();return;
+      }
       const match=/^\/runs\/(sesh-[0-9a-f]{64})\/v1\/chat\/completions$/.exec(req.url);
       if(req.method!=="POST"||(req.url!=="/v1/operation"&&!match))return send(res,404,{error:"not found"});
       const auth=req.headers.authorization;
       if(typeof auth!=="string"||!/^Bearer [0-9a-f]{64}$/.test(auth))return send(res,403,{error:"refused"});
       if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"unsupported media"});
+      if(!store.grantKnown(auth.slice(7),match?.[1]))return send(res,403,{error:"refused"});
+      if(Number(req.headers["content-length"])>MAX_BODY)return send(res,413,{error:"too large"});
       let size=0;const chunks=[];
       for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY){send(res,413,{error:"too large"});return;}chunks.push(chunk);}
       const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
