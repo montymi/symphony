@@ -14,7 +14,7 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
    const token=store.grantBroker(plan.name,{...limits,files});
    try{
      store.grantSpend(plan.name,spend);
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
