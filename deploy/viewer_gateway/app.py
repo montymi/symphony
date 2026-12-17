@@ -95,12 +95,28 @@ class ConfigSource:
     """The sign-in configuration, read from Charon (signed, against the pinned network key). Closed until it
     arrives; then cached, refreshed in the background, and retried a minute after any failure."""
 
-    def __init__(self, public_url: str, network_key: str, state_secret: bytes, load=None) -> None:
+    def __init__(self, public_url: str, network_key: str, state_secret: bytes, load=None, values: dict | None = None) -> None:
         self.public_url, self.network_key, self.state_secret = public_url, network_key, state_secret
-        self._load = load or self._from_charon
+        self.values = values
+        self._load = load or (self._from_values if values else self._from_charon)
         self._cfg: AppConfig | None = None
         self._tried = 0.0
         self._loaded = 0.0
+
+    def _from_values(self) -> AppConfig:
+        """The sign-in registration the owner made in Styx by hand (a PKCE public client): ids, never a secret."""
+        v = self.values
+        return AppConfig(
+            app=APP_ID,
+            provider=discover(v["issuer"]),
+            client_id=v["client_id"],
+            client_secret="",
+            token_auth="none",
+            redirect_uri=f"{self.public_url}{AUTH_PATH}/callback",
+            project_id=v["project_id"],
+            org_id=v.get("org_id", ""),
+            state_secret=self.state_secret,
+        )
 
     def _from_charon(self) -> AppConfig:
         found = network.signin(APP_ID, self.public_url, self.network_key)
@@ -269,6 +285,22 @@ def create_app(
     return app
 
 
+MANUAL = ("AUTH_ISSUER", "AUTH_CLIENT_ID", "AUTH_PROJECT_ID")
+
+
+def sign_in_values(env: dict[str, str]) -> dict[str, str] | None:
+    """The hand-made registration from the environment, all or none: ids only, and the issuer must be https."""
+    given = {k: env.get(k, "") for k in (*MANUAL, "AUTH_ORG_ID")}
+    if not any(given[k] for k in MANUAL):
+        return None
+    if not all(given[k] for k in MANUAL) or not given["AUTH_ISSUER"].startswith("https://"):
+        raise ValueError("AUTH_ISSUER (https), AUTH_CLIENT_ID and AUTH_PROJECT_ID are set together")
+    if any(not re.fullmatch(r"[0-9A-Za-z_.@-]{1,200}", given[k]) for k in (*MANUAL[1:], "AUTH_ORG_ID") if given[k]):
+        raise ValueError("invalid sign-in id")
+    return {"issuer": given["AUTH_ISSUER"].rstrip("/"), "client_id": given["AUTH_CLIENT_ID"],
+            "project_id": given["AUTH_PROJECT_ID"], "org_id": given["AUTH_ORG_ID"]}
+
+
 def from_env(env: dict[str, str] | None = None) -> FastAPI:
     env = dict(os.environ) if env is None else env
     public_url = env.get("SYMPHONY_PUBLIC_URL", "https://symphony.montymi.com").rstrip("/")
@@ -277,7 +309,7 @@ def from_env(env: dict[str, str] | None = None) -> FastAPI:
     secret = env.get("AUTH_STATE_SECRET", "")
     if not re.fullmatch(r"[0-9a-f]{64}", secret):
         raise ValueError("AUTH_STATE_SECRET must be 64 hex characters")
-    source = ConfigSource(public_url, env.get("AUTH_NETWORK_KEY", ""), bytes.fromhex(secret))
+    source = ConfigSource(public_url, env.get("AUTH_NETWORK_KEY", ""), bytes.fromhex(secret), values=sign_in_values(env))
     return create_app(
         public_url=public_url,
         viewer_subject=env.get("SYMPHONY_VIEWER_SUBJECT", ""),

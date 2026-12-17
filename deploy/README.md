@@ -84,7 +84,9 @@ Three parts, so that no browser ever holds a credential that reads runs:
 
 The page writes every value with `textContent`, under a CSP of `default-src 'none'; script-src 'self'`.
 
-**Turning it on.** Admit the app (a private catalog entry, so Charon creates its Styx project and PKCE client, and the owner gets `admin` on it), then set `SYMPHONY_UI_TOKEN` (64 hex, shared by the gateway and the controller), `AUTH_STATE_SECRET` (64 hex), `SYMPHONY_VIEWER_SUBJECT` (the person's Styx subject) and `AUTH_NETWORK_KEY` (Charon's public network key). Until all four are set the gateway does not start (`SESH_VIEWER off` in the log). Once admitted, the gateway reads its client and project ids from Charon, signed against the pinned key, and opens by itself; until then it refuses everyone.
+**Turning it on, by hand.** Make the app in Styx as a PKCE public client with no secret (redirect `https://symphony.montymi.com/api/auth/callback`), give the viewer's account the `player` role on its project, then set `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_PROJECT_ID` and (for the players organization) `AUTH_ORG_ID`: ids, not secrets, all or none. With those the gateway needs no catalog entry and no `AUTH_NETWORK_KEY`.
+
+**Turning it on, through Charon.** Admit the app (a private catalog entry, so Charon creates its Styx project and PKCE client, and the owner gets `admin` on it), then set `SYMPHONY_UI_TOKEN` (64 hex, shared by the gateway and the controller), `AUTH_STATE_SECRET` (64 hex), `SYMPHONY_VIEWER_SUBJECT` (the person's Styx subject) and `AUTH_NETWORK_KEY` (Charon's public network key). Until all four are set the gateway does not start (`SESH_VIEWER off` in the log). Once admitted, the gateway reads its client and project ids from Charon, signed against the pinned key, and opens by itself; until then it refuses everyone.
 
 The gateway's packages are in `deploy/viewer_gateway/requirements.lock`, with hashes, installed into `/opt/viewer` in the image. Regenerate it from `requirements.in` with `pip-compile --generate-hashes --allow-unsafe --strip-extras`; run its tests with `pytest deploy/viewer_gateway`.
 
