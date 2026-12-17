@@ -29,12 +29,17 @@ defmodule StyxBootstrap.Health do
   @intake_path "/internal/v1/admission-statements"
   @intake_max 65_536
   @intake_bases ["http://127.0.0.1:8084", "http://[::1]:8084"]
+  # The same shapes the intake demands: a request that cannot pass them is refused before its body is read.
+  @intake_ts ~r/^[1-9][0-9]{9,10}$/
+  @intake_sig ~r/^v1=[0-9a-f]{64}$/
 
   def call(%Plug.Conn{method: "POST", request_path: @intake_path} = conn, _opts) do
     with "" <- conn.query_string,
          ["application/json"] <- get_req_header(conn, "content-type"),
          [ts] <- get_req_header(conn, "x-symphony-admission-timestamp"),
          [sig] <- get_req_header(conn, "x-symphony-admission-signature"),
+         true <- Regex.match?(@intake_ts, ts) and Regex.match?(@intake_sig, sig),
+         :ok <- intake_declared_size_ok(conn),
          {:ok, body, conn} <- read_body(conn, length: @intake_max, read_length: @intake_max + 1, read_timeout: 5_000),
          true <- byte_size(body) <= @intake_max do
       headers = [
@@ -51,6 +56,8 @@ defmodule StyxBootstrap.Health do
           send_resp(conn, 502, "Intake unavailable")
       end
     else
+      :too_large -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
+      {:more, _, conn} -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
       _ -> send_resp(conn, 403, "Refused")
     end
   rescue
@@ -84,9 +91,19 @@ defmodule StyxBootstrap.Health do
 
   def call(conn, _opts), do: send_resp(conn, 404, "Not found")
 
+  # A declared length over the limit is refused before a byte of the body is read.
+  defp intake_declared_size_ok(conn) do
+    case get_req_header(conn, "content-length") do
+      [len] -> if match?({n, ""} when n <= @intake_max, Integer.parse(len)), do: :ok, else: :too_large
+      _ -> :ok
+    end
+  end
+
   # The intake binds `::` (the private network is IPv6); loopback is reached over whichever family answers.
+  # The intake answers in milliseconds, so a short wait: a slow or absent upstream is a 502, not a held connection.
   defp forward_intake([base | rest], body, headers) do
-    case Req.post(base <> @intake_path, body: body, headers: headers, retry: false, redirect: false, decode_body: false, receive_timeout: 15_000) do
+    case Req.post(base <> @intake_path, body: body, headers: headers, retry: false, redirect: false, decode_body: false,
+           receive_timeout: 2_000, connect_options: [timeout: 1_000]) do
       {:ok, _} = ok -> ok
       {:error, _} when rest != [] -> forward_intake(rest, body, headers)
       other -> other
