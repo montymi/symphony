@@ -1,7 +1,7 @@
 import unittest
 import json
 from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
-                               ConfigError, Proposal, ToolError, exit_code, validate_config)
+                               ConfigError, Guard, MAX_REFUSALS, Proposal, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -159,6 +159,53 @@ class ProposalTest(unittest.TestCase):
         with self.assertRaises(ToolError) as caught:
             self.p.new_file("n.py", "q" * MAX_NEW_FILE)      # over the result budget on its own
         self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
+
+class GuardTest(unittest.TestCase):
+    """A refused tool call must reach the model as a reply: a raised exception ends the whole run."""
+
+    def test_a_refusal_is_a_reply_the_model_can_act_on_and_the_run_goes_on(self):
+        p = Proposal(["a.py"], [])
+        p.record_source("a.py", "x = 1\nx = 2\n")
+        g = Guard()
+        reply = g.call(lambda: p.edit("a.py", "x", "y"))
+        self.assertTrue(reply.startswith("Refused: "))
+        self.assertIn("occurs 2 times", reply)                       # says how to correct it
+        self.assertEqual(g.call(lambda: p.edit("a.py", "x = 1", "x = 3"), "Recorded"), "Recorded")
+        self.assertEqual(p.working["a.py"], "x = 3\nx = 2\n")      # the next try worked
+        self.assertEqual(g.refused, 1)
+
+    def test_success_returns_the_actions_own_value_or_the_confirmation(self):
+        g = Guard()
+        self.assertEqual(g.call(lambda: "file text"), "file text")
+        self.assertEqual(g.call(lambda: ""), "")                     # an empty file is still a file
+        self.assertEqual(g.call(lambda: None, "Recorded"), "Recorded")
+        self.assertEqual(g.refused, 0)
+
+    def test_a_model_that_never_corrects_itself_is_stopped_with_the_tool_exit_code(self):
+        def wrong():
+            raise ToolError("old text not found in the file as it now is; read it again")
+        g = Guard()
+        for _ in range(MAX_REFUSALS):
+            self.assertTrue(g.call(wrong).startswith("Refused: "))
+        with self.assertRaises(ToolError) as caught:
+            g.call(wrong)
+        self.assertEqual(exit_code(caught.exception), EXIT["tool"])
+
+    def test_an_error_that_is_not_a_refusal_still_ends_the_run(self):
+        class BrokerDown(Exception):
+            status_code = 503
+        def down():
+            raise BrokerDown()
+        g = Guard()
+        with self.assertRaises(BrokerDown) as caught:
+            g.call(down)
+        self.assertEqual(exit_code(caught.exception), EXIT["broker_5xx"])
+        self.assertEqual(g.refused, 0)
+
+    def test_a_budget_refusal_is_a_reply_too_so_the_agent_can_finish_what_it_has(self):
+        p = Proposal(["a.py"], ["n.py"])
+        reply = Guard().call(lambda: p.new_file("n.py", "q" * 65536))
+        self.assertIn("patch budget", reply)
 
 if __name__ == "__main__":
     unittest.main()

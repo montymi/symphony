@@ -105,6 +105,30 @@ def validate_config(config):
         raise ConfigError("duplicate file scope")
     return config
 
+# How many refused tool calls one run tolerates before it gives up. A refusal is answered to the model so it can
+# correct itself (an ambiguous `old` text, a file it has not read); this stops a model that never does.
+MAX_REFUSALS = 40
+
+
+class Guard:
+    """Turns a refused tool call into a reply the model can read and act on. A raised exception does not reach the
+    model: the agent framework ends the run with it, so one wrong guess at some text would end everything."""
+
+    def __init__(self, limit=MAX_REFUSALS):
+        self.limit = limit
+        self.refused = 0
+
+    def call(self, action, done=None):
+        try:
+            value = action()
+        except ToolError as error:
+            self.refused += 1
+            if self.refused > self.limit:
+                raise ToolError("too many refused tool calls") from error
+            return "Refused: " + str(error)
+        return value if done is None else done
+
+
 class Proposal:
     """What the agent has proposed so far: edits to files it read, and complete text for approved new files.
     Pure bookkeeping with every limit enforced here, so it is tested without the model or the network."""
@@ -178,34 +202,35 @@ def run(config, token, *, transport=None, verify=True):
         raise ConfigError("invalid run credential")
     origin = config["broker"].rstrip("/")
     proposal = Proposal(config["files"], config.get("newFiles", []))
+    guard = Guard()
     with httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport, verify=verify) as client:
         @tool
         def read_source(path: str) -> str:
             """Read a file in the approved repository scope."""
-            if path not in proposal.allowed:
-                raise ToolError("file outside scope")
-            if path not in proposal.originals:
-                response = client.post(origin + "/v1/operation",
-                    headers={"Authorization": "Bearer " + token},
-                    json={"kind": "repo.read", "runId": config["run"],
-                          "requestId": secrets.token_hex(16), "repo": config["repo"],
-                          "commit": config["commit"], "path": path})
-                response.raise_for_status()
-                proposal.record_source(path, response.json()["result"])
-            return proposal.working[path]
+            def read():
+                if path not in proposal.allowed:
+                    raise ToolError("file outside scope")
+                if path not in proposal.originals:
+                    response = client.post(origin + "/v1/operation",
+                        headers={"Authorization": "Bearer " + token},
+                        json={"kind": "repo.read", "runId": config["run"],
+                              "requestId": secrets.token_hex(16), "repo": config["repo"],
+                              "commit": config["commit"], "path": path})
+                    response.raise_for_status()
+                    proposal.record_source(path, response.json()["result"])
+                return proposal.working[path]
+            return guard.call(read)
 
         @tool
         def propose_edit(path: str, old: str, new: str) -> str:
             """Replace exact text in a file you have read. `old` must occur exactly once in the file as it
             now is (after your earlier edits); include enough surrounding lines to make it unique."""
-            proposal.edit(path, old, new)
-            return "Recorded for controller review."
+            return guard.call(lambda: proposal.edit(path, old, new), "Recorded for controller review.")
 
         @tool
         def propose_new_file(path: str, content: str) -> str:
             """Propose the complete text of an explicitly approved new file (never an existing one)."""
-            proposal.new_file(path, content)
-            return "Recorded for controller review."
+            return guard.call(lambda: proposal.new_file(path, content), "Recorded for controller review.")
 
         model = ChatOpenAI(model=MODEL, api_key=token,
             base_url=origin + "/runs/" + config["run"] + "/v1",
