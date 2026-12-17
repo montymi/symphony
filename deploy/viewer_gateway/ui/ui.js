@@ -32,7 +32,7 @@
         const b = el("button", "run-item" + (r.name === current ? " active" : ""));
         b.type = "button";
         b.append(el("span", "t", "#" + r.ticket_id + " rev " + r.revision), el("span", "s st-" + String(r.state).replace(/[^a-z]/g, ""), r.state),
-          el("span", "m", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " spent · " + usd(r.remaining_microdollars ?? 0) + " left"));
+          el("span", "m", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " spent · " + (r.remaining_microdollars == null ? "no budget" : usd(r.remaining_microdollars) + " left")));
         b.addEventListener("click", () => open(r.name));
         nav.append(b);
       }
@@ -70,7 +70,7 @@
     const t = u.totals || {};
     const row = el("dl", "totals");
     for (const [k, v] of [["calls", num(t.calls ?? 0)], ["prompt tokens", num(t.prompt ?? 0)], ["completion tokens", num(t.completion ?? 0)], ["cached", num(t.cached ?? 0)],
-      ["charged", usd(t.charged ?? 0)], ["held (unsettled)", usd(t.heldMicrodollars ?? 0)], ["remaining", usd(t.remainingMicrodollars ?? 0)]]) row.append(el("dt", "", k), el("dd", "", v));
+      ["charged", usd(t.charged ?? 0)], ["held (unsettled)", usd(t.heldMicrodollars ?? 0)], ["remaining", t.remainingMicrodollars == null ? "no budget" : usd(t.remainingMicrodollars)]]) row.append(el("dt", "", k), el("dd", "", v));
     box.append(el("h3", "", "Usage"), row);
     const calls = u.calls || [];
     if (!calls.length) return;
