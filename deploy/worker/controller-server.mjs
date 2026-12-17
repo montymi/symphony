@@ -4,6 +4,11 @@ import {createLoopbackBroker} from "./broker-http.mjs";
 import {configuredProviders} from "./broker-config.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {startAdmissionIntake} from "./admission-intake.mjs";
+import {loadPolicy,configurePolicy} from "./policy.mjs";
+// The operator policy names everything this service may act on. Unset or invalid: every run refuses.
+let policyStatus="not_configured";
+try{const p=loadPolicy();if(p){configurePolicy(p);policyStatus="loaded v"+p.version+" "+p.digest.slice(0,12);}}
+catch{policyStatus="refused invalid_policy";}
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
 const {mode,readFile,infer}=configuredProviders(store);
 const server=createLoopbackBroker({store,readFile,infer});
@@ -17,6 +22,7 @@ const dispatch=startSeshDispatch({store,seams:{}});
 const intake=startAdmissionIntake({store,log:console.log});
 server.listen(8081,"127.0.0.1",()=>{
  console.log("BROKER_LISTENING "+mode);
+ console.log("SESH_POLICY "+policyStatus);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
 });

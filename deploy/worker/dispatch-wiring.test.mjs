@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
@@ -49,7 +50,7 @@ test("bridge client carries bearer, exact bodies, and classifies outcomes",async
  });
  t.after(()=>close(server));
  const c=createBridgeClient({url:"http://127.0.0.1:"+port,secret});
- assert.deepEqual(await c.readTicket(),{id:30,status:"ready"});
+ assert.deepEqual(await c.readTicket(30),{id:30,status:"ready"});
  const b=n=>({ticketId:30,revision:1,textHash:hash,nonce:n.repeat(32)});
  assert.deepEqual(await c.claimTicket(b("1")),{id:30});
  await assert.rejects(c.claimTicket(b("2")),e=>e instanceof BridgeError&&e.code==="claim_refused"&&e.outcome==="refused");
@@ -62,7 +63,7 @@ test("bridge client carries bearer, exact bodies, and classifies outcomes",async
  assert.deepEqual(seen[0],["/internal/v1/sesh/ticket","Bearer "+secret,{id:30}]);
  assert.deepEqual(seen[1][2],{id:30,ready_revision:1,text_hash:hash,nonce:"1".repeat(32)});
  const dead=createBridgeClient({url:"http://127.0.0.1:19",secret,timeoutMs:500});
- await assert.rejects(dead.readTicket(),e=>e.code==="bridge_transport"&&e.outcome==="uncertain");
+ await assert.rejects(dead.readTicket(30),e=>e.code==="bridge_transport"&&e.outcome==="uncertain");
 });
 test("bridge client refuses non-loopback URLs and malformed secrets",()=>{
  for(const url of ["https://127.0.0.1:8083","http://localhost:8083","http://10.0.0.1:8083","http://127.0.0.1:8083/x",undefined])

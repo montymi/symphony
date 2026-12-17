@@ -1,6 +1,7 @@
 // Trusted controller only; workers never receive upstream credentials.
 // Fixed upstream endpoints, no redirects, bounded responses, no retries.
 import {normalizeChat,chatBytes} from "./chat-contract.mjs";
+import {isRepo} from "./repo-policy.mjs";
 const MAX=131072;
 async function jsonResponse(fetcher,url,options){
  const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(15000)});
@@ -13,11 +14,10 @@ async function jsonResponse(fetcher,url,options){
  }finally{await reader.cancel().catch(()=>{});}
  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-const repoPattern=/^montymi\/[a-zA-Z0-9_.-]+$/;
 const shaPattern=/^[0-9a-f]{40}$/;
 const safePath=p=>typeof p==="string"&&p.length>0&&p.length<=512&&!/[\\%\x00-\x1f\x7f]/.test(p)&&p.split("/").every(s=>s&&s!=="."&&s!==".."&&s.toLowerCase()!==".git");
 export function githubReader({token,repo,commit,fetcher=fetch}){
- if(typeof token!=="string"||!token||!repoPattern.test(repo)||!shaPattern.test(commit))throw Error("invalid GitHub binding");
+ if(typeof token!=="string"||!token||!isRepo(repo)||!shaPattern.test(commit))throw Error("invalid GitHub binding");
  const headers={Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};
  const root="https://api.github.com/repos/"+repo;
  const get=path=>jsonResponse(fetcher,root+path,{headers});
@@ -75,8 +75,8 @@ export function modelInference({token,models,reserveSpend,fetcher=fetch}){
 // Subconscious-specific adapter. No worker-supplied endpoint or credentials.
 // Pricing must be verified and supplied by the trusted controller.
 export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,fetcher=fetch}){
- if(typeof token!=="string"||!token||baseURL!=="https://api.subconscious.dev/v1"||
-    typeof model!=="string"||!model.startsWith("subconscious/")||typeof reserveSpend!=="function"||!tariff)throw Error("invalid Subconscious configuration");
+ if(typeof token!=="string"||!token||typeof baseURL!=="string"||!baseURL.startsWith("https://")||baseURL.endsWith("/")||/[@?#\s]/.test(baseURL)||
+    typeof model!=="string"||!model||typeof reserveSpend!=="function"||!tariff)throw Error("invalid Subconscious configuration");
  for(const n of [tariff.inputPerMillion,tariff.outputPerMillion,tariff.overheadTokens])
   if(!Number.isSafeInteger(n)||n<1)throw Error("invalid tariff");
  if(tariff.overheadTokens<64)throw Error("invalid overhead");

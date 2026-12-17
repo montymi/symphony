@@ -6,8 +6,9 @@
 // Contract: docs/contracts/admission-delivery.md. Vector: docs/contracts/admission-delivery-vector.json.
 import {createServer} from "node:http";
 import {createHmac,timingSafeEqual} from "node:crypto";
-import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,REPO,REQUIRED_GRANTS,SERVICE_ID,SERVICE_STYX_SUBJECT,verifyEnvelope} from "./admission-statement.mjs";
+import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,serviceMatches,verifyEnvelope} from "./admission-statement.mjs";
 import {admissionConfigFromEnv} from "./admission-adapter.mjs";
+import {isRepo,isTicketId} from "./repo-policy.mjs";
 
 export const INTAKE_PATH = "/internal/v1/admission-statements";
 export const TIMESTAMP_HEADER = "x-symphony-admission-timestamp";
@@ -48,10 +49,8 @@ export function createIntake({secret, keys, ownerSubject, store, now = () => Mat
       s = verifyEnvelope(body,keys);
       // Fixed facts only the real statement can satisfy; the adapter re-checks them against the live
       // ticket and controller scope at admission. Nothing the sender says is believed.
-      if (s.ticket.id !== 30 || s.repo !== REPO || s.initiating_subject !== ownerSubject) throw new AdmissionError("admission_binding_mismatch");
-      if (s.service.id !== SERVICE_ID || s.service.styx_subject !== SERVICE_STYX_SUBJECT ||
-          s.service.grants.length !== REQUIRED_GRANTS.length || !s.service.grants.every((g,i) => g === REQUIRED_GRANTS[i]) ||
-          s.service_authorized !== true) throw new AdmissionError("admission_service_denied");
+      if (!isTicketId(s.ticket.id) || !isRepo(s.repo) || s.initiating_subject !== ownerSubject) throw new AdmissionError("admission_binding_mismatch");
+      if (!serviceMatches(s) || s.service_authorized !== true) throw new AdmissionError("admission_service_denied");
       if (s.user_authorized !== true) throw new AdmissionError("admission_user_denied");
       if (t + DEFAULT_SKEW_SECONDS < s.issued_at) throw new AdmissionError("admission_not_yet_valid");
     } catch (e) {

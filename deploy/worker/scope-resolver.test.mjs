@@ -1,3 +1,4 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync,writeFileSync,chmodSync,mkdirSync,readFileSync} from "node:fs";
@@ -78,7 +79,10 @@ test("a missing, forged, mis-bound or invalid statement refuses (stable code), n
  assert.equal(await refusal({ticket:{id:30,ready_revision:BASE.revision+1,text_hash:BASE.textHash}}),"admission_binding_mismatch");
  assert.equal(await refusal({},{binding:{...binding,revision:BASE.revision+1}}),"admission_binding_mismatch");
  assert.equal(await refusal({},{now:NOW+840}),"admission_expired");
- assert.equal(await refusal({repo:"montymi/other"}),"admission_scope_invalid");
+ // another policy-approved repo is a valid scope: the signed statement names which repo the owner approved
+ assert.equal(await refusal({repo:"montymi/other"}),"allow");
+ // a repo the policy does not name, or a malformed one, never resolves
+ for(const repo of ["evil/other","montymi/x/y","montymi/..","montymi/x.git"])assert.equal(await refusal({repo}),"admission_statement_invalid",repo);
  assert.equal(await refusal({file_scope_hash:"0".repeat(64)}),"admission_scope_invalid");
  assert.equal(await refusal({scope:{files:[".github/workflows/x.yml"],newFiles:[]},file_scope_hash:scopeHash([".github/workflows/x.yml"],[])}),"admission_scope_invalid");
  const missing=new SeamError("admission_statement_missing");

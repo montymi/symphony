@@ -7,7 +7,9 @@ import {createHash,createPrivateKey,createPublicKey,sign} from "node:crypto";
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {dirname,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {STATEMENT_TYPE,REQUIRED_GRANTS,REQUIRED_QUERIES,SERVICE_STYX_SUBJECT,b64uEncode,canonicalize,signingInput} from "./admission-statement.mjs";
+import {TEST_POLICY_DOC} from "./test-policy.mjs";
+import {STATEMENT_TYPE,REQUIRED_QUERIES,b64uEncode,canonicalize,signingInput} from "./admission-statement.mjs";
+const SERVICE_STYX_SUBJECT=TEST_POLICY_DOC.service.styx_subject,REQUIRED_GRANTS=TEST_POLICY_DOC.service.grants;
 
 const PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420","hex");
 export const testKey = label => {

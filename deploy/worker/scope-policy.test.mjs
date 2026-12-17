@@ -1,13 +1,14 @@
+import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {checkScopePaths,isDeniedPath,fileScopeHash,ScopePolicyError,SCOPE_REPO,MAX_SCOPE_PATHS} from "./scope-policy.mjs";
+import {checkScopePaths,isDeniedPath,fileScopeHash,ScopePolicyError,MAX_SCOPE_PATHS} from "./scope-policy.mjs";
 
 const sha=v=>createHash("sha256").update(v).digest("hex");
 const reason=(...a)=>{const [files,newFiles]=a.length<2?[a[0],[]]:a;try{checkScopePaths(files,newFiles);return "ok";}catch(e){assert.ok(e instanceof ScopePolicyError);return e.reason;}};
 
 test("constants and hash formula (sorted JSON.stringify of {files,newFiles}, as dispatchOnce computes it)",()=>{
- assert.equal(SCOPE_REPO,"montymi/sesh");assert.equal(MAX_SCOPE_PATHS,16);
+ assert.equal(MAX_SCOPE_PATHS,16);
  assert.equal(fileScopeHash({files:["b","a"],newFiles:["z","y"]}),sha(JSON.stringify({files:["a","b"],newFiles:["y","z"]})));
  assert.equal(fileScopeHash({files:["b","a"],newFiles:[]}),fileScopeHash({files:["a","b"],newFiles:[]}));
 });

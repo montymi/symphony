@@ -1,9 +1,8 @@
 // Pure scope invariants shared by the statement verifier and the scope seam. The per-ticket values
 // (repo commit, file lists) come from the signed admission statement; the INVARIANTS live here, in code:
-// repo is exactly montymi/sesh, at most 16 paths, the per-segment path allowlist and rejections,
+// repo is a montymi repository (shape only; the signed statement names which), at most 16 paths, the per-segment path allowlist and rejections,
 // and a Symphony-side deny list of sensitive paths. Hades (Charon) enforces the same rules before signing.
 import {createHash} from "node:crypto";
-export const SCOPE_REPO="montymi/sesh";
 export const MAX_SCOPE_PATHS=16;
 const MAX_PATH=512;
 // Allowlist, not denylist: wildcards, spaces, backslash, %, control, unicode, '->' etc. cannot appear.

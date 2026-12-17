@@ -1,6 +1,7 @@
 // Pure authorization policy for a future trusted broker. No secrets or network calls.
 // The transport must authenticate a run-bound principal and load its durable
 // authorization record; never accept these fields as assertions from a worker.
+import {isRepo} from "./repo-policy.mjs";
 const safePath = (path) => typeof path === "string" && path.length > 0 && path.length <= 512 &&
   !path.includes("%") && !path.startsWith("/") && !path.includes("\\") &&
   path.split("/").every(p => p && p !== "." && p !== ".." && p.toLowerCase() !== ".git") &&
@@ -12,7 +13,7 @@ export function authorizeOperation(record, request, now = Date.now()) {
     return false;
   switch (request.kind) {
     case "repo.read":
-      return typeof record.repo === "string" && /^montymi\/[a-zA-Z0-9_.-]+$/.test(record.repo) && typeof record.commit === "string" && /^[0-9a-f]{40}$/.test(record.commit) && request.repo === record.repo && request.commit === record.commit && safePath(request.path);
+      return isRepo(record.repo) && typeof record.commit === "string" && /^[0-9a-f]{40}$/.test(record.commit) && request.repo === record.repo && request.commit === record.commit && safePath(request.path);
     case "model.infer":
       return typeof request.model === "string" && Array.isArray(record.models) &&
         record.models.includes(request.model) && Number.isSafeInteger(request.maxOutputTokens) &&

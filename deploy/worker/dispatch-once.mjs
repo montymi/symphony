@@ -3,6 +3,8 @@
 // visibility via Charon; it must never trust ticket text or model assertions.
 import {createHash} from "node:crypto";
 import {executeApproved} from "./controller.mjs";
+import {isRepo,isTicketId} from "./repo-policy.mjs";
+import {policy} from "./policy.mjs";
 const hash=value=>createHash("sha256").update(value).digest("hex");
 const SHA=/^[0-9a-f]{40}$/;
 const HASH=/^sha256:[0-9a-f]{64}$/;
@@ -11,13 +13,13 @@ const required=["connections","decisions","neighbors","query","repos"];
 // recover=true additionally accepts a 'doing' ticket, only for same-nonce replay
 // of an ambiguous claim by the controller that holds the recovered durable lock.
 export function approvedTicket(item,{recover=false}={}){
- if(item?.id!==30||item.session!=="Sesh"||(item.status!=="ready"&&!(recover&&item.status==="doing"))||
+ if(!isTicketId(item?.id)||typeof item.session!=="string"||!item.session.trim()||item.session.length>100||(item.status!=="ready"&&!(recover&&item.status==="doing"))||
     !Number.isSafeInteger(item.ready_revision)||item.ready_revision<1||
     typeof item.title!=="string"||!item.title.trim()||
     typeof item.description!=="string"||!item.description.trim()||
     !HASH.test(item.text_hash)||"sha256:"+hash(JSON.stringify([item.title,item.description]))!==item.text_hash)
    throw Error("ticket approval binding refused");
- return Object.freeze({ticketId:item.id,revision:item.ready_revision,textHash:item.text_hash,
+ return Object.freeze({ticketId:item.id,session:item.session,revision:item.ready_revision,textHash:item.text_hash,
    task:item.title+"\n\n"+item.description});
 }
 
@@ -27,7 +29,7 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
     admission.fileScopeHash!==fileScopeHash||
     typeof admission.subject!=="string"||!admission.subject||admission.subject.length>200||
     admission.userAuthorized!==true||admission.serviceAuthorized!==true||
-    !SHA.test(repo.commit)||repo.name!=="montymi/sesh")throw Error("run admission refused");
+    !SHA.test(repo.commit)||!isRepo(repo.name))throw Error("run admission refused");
  const a=admission.ariadne;
  if(a?.status==="available"){
    if(a.serviceAuthorized!==true||a.userRepoVisible!==true||
@@ -52,7 +54,7 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
  const binding=approvedTicket(item,{recover});
  if(item.status==="doing"&&store.getPreclaim(binding.ticketId,binding.revision)?.text_hash!==binding.textHash)
    throw Error("recovery requires the durable preclaim");
- if(repo?.name!=="montymi/sesh"||!SHA.test(repo.commit)||Buffer.byteLength(binding.task)>16384)
+ if(!isRepo(repo?.name)||!SHA.test(repo.commit)||Buffer.byteLength(binding.task)>16384)
    throw Error("invalid approved run scope");
  if(!Array.isArray(files)||!Array.isArray(newFiles)||!files.length||files.length+newFiles.length>16||
     new Set([...files,...newFiles]).size!==files.length+newFiles.length||
@@ -68,9 +70,9 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
  const nonce=store.prepareClaim({ticketId:binding.ticketId,revision:binding.revision,
    textHash:binding.textHash,repo:repo.name,commit:repo.commit,admissionDigest:digest,evidence:recorded});
  const claim=await claimTicket({...binding,nonce});
- if(claim?.service!=="symphony"||claim.id!==binding.ticketId||
+ if(claim?.service!==policy().service.id||claim.id!==binding.ticketId||
     claim.ready_revision!==binding.revision||claim.text_hash!==binding.textHash||claim.nonce!==nonce)
    throw Error("claim response binding refused");
  // Only verified architecture context reaches the worker. It is not approval text.
- return execute({...runtime,store,claim,repo,files:scope.files,newFiles:scope.newFiles,task:binding.task,architecture:evidence});
+ return execute({...runtime,store,claim,repo,session:binding.session,files:scope.files,newFiles:scope.newFiles,task:binding.task,architecture:evidence});
 }

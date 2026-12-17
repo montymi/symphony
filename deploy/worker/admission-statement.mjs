@@ -3,17 +3,21 @@
 // This module can only VERIFY. It holds no private key and never signs.
 import {createPublicKey,verify} from "node:crypto";
 import {ScopePolicyError,checkScopePaths,fileScopeHash} from "./scope-policy.mjs";
+import {isRepo} from "./repo-policy.mjs";
+import {policy} from "./policy.mjs";
 
 export const STATEMENT_TYPE = "symphony.admission/1";
 export const MAX_ENVELOPE_BYTES = 65536;
 export const MAX_PAYLOAD_BYTES = 32768;
 export const MAX_TTL_SECONDS = 1800;
 export const DEFAULT_SKEW_SECONDS = 30;
-export const REQUIRED_GRANTS = Object.freeze(["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]);
 export const REQUIRED_QUERIES = Object.freeze(["connections","decisions","neighbors","query","repos"]);
-export const SERVICE_ID = "symphony";
-export const SERVICE_STYX_SUBJECT = "404153149151043513";
-export const REPO = "montymi/sesh";
+// Who this service is, and which grants it must hold, is policy (policy.mjs), not code.
+export const serviceMatches = s => {
+  const v = policy().service;
+  return s.service.id === v.id && s.service.styx_subject === v.styxSubject &&
+    s.service.grants.length === v.grants.length && s.service.grants.every((g,i) => g === v.grants[i]);
+};
 export const DECISIONS = Object.freeze(["entitled","not_entitled","repo_not_visible","repo_not_indexed","unknown"]);
 
 export class AdmissionError extends Error {
@@ -167,11 +171,11 @@ export function validateStatement(s) {
   if (!keysOf(s,["type","statement_id","issuer","audience","initiating_subject","ticket","repo","base_commit","file_scope_hash","scope",
                  "service","user_authorized","service_authorized","ariadne","issued_at","expires_at"])) bad();
   if (s.type !== STATEMENT_TYPE) fail("admission_unsupported_type");
-  if (!ID.test(s.statement_id) || s.issuer !== "charon" || s.audience !== SERVICE_ID) bad();
+  if (!ID.test(s.statement_id) || s.issuer !== policy().service.issuer || s.audience !== policy().service.id) bad();
   if (typeof s.initiating_subject !== "string" || !s.initiating_subject || s.initiating_subject.length > 200) bad();
   if (!keysOf(s.ticket,["id","ready_revision","text_hash"]) || !isInt(s.ticket.id) || !isInt(s.ticket.ready_revision) ||
       s.ticket.ready_revision < 1 || !HASH.test(s.ticket.text_hash)) bad();
-  if (typeof s.repo !== "string" || !SHA.test(s.base_commit) || !HEX64.test(s.file_scope_hash)) bad();
+  if (!isRepo(s.repo) || !SHA.test(s.base_commit) || !HEX64.test(s.file_scope_hash)) bad();
   validateScope(s);
   if (!keysOf(s.service,["id","styx_subject","grants"]) || typeof s.service.id !== "string" || typeof s.service.styx_subject !== "string" ||
       !Array.isArray(s.service.grants) || s.service.grants.some(g => typeof g !== "string")) bad();
