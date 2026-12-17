@@ -1,4 +1,10 @@
 FROM node:24-bookworm-slim AS node_runtime
+# The one reviewed, pinned third-party Node dependency (@vercel/sandbox), installed from the
+# lockfile only, with no install scripts. Only node_modules is copied into the final image.
+FROM node:24-bookworm-slim AS sandbox_sdk
+WORKDIR /sdk
+COPY deploy/worker/package.json deploy/worker/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
 FROM elixir:1.19.5-otp-28
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 RUN command -v openssl >/dev/null && node -e 'require("node:sqlite")'
@@ -11,8 +17,9 @@ COPY deploy/runtime_identity.exs /app/runtime_identity.exs
 COPY deploy/marathon_smoke.exs /app/marathon_smoke.exs
 COPY deploy/bootstrap_health.exs /app/bootstrap_health.exs
 COPY deploy/worker/ /app/worker/
+COPY --from=sandbox_sdk /sdk/node_modules /app/worker/node_modules
 COPY docs/contracts/ /docs/contracts/
-RUN node --test /app/worker/*.test.mjs
+RUN SYMPHONY_EXPECT_SDK=1 node --test /app/worker/*.test.mjs
 ENV PORT=8080
 EXPOSE 8080
 CMD ["elixir", "-S", "mix", "run", "--no-start", "/app/bootstrap_health.exs"]

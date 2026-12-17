@@ -90,7 +90,12 @@ test("build refuses bad scope and an unavailable SDK; env is snapshotted",async(
  env.SYMPHONY_RUNTIME_SPEND_MICRODOLLARS="1";
  assert.equal(parseRuntime(good).spend,500000);
  assert.throws(()=>createRuntimeSeam({env:{}}),{code:"invalid_runtime_config"});
- const real=createRuntimeSeam({env:good});
- await assert.rejects(real.build(scope)); // the pinned SDK is not installed in tests: fail closed
- await assert.rejects(loadSandbox());
+ if(process.env.SYMPHONY_EXPECT_SDK==="1"){
+  // The image installs the pinned SDK. Never call it with the fake test credentials: only prove it loads.
+  assert.equal(typeof (await loadSandbox())?.create,"function");
+ }else{
+  const real=createRuntimeSeam({env:good});
+  await assert.rejects(real.build(scope)); // the pinned SDK is not installed here: fail closed
+  await assert.rejects(loadSandbox());
+ }
 });
