@@ -192,16 +192,13 @@ class MemorySessions:
 def create_app(
     *,
     public_url: str,
-    viewer_subject: str,
     ui_token: str,
     source: ConfigSource,
     controller_url: str = "http://127.0.0.1:8081",
     transport: httpx.AsyncBaseTransport | None = None,
     secure: bool = True,
 ) -> FastAPI:
-    # One subject, or several separated by commas: everyone the operator named may look, nobody else.
-    viewers = [part.strip() for part in viewer_subject.split(",")]
-    if not re.fullmatch(r"[0-9a-f]{64}", ui_token) or not all(re.fullmatch(r"[0-9]{1,30}", v) for v in viewers):
+    if not re.fullmatch(r"[0-9a-f]{64}", ui_token):
         raise ValueError("invalid viewer configuration")
     store = MemorySessions()
     sessions = BrowserSessions(
@@ -213,14 +210,11 @@ def create_app(
         app_name="Symphony",
     )
 
-    def who(request: Request) -> tuple[bool, bool]:
-        """(signed in, may look): signed in through authkit, which holds the role here, and one of the subjects the operator
-        named. Blocking (it may fetch the sign-in configuration or renew roles), so it never runs on the event loop."""
-        subject = sessions.signed_in(request)
-        if subject is None:
-            return False, False
-        matches = [hmac.compare_digest(subject.encode(), v.encode()) for v in viewers]  # no early exit
-        return True, any(matches)
+    def who(request: Request) -> bool:
+        """Signed in through authkit, which holds the role here: anyone Styx gives the player role on this app may look, and
+        losing the role ends the session at the next renewal. No person is named in this service's settings. Blocking (it
+        may fetch the sign-in configuration or renew roles), so it never runs on the event loop."""
+        return sessions.signed_in(request) is not None
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
@@ -271,9 +265,8 @@ def create_app(
     # ---- the data: the viewer only, through the internal token ----
     @app.get("/ui/api/{path:path}")
     async def api(path: str, request: Request) -> Response:
-        signed_in, may = await run_in_threadpool(who, request)
-        if not may:
-            return JSONResponse({"error": "not permitted" if signed_in else "sign in first"}, 403 if signed_in else 401)
+        if not await run_in_threadpool(who, request):
+            return JSONResponse({"error": "sign in first"}, 401)
         if not API_PATH.fullmatch(path) or not API_QUERY.fullmatch(request.url.query):
             return JSONResponse({"error": "not found"}, 404)
         try:
@@ -317,7 +310,6 @@ def from_env(env: dict[str, str] | None = None) -> FastAPI:
     source = ConfigSource(public_url, env.get("AUTH_NETWORK_KEY", ""), bytes.fromhex(secret), values=sign_in_values(env))
     return create_app(
         public_url=public_url,
-        viewer_subject=env.get("SYMPHONY_VIEWER_SUBJECT", ""),
         ui_token=env.get("SYMPHONY_UI_TOKEN", ""),
         source=source,
         controller_url=env.get("SYMPHONY_CONTROLLER_URL", "http://127.0.0.1:8081"),

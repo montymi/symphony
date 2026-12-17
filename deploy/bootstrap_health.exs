@@ -202,11 +202,11 @@ await_ready = fn await_ready, buffer, deadline ->
 end
 await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
-# The run viewer's gateway (Python, in its own venv): only when the operator has set the three values it needs.
+# The run viewer's gateway (Python, in its own venv): only when the operator has set the values it needs.
 # Output is not captured (it goes to the service log, with access logging off: a sign-in callback carries a code).
 # Sign-in comes from ids made by hand (AUTH_ISSUER, AUTH_CLIENT_ID, AUTH_PROJECT_ID) or, for an admitted app, from Charon
 # against the pinned AUTH_NETWORK_KEY.
-viewer_env = Enum.map(["SYMPHONY_UI_TOKEN", "AUTH_STATE_SECRET", "SYMPHONY_VIEWER_SUBJECT"], &System.get_env/1)
+viewer_env = Enum.map(["SYMPHONY_UI_TOKEN", "AUTH_STATE_SECRET"], &System.get_env/1)
 viewer_sign_in = Enum.all?(["AUTH_ISSUER", "AUTH_CLIENT_ID", "AUTH_PROJECT_ID"], &(System.get_env(&1, "") != "")) or System.get_env("AUTH_NETWORK_KEY", "") != ""
 
 if Enum.all?(viewer_env, &(is_binary(&1) and &1 != "")) and viewer_sign_in and File.exists?("/opt/viewer/bin/uvicorn") do
