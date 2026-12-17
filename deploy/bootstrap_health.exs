@@ -70,12 +70,14 @@ defmodule StyxBootstrap.Health do
            [auth] <- get_req_header(conn, "authorization"),
            true <- Regex.match?(~r/^Bearer [0-9a-f]{64}$/, auth),
            ["application/json"] <- get_req_header(conn, "content-type"),
-           {:ok, body, conn} <- read_body(conn, length: 2_097_152, read_length: 2_097_153, read_timeout: 10_000),
-           true <- byte_size(body) <= 2_097_152 do
+           :ok <- declared_size_ok(conn, 10_485_760),
+           :ok <- broker_knows(path, auth),
+           {:ok, body, conn} <- read_body(conn, length: 10_485_760, read_length: 10_485_761, read_timeout: 10_000),
+           true <- byte_size(body) <= 10_485_760 do
         case Req.post("http://127.0.0.1:8081" <> path, body: body,
                headers: [{"authorization", auth}, {"content-type", "application/json"}],
                retry: false, redirect: false, decode_body: false, receive_timeout: 295_000) do
-          {:ok, %{status: status, body: reply}} when is_binary(reply) and byte_size(reply) <= 524_288 ->
+          {:ok, %{status: status, body: reply}} when is_binary(reply) and byte_size(reply) <= 1_048_576 ->
             conn |> put_resp_content_type("application/json") |> put_resp_header("cache-control", "no-store") |> send_resp(status, reply)
           _ -> send_resp(conn, 502, "Broker unavailable")
         end
@@ -127,6 +129,23 @@ defmodule StyxBootstrap.Health do
   def call(conn, _opts), do: send_resp(conn, 404, "Not found")
 
   defp viewer_up?, do: :persistent_term.get({__MODULE__, :viewer}, false)
+
+  # The public side takes bodies of megabytes, so the controller is asked first (token only, no body) whether this
+  # token belongs to a live grant for this run; a stranger with any 64-hex string never gets a byte buffered.
+  defp broker_knows(path, auth) do
+    case Req.post("http://127.0.0.1:8081" <> path <> "/probe", body: "", headers: [{"authorization", auth}],
+           retry: false, redirect: false, decode_body: false, receive_timeout: 2_000, connect_options: [timeout: 1_000]) do
+      {:ok, %{status: 204}} -> :ok
+      _ -> :unknown
+    end
+  end
+
+  defp declared_size_ok(conn, max) do
+    case get_req_header(conn, "content-length") do
+      [len] -> if match?({n, ""} when n <= max, Integer.parse(len)), do: :ok, else: :too_large
+      _ -> :ok
+    end
+  end
 
   # A declared length over the limit is refused before a byte of the body is read.
   defp intake_declared_size_ok(conn) do

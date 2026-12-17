@@ -4,7 +4,7 @@ import {normalizeChat,chatBytes} from "./chat-contract.mjs";
 import {isRepo} from "./repo-policy.mjs";
 const MAX=131072;
 // GitHub reads are small and quick; a model call may write a long reply, so it gets a larger bound and more time.
-const MODEL_MAX=524288,MODEL_TIMEOUT_MS=280000;
+const MODEL_MAX=1048576,MODEL_TIMEOUT_MS=280000;
 async function jsonResponse(fetcher,url,options,{max=MAX,timeoutMs=15000}={}){
  const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
  if(!response.ok||!response.body)throw Error("upstream refused");
@@ -41,7 +41,7 @@ export function githubReader({token,repo,commit,fetcher=fetch}){
     tree=entry.sha;
    }
   }
-  if(entry.type!=="blob"||!["100644","100755"].includes(entry.mode)||!Number.isSafeInteger(entry.size)||entry.size<0||entry.size>65536)throw Error("not a bounded regular file");
+  if(entry.type!=="blob"||!["100644","100755"].includes(entry.mode)||!Number.isSafeInteger(entry.size)||entry.size<0||entry.size>262144)throw Error("not a bounded regular file");
   const blob=await get("/git/blobs/"+entry.sha);
   if(blob.sha!==entry.sha||blob.encoding!=="base64"||typeof blob.content!=="string"||blob.size!==entry.size)throw Error("invalid blob");
   const bytes=Buffer.from(blob.content,"base64");

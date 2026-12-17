@@ -260,6 +260,17 @@ export function openRunStore(path) {
         return token;
       });
     },
+    // A cheap question asked before any body is read: does this token belong to a live broker grant (for this run,
+    // when the path names one)? It decides nothing about the request; authorizeBroker still does that.
+    grantKnown(token,runName) {
+      if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token))return false;
+      if(runName!==undefined&&(typeof runName!=="string"||!/^sesh-[0-9a-f]{64}$/.test(runName)))return false;
+      const digest=createHash("sha256").update(token).digest("hex");
+      const row=runName===undefined
+        ? db.prepare("SELECT 1 AS ok FROM broker_grants WHERE digest=? AND revoked=0 LIMIT 1").get(digest)
+        : db.prepare("SELECT 1 AS ok FROM broker_grants WHERE run_name=? AND digest=? AND revoked=0").get(runName,digest);
+      return row!==undefined;
+    },
     authorizeBroker(token,request,now=Date.now()) {
       if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
          typeof request.runId!=="string"||typeof request.requestId!=="string"||

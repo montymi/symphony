@@ -111,3 +111,31 @@ test("run-bound OpenAI endpoint preserves completion and refuses unsupported req
  assert.equal((await call(handler,token,body,url)).status,403);
  assert.equal(count,2);
 });
+
+// The public side takes megabytes, so a stranger holding any 64-hex string must not get a byte buffered.
+const probe=(handler,token,path)=>new Promise(resolve=>{
+ const req=Readable.from([]);req.method="POST";req.url=path;req.headers=token===null?{}:{authorization:"Bearer "+token};
+ const res={writeHead(s){this.s=s;},end(){resolve(this.s);},headersSent:false};handler(req,res);
+});
+test("the token is checked before any body is read, for this run only",async t=>{
+ const {store,token,plan}=setup(t);
+ assert.equal(store.grantKnown(token),true);
+ assert.equal(store.grantKnown(token,plan.name),true);
+ assert.equal(store.grantKnown(token,"sesh-"+"0".repeat(64)),false);
+ assert.equal(store.grantKnown("0".repeat(64)),false);
+ assert.equal(store.grantKnown("short"),false);
+ assert.equal(store.grantKnown(token,"nope"),false);
+ const handler=brokerHandler({store,readFile:async()=>assert.fail("no read"),infer:async()=>assert.fail("no infer")});
+ const chat="/runs/"+plan.name+"/v1/chat/completions";
+ assert.equal(await probe(handler,token,"/v1/operation/probe"),204);
+ assert.equal(await probe(handler,token,chat+"/probe"),204);
+ assert.equal(await probe(handler,"0".repeat(64),chat+"/probe"),403);
+ assert.equal(await probe(handler,token,"/runs/sesh-"+"0".repeat(64)+"/v1/chat/completions/probe"),403);
+ assert.equal(await probe(handler,null,"/v1/operation/probe"),403);
+ // an unknown token is refused before the body stream is touched
+ let touched=false;
+ const req=new Readable({read(){touched=true;this.push(null);}});req.method="POST";req.url="/v1/operation";
+ req.headers={authorization:"Bearer "+"0".repeat(64),"content-type":"application/json"};
+ const status=await new Promise(resolve=>{const res={writeHead(s){this.s=s;},end(){resolve(this.s);},headersSent:false};handler(req,res);});
+ assert.equal(status,403);assert.equal(touched,false);
+});

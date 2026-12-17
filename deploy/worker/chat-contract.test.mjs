@@ -17,7 +17,7 @@ test("a conversation with whole source files in it, as a real run has, is within
  assert.deepEqual(normalizeChat(big),big);
  const many={...chat,messages:Array.from({length:MAX_CHAT_MESSAGES},()=>({role:"user",content:"x"}))};
  assert.equal(normalizeChat(many).messages.length,MAX_CHAT_MESSAGES);
- assert.ok(MAX_CHAT_BYTES>=1048576&&MAX_CHAT_MESSAGES>=512);
+ assert.ok(MAX_CHAT_BYTES>=8388608&&MAX_CHAT_MESSAGES>=512);
 });
 test("a long model reply is read in full, with time to write it; a runaway one is refused",async()=>{
  const reply=bytes=>({id:"abc",model,choices:[{message:{role:"assistant",content:"y".repeat(bytes)},finish_reason:"stop"}]});
@@ -27,7 +27,7 @@ test("a long model reply is read in full, with time to write it; a runaway one i
  const ok=await infer(async(url,opts)=>{timeout=opts.signal;return new Response(JSON.stringify(reply(300000)));})(op);   // far past the old 128 KiB
  assert.equal(JSON.parse(ok).choices[0].message.content.length,300000);
  assert.ok(timeout instanceof AbortSignal);
- await assert.rejects(infer(async()=>new Response(JSON.stringify(reply(600000))))(op),/upstream response too large/);
+ await assert.rejects(infer(async()=>new Response(JSON.stringify(reply(1200000))))(op),/upstream response too large/);
 });
 test("Subconscious preserves tool calls and reserves spend before upstream",async()=>{
  const events=[];
