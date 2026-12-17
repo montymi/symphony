@@ -63,13 +63,14 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
                  fetch: :f,
                  claim: :c,
                  submit: :s,
+                 release: :r,
                  notify: :n,
                  interval: 5,
                  ignored: 1
                )
 
       assert bandit[:port] == 39_002
-      assert bandit[:plug] == {Plug, [secret: @secret, fetch_ticket: :t, claim: :c, submit: :s]}
+      assert bandit[:plug] == {Plug, [secret: @secret, fetch_ticket: :t, claim: :c, submit: :s, release: :r]}
       assert poller[:url] == "http://127.0.0.1:39001"
       assert Keyword.take(poller, [:fetch, :notify, :interval]) == [fetch: :f, notify: :n, interval: 5]
     end
@@ -229,7 +230,7 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
     end
 
     test "every route refuses missing, wrong or non-loopback credentials" do
-      for path <- ["/internal/v1/sesh/ticket", "/internal/v1/sesh/claim", "/internal/v1/sesh/submit", "/anything"] do
+      for path <- ["/internal/v1/sesh/ticket", "/internal/v1/sesh/claim", "/internal/v1/sesh/submit", "/internal/v1/sesh/release", "/anything"] do
         for headers <- [[], [{"authorization", "Bearer " <> String.duplicate("cd", 32)}], [{"authorization", @secret}], [{"authorization", "Bearer "}]] do
           conn = call(path, %{"id" => 30}, [], headers ++ [{"content-type", "application/json"}])
           assert conn.status == 403
@@ -360,6 +361,59 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       assert conn.status == 502 and json(conn)["outcome"] == "uncertain"
       conn = call("/internal/v1/sesh/submit", %{"claim" => @receipt, "pr" => pr}, submit: fn _, _ -> {:error, {:sesh_refused, 409}} end)
       assert conn.status == 409
+    end
+
+    test "release requires the exact claim receipt and a reason, and answers as submit does" do
+      parent = self()
+
+      release = fn receipt, reason ->
+        send(parent, {:release, receipt, reason})
+        {:ok, true}
+      end
+
+      conn = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_patch_budget"}, release: release)
+      assert conn.status == 200 and json(conn) == %{"ok" => true}
+      assert_receive {:release, @receipt, "worker_patch_budget"}
+
+      for claim <- [
+            Map.delete(@receipt, "nonce"),
+            Map.put(@receipt, "extra", 1),
+            %{@receipt | "service" => "other"},
+            %{@receipt | "id" => 0},
+            %{@receipt | "id" => "30"},
+            %{@receipt | "id" => 2_147_483_648},
+            "x"
+          ] do
+        conn = call("/internal/v1/sesh/release", %{"claim" => claim, "reason" => "worker_failed"}, release: release)
+        assert conn.status == 422
+      end
+
+      for body <- [
+            %{"claim" => @receipt},
+            %{"claim" => @receipt, "reason" => 5},
+            %{"claim" => @receipt, "reason" => nil},
+            %{"claim" => @receipt, "reason" => "worker_failed", "extra" => 1},
+            %{"reason" => "worker_failed"}
+          ] do
+        assert call("/internal/v1/sesh/release", body, release: release).status == 422
+      end
+
+      refute_receive {:release, _, _}
+
+      refused = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_failed"}, release: fn _, _ -> {:error, :release_not_granted} end)
+      assert refused.status == 409 and json(refused)["outcome"] == "refused" and json(refused)["error"] == "release_not_granted"
+
+      sesh = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_failed"}, release: fn _, _ -> {:error, {:sesh_refused, 409}} end)
+      assert sesh.status == 409 and json(sesh)["outcome"] == "refused"
+
+      lost = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_failed"}, release: fn _, _ -> {:error, :release_unconfirmed} end)
+      assert lost.status == 502 and json(lost)["outcome"] == "uncertain"
+    end
+
+    test "release uses real Execution validation when no function is injected" do
+      # the default policy does not list sesh.release@1, so Sesh is never asked
+      conn = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_failed"})
+      assert conn.status == 409 and json(conn)["error"] == "release_not_granted"
     end
   end
 end

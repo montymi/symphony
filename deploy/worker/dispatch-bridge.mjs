@@ -8,8 +8,16 @@ import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
 import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
 import {isTicketId} from "./repo-policy.mjs";
+import {policy} from "./policy.mjs";
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const sha=v=>createHash("sha256").update(v).digest();
+// The reasons a claim may be given back for: the contract's fixed list (the Elixir side enforces it too).
+export const RELEASE_REASONS=Object.freeze(["worker_config_invalid","worker_envelope_invalid","worker_import_failed","worker_broker_refused",
+ "worker_broker_error","worker_broker_unreachable","worker_tool_refused","worker_patch_budget","worker_agent_failed","worker_result_too_large",
+ "worker_failed","validation_refused","proposal_invalid","dispatch_failed"]);
+const reasonOf=code=>RELEASE_REASONS.includes(code)?code:"dispatch_failed";
+// Giving a claim back is only ever attempted when the operator's policy lists the capability.
+const releaseGranted=()=>policy()?.service?.grants?.includes("sesh.release@1")===true;
 const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"dispatch_failed";
 
 export function validatePayload(p){
@@ -23,7 +31,7 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
  const resolved=resolveSeams(seams);
  const run=async(p,recovered)=>{
   const lock={ticketId:p.id,revision:p.ready_revision,owner};
-  let claimState="none";
+  let claimState="none",receipt;
   const read=async()=>{
    const t=await client.readTicket(p.id);
    if(t?.id!==p.id||t.ready_revision!==p.ready_revision||t.text_hash!==p.text_hash)throw new SeamError("stale_notification");
@@ -39,7 +47,7 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    const result=await dispatch({...runtime,store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,
     readTicket:read,admit:resolved.admission.admit,validate:resolved.validation.validate,
     claimTicket:async b=>{
-     try{const r=await client.claimTicket(b);claimState="succeeded";return r;}
+     try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
      catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}
     },
     submit:client.submit});
@@ -48,7 +56,16 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    store.releaseDispatchLock(lock);
    return {outcome:"submitted"};
   }catch(e){
-   // Release only when provably nothing external happened. Every other failure keeps
+   // A claim made in this run is given back only when the store proves nothing external happened (no run, or a
+   // stopped run with no PR write begun), the policy grants the capability, and Sesh confirms it for this claim.
+   // Then the claim and the run are both resolved, so the lock goes too and the owner can approve again at once.
+   let released=false;
+   if(!recovered&&claimState==="succeeded"&&receipt&&releaseGranted()&&typeof client.releaseClaim==="function"&&
+      store.canReleaseClaim(p.id,p.ready_revision)){
+    try{released=(await client.releaseClaim({claim:receipt,reason:reasonOf(codeOf(e))}))===true;}catch{released=false;}
+   }
+   if(released){store.releaseDispatchLock(lock);return {outcome:"failed",code:codeOf(e),retained:false,released:true};}
+   // Otherwise release only when provably nothing external happened. Every other failure keeps
    // the durable lock: operator reconciliation, never a second worker, claim or PR.
    const retained=recovered||claimState==="succeeded"||claimState==="uncertain"||store.hasRun(p.id,p.ready_revision);
    if(!retained)store.releaseDispatchLock(lock);
@@ -65,7 +82,7 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    try{lock=store.acquireDispatchLock({ticketId:p.id,revision:p.ready_revision,owner});}
    catch{return {status:"refused",code:"lock_unavailable"};}
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
-   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":""));return r;});
+   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));return r;});
    return {status:"accepted",done};
   }
  });

@@ -7,8 +7,12 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {BridgeError} from "./bridge-client.mjs";
-import {createDispatcher,validatePayload} from "./dispatch-bridge.mjs";
+import {createDispatcher,validatePayload,RELEASE_REASONS} from "./dispatch-bridge.mjs";
+import {parsePolicy,configurePolicy} from "./policy.mjs";
+import {TEST_POLICY_DOC,useTestPolicy} from "./test-policy.mjs";
+import {WORKER_EXIT} from "./vercel-launcher.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
+import {planRun} from "./lifecycle.mjs";
 
 const repo={name:"montymi/sesh",commit:"a".repeat(40)};
 const title="Implement edit audit",description="Approved scope only";
@@ -243,4 +247,105 @@ test("dispatchOnce only accepts a doing ticket in explicit recovery mode",async 
  const args={store:k.store,repo,files:["a.py"],readTicket:async()=>({id:30,session:"Sesh",status:"doing",ready_revision:1,title,description,text_hash}),admit:async()=>{throw Error("no")},claimTicket:async()=>{throw Error("no")}};
  assert.deepEqual(await dispatchOnce(args),{status:"not_ready"});
  await assert.rejects(dispatchOnce({...args,recover:true}),/durable preclaim/);
+});
+
+// Giving a claim back (docs/contracts/claim-release.md): only when the policy lists sesh.release@1, the store proves
+// nothing external happened, and Sesh confirms it for exactly this claim.
+const grantRelease=t=>{
+ configurePolicy(parsePolicy({...TEST_POLICY_DOC,service:{...TEST_POLICY_DOC.service,grants:["sesh.claim@1","sesh.release@1","sesh.submit@1","sesh.tickets@1"]}}));
+ t.after(useTestPolicy);
+};
+const failingWorker=(k,code)=>{
+ const build=k.seams.runtime.build;
+ k.seams.runtime.build=async(...a)=>({...await build(...a),launch:async()=>{throw Object.assign(Error("worker failed"),code?{code}:{});}});
+};
+const withRelease=(k,answer=true)=>{k.releases=[];k.eng.client.releaseClaim=async x=>{k.releases.push(x);if(answer instanceof Error)throw answer;return answer;};};
+
+test("a failed run whose claim is provably unused gives the claim back and frees the lock",async t=>{
+ grantRelease(t);const k=setup(t);failingWorker(k,"worker_patch_budget");withRelease(k);
+ const r=await finish(await k.make().handle(payload));
+ assert.deepEqual(r,{outcome:"failed",code:"worker_patch_budget",retained:false,released:true});
+ assert.equal(k.releases.length,1);
+ assert.equal(k.releases[0].reason,"worker_patch_budget");
+ assert.deepEqual(Object.keys(k.releases[0].claim).sort(),["claim_id","expires_at","id","nonce","ready_revision","service","text_hash"]);
+ assert.equal(k.releases[0].claim.nonce,k.store.getPreclaim(30,1).nonce);   // the claim this run made, no other
+ assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget claim_released"]);
+ assert.equal(k.store.unresolved().length,0);
+ // the lock is free: the next approval (a new revision) is accepted, not refused as locked_other
+ k.eng.status="ready";k.eng.revision=2;k.eng.claimedNonce=null;
+ assert.equal((await k.make().handle({...payload,ready_revision:2})).status,"accepted");
+});
+
+test("without sesh.release@1 in the policy a failed run keeps its claim and its lock, and Sesh is never asked",async t=>{
+ const k=setup(t);failingWorker(k,"worker_patch_budget");withRelease(k);
+ assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"worker_patch_budget",retained:true});
+ assert.equal(k.releases.length,0);
+ assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget lock_retained"]);
+});
+
+test("a release Sesh does not confirm, or that fails, keeps the lock",async t=>{
+ for(const answer of [false,null,Error("bridge_transport")]){
+  grantRelease(t);const k=setup(t);failingWorker(k,"worker_failed");withRelease(k,answer);
+  assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"worker_failed",retained:true});
+  assert.equal(k.releases.length,1);
+  assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_failed lock_retained"]);
+ }
+});
+
+test("a code outside the contract's list is given as dispatch_failed, never passed on",async t=>{
+ grantRelease(t);
+ for(const code of [undefined,"something_else","worker_secret_leak"]){
+  const k=setup(t);failingWorker(k,code);withRelease(k);
+  await finish(await k.make().handle(payload));
+  assert.equal(k.releases[0].reason,"dispatch_failed");
+ }
+});
+
+test("a claim is never given back once a PR write was begun, for a recovered run, or when it was never made",async t=>{
+ grantRelease(t);
+ // a PR write was begun: the delivery row exists
+ let k=setup(t);withRelease(k);
+ const runtime=k.seams.runtime.build;
+ k.seams.runtime.build=async(...a)=>({...await runtime(...a),writePR:async()=>{throw Error("ambiguous network outcome");}});
+ assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"dispatch_failed",retained:true});
+ assert.equal(k.releases.length,0);
+ // a recovered run (restart after an ambiguous claim)
+ k=setup(t);withRelease(k);k.eng.loseClaimResponse=true;
+ await finish(await k.make().handle(payload));
+ k.reopen();withRelease(k);failingWorker(k,"worker_failed");
+ assert.equal((await finish(await k.make().handle(payload))).retained,true);
+ assert.equal(k.releases.length,0);
+ // the claim was refused: there is nothing to give back
+ k=setup(t);withRelease(k);k.eng.refuseClaim=true;
+ assert.equal((await finish(await k.make().handle(payload))).code,"claim_refused");
+ assert.equal(k.releases.length,0);
+});
+
+test("the store proves a claim unused only for no run, or a stopped run with no PR write begun",t=>{
+ const dir=mkdtempSync(join(tmpdir(),"release-")),store=openRunStore(join(dir,"runs.sqlite"));
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
+ assert.equal(store.canReleaseClaim(30,1),true);                      // no run was ever started
+ const claim={service:"symphony",id:30,claim_id:1,ready_revision:1,text_hash,nonce:"b".repeat(32),expires_at:new Date(Date.now()+600000).toISOString()};
+ const plan=planRun(claim,repo);
+ store.reserve(plan,claim);
+ const step=(to,from)=>store.mark(to,plan.name,from);
+ assert.equal(store.canReleaseClaim(30,1),false);                     // reserved: a worker may be about to start
+ if(store.get(plan.name).state==="reserved")step("starting","reserved");
+ assert.equal(store.canReleaseClaim(30,1),false);
+ step("running","starting");
+ assert.equal(store.canReleaseClaim(30,1),false);                     // running
+ step("stopping",["starting","running"]);
+ assert.equal(store.canReleaseClaim(30,1),false);                     // stopping: not yet confirmed
+ step("stopped","stopping");
+ assert.equal(store.canReleaseClaim(30,1),true);                      // stopped, nothing written
+ assert.equal(store.canReleaseClaim(30,2),true);                      // a revision with no run
+ store.beginDelivery(plan.name);
+ assert.equal(store.canReleaseClaim(30,1),false);                     // a PR write was begun: never
+});
+
+test("every code the worker can fail with is one a claim can be released for",()=>{
+ for(const code of Object.values(WORKER_EXIT))assert.ok(RELEASE_REASONS.includes(code),code);
+ assert.ok(RELEASE_REASONS.includes("worker_failed")&&RELEASE_REASONS.includes("dispatch_failed"));
+ assert.equal(RELEASE_REASONS.length,14);assert.equal(new Set(RELEASE_REASONS).size,14);
+ assert.ok(RELEASE_REASONS.every(r=>/^[a-z_]{1,64}$/.test(r)));
 });

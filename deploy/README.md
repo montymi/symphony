@@ -40,6 +40,8 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 
 The lock stays held after a failure (`lock_retained`) and the claim keeps its lease; the owner recovers it with `recover ticket #<id> revision <n>` once it expires.
 
+**Giving a claim back.** When the policy's `service.grants` lists `sesh.release@1` (docs/contracts/claim-release.md), a run that fails after its claim, with nothing outside the sandbox having happened (no run, or a stopped run and no PR write begun), gives the claim back to Sesh and frees the lock; the log then reads `SESH_DISPATCH failed <code> claim_released`, and the owner can approve a new revision at once instead of waiting out the lease. A release Sesh does not confirm, a recovered run, or a run that began a PR write keeps the lock as above. Without that grant in the policy nothing changes. The grant set is compared for equality by Hades and by Symphony, so adding it is a coordinated change on both sides (see the contract's rollout order).
+
 ## What the worker returns: edits, not files
 
 The worker never returns a whole existing file. It reads files in its approved scope, then proposes **edits** (`path`, exact `old` text, `new` text) and, for approved new paths only, the complete text of a new file. Its result is `{run, repo, commit, edits, newFiles}`, at most 60 KB of content (the sandbox wrapper refuses more than 64 KiB).
