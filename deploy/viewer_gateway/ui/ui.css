@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 :root{--bg:#0b0d10;--panel:#11151a;--line:#1e252d;--text:#d6dbe1;--dim:#7d8894;--focus:#4fc3d9;--add:#5cc98d;--del:#e0707a;--warn:#e0b25a;
  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 *{box-sizing:border-box}
