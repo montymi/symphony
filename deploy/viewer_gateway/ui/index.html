@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Symphony · runs</title>
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header class="bar">
+  <h1>Symphony <span>runs</span></h1>
+  <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
+</header>
+<main id="app">
+  <div id="gate" class="gate"><p id="gate-note" role="status">Checking sign-in…</p><a id="signin" class="btn" href="/api/auth/start?return_to=/ui" hidden>Sign in</a></div>
+  <div id="viewer" class="viewer" hidden>
+    <nav id="runs" class="runs" aria-label="Runs"></nav>
+    <section id="run" class="run" aria-live="polite"><p class="empty">Select a run.</p></section>
+  </div>
+</main>
+<script src="/ui/ui.js"></script>
+</body>
+</html>

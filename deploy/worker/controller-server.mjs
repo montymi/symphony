@@ -5,13 +5,17 @@ import {configuredProviders} from "./broker-config.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {startAdmissionIntake} from "./admission-intake.mjs";
 import {loadPolicy,configurePolicy} from "./policy.mjs";
+import {createUi,UI_TOKEN_RE} from "./ui-server.mjs";
 // The operator policy names everything this service may act on. Unset or invalid: every run refuses.
 let policyStatus="not_configured";
 try{const p=loadPolicy();if(p){configurePolicy(p);policyStatus="loaded v"+p.version+" "+p.digest.slice(0,12);}}
 catch{policyStatus="refused invalid_policy";}
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
 const {mode,readFile,infer}=configuredProviders(store);
-const server=createLoopbackBroker({store,readFile,infer});
+// The run viewer's read API exists only when the operator sets SYMPHONY_UI_TOKEN; the gateway holds it.
+const uiToken=process.env.SYMPHONY_UI_TOKEN;
+const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken}):undefined;
+const server=createLoopbackBroker({store,readFile,infer,ui});
 // Off unless SYMPHONY_SESH_DISPATCH=enabled. Admission is real but verifies Charon-signed
 // statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still
 // missing scope, validation and runtime seams, the fail-closed defaults refuse every run

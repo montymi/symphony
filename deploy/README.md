@@ -69,3 +69,21 @@ For every run: *granted = remaining + the charge of each settled call + the full
 A call with no usage report, an odd one (negative or fractional counts, a total that is not the sum, cached tokens beyond the prompt), or with settling off, keeps its whole reservation. So does a call that crashed between reserving and settling: nothing sweeps it, and it shows as held. Settling is on unless `SYMPHONY_SPEND_SETTLE=off`. `SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION` optionally prices cached prompt tokens (never above the input rate); without it they cost the full input rate.
 
 `model_usage` holds one row per call, written in the transaction that settles it: model, `max_tokens`, conversation bytes, reserved, charged and refunded microdollars, how it settled and why, prompt, completion, total, cached and reasoning tokens as reported, finish reason, latency, the tool calls the reply made, and the conversation's bytes by role (how much of it was source files). It is the source of truth for money and tokens; the run trace holds content previews only, and a viewer joins the two by request id. `usageForRun` returns the rows and the run's totals, and the run list carries each run's charged and remaining spend.
+
+## The run viewer
+
+`https://symphony.montymi.com/ui` shows each run as it happens: the model calls and what they carried, the edits the agent proposed, and what each call cost (the usage ledger above). It is read-only: nothing it serves can start, stop, claim, edit or release anything.
+
+Three parts, so that no browser ever holds a credential that reads runs:
+
+| Part | Does |
+|---|---|
+| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), refuses anyone but `SYMPHONY_VIEWER_SUBJECT`, serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, a one-verb grammar (`runs`, read) and `kits.json`. There is no `run`, so nothing can be done through Connect. |
+| `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
+| `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
+
+The page writes every value with `textContent`, under a CSP of `default-src 'none'; script-src 'self'`.
+
+**Turning it on.** Admit the app (a private catalog entry, so Charon creates its Styx project and PKCE client, and the owner gets `admin` on it), then set `SYMPHONY_UI_TOKEN` (64 hex, shared by the gateway and the controller), `AUTH_STATE_SECRET` (64 hex), `SYMPHONY_VIEWER_SUBJECT` (the person's Styx subject) and `AUTH_NETWORK_KEY` (Charon's public network key). Until all four are set the gateway does not start (`SESH_VIEWER off` in the log). Once admitted, the gateway reads its client and project ids from Charon, signed against the pinned key, and opens by itself; until then it refuses everyone.
+
+The gateway's packages are in `deploy/viewer_gateway/requirements.lock`, with hashes, installed into `/opt/viewer` in the image. Regenerate it from `requirements.in` with `pip-compile --generate-hashes --allow-unsafe --strip-extras`; run its tests with `pytest deploy/viewer_gateway`.

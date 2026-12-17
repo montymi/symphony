@@ -89,7 +89,44 @@ defmodule StyxBootstrap.Health do
     _ -> send_resp(conn, 502, "Broker unavailable")
   end
 
+  # The run viewer. The gateway (deploy/viewer_gateway, Python, authkit) signs the owner in and answers for the app
+  # to Charon; this passes only its own routes to it over loopback, and nothing else. It holds no data and no
+  # decision: the gateway checks the session before it asks the controller for anything. Off with the gateway
+  # (no token, secret or viewer subject configured): 404, like any other path.
+  @viewer_base "http://127.0.0.1:8090"
+  @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
+  @viewer_relay ~w(content-type location set-cookie cache-control content-security-policy x-content-type-options referrer-policy cross-origin-resource-policy)
+
+  def call(%Plug.Conn{method: method, request_path: path} = conn, _opts) when method in ["GET", "POST"] do
+    if viewer_up?() and ((method == "GET" and Regex.match?(@viewer_get, path)) or (method == "POST" and path == "/api/auth/logout")) do
+      url = @viewer_base <> path <> if(conn.query_string == "", do: "", else: "?" <> String.slice(conn.query_string, 0, 2048))
+      headers = for name <- ["cookie", "accept"], [value] <- [get_req_header(conn, name)], do: {name, value}
+
+      case Req.request(method: if(method == "GET", do: :get, else: :post), url: url, headers: headers, body: "", retry: false,
+             redirect: false, decode_body: false, receive_timeout: 15_000, connect_options: [timeout: 1_000]) do
+        {:ok, %{status: status, body: reply, headers: upstream}} when is_binary(reply) and byte_size(reply) <= 4_194_304 ->
+          conn =
+            Enum.reduce(@viewer_relay, conn, fn name, acc ->
+              Enum.reduce(Map.get(upstream, name, []), acc, fn value, inner ->
+                if name == "set-cookie", do: prepend_resp_headers(inner, [{name, value}]), else: put_resp_header(inner, name, value)
+              end)
+            end)
+
+          send_resp(conn, status, reply)
+
+        _ ->
+          send_resp(conn, 502, "Viewer unavailable")
+      end
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  rescue
+    _ -> send_resp(conn, 502, "Viewer unavailable")
+  end
+
   def call(conn, _opts), do: send_resp(conn, 404, "Not found")
+
+  defp viewer_up?, do: :persistent_term.get({__MODULE__, :viewer}, false)
 
   # A declared length over the limit is refused before a byte of the body is read.
   defp intake_declared_size_ok(conn) do
@@ -146,6 +183,18 @@ await_ready = fn await_ready, buffer, deadline ->
 end
 await_ready.(await_ready, "", System.monotonic_time(:millisecond) + 10_000)
 IO.puts("Symphony public identity " <> Jason.encode!(identity))
+# The run viewer's gateway (Python, in its own venv): only when the operator has set the three values it needs.
+# Output is not captured (it goes to the service log, with access logging off: a sign-in callback carries a code).
+viewer_env = Enum.map(["SYMPHONY_UI_TOKEN", "AUTH_STATE_SECRET", "SYMPHONY_VIEWER_SUBJECT", "AUTH_NETWORK_KEY"], &System.get_env/1)
+
+if Enum.all?(viewer_env, &(is_binary(&1) and &1 != "")) and File.exists?("/opt/viewer/bin/uvicorn") do
+  Port.open({:spawn_executable, "/opt/viewer/bin/uvicorn"},
+    [:nouse_stdio, :hide, args: ["app:from_env", "--factory", "--app-dir", "/app/viewer_gateway", "--host", "127.0.0.1", "--port", "8090", "--no-access-log", "--log-level", "warning"]])
+  :persistent_term.put({StyxBootstrap.Health, :viewer}, true)
+  IO.puts("SESH_VIEWER enabled")
+else
+  IO.puts("SESH_VIEWER off")
+end
 port = System.fetch_env!("PORT") |> String.to_integer()
 {:ok, _} = Bandit.start_link(plug: {StyxBootstrap.Health, identity}, port: port, ip: {0, 0, 0, 0})
 # Off unless SYMPHONY_SESH_DISPATCH=enabled. Loopback-only bridge to the controller;
