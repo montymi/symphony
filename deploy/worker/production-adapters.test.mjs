@@ -1,7 +1,7 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {vercelWorker} from "./vercel-launcher.mjs";
+import {vercelWorker,WORKER_EXIT} from "./vercel-launcher.mjs";
 import {githubWriter,branchFor} from "./github-writer.mjs";
 
 const run="sesh-"+"a".repeat(64), commit="b".repeat(40), tree="c".repeat(40), blob="d".repeat(40);
@@ -33,6 +33,19 @@ test("launcher rejects failed or oversized worker output",async()=>{
  await assert.rejects(adapter.launch(vm,{config,token:"f".repeat(64)}));
  vm.runCommand=async()=>({exitCode:0,stdout:async()=>"x".repeat(65537)});
  await assert.rejects(adapter.launch(vm,{config,token:"f".repeat(64)}));
+});
+test("a failed worker says why by a fixed code and nothing else",async()=>{
+ const adapter=vercelWorker({Sandbox:{create:async()=>{}},token:"t",teamId:"t",projectId:"p",snapshotId:"snap_test",broker:"https://symphony.montymi.com",workerSource:"x"});
+ const run=exitCode=>({writeFiles:async()=>{},runCommand:async()=>({exitCode,stdout:async()=>"secret-looking output",stderr:async()=>"secret-looking error"})});
+ for(const [exit,code] of Object.entries(WORKER_EXIT)){
+  const e=await adapter.launch(run(Number(exit)),{config,token:"f".repeat(64)}).catch(x=>x);
+  assert.equal(e.code,code);assert.match(e.code,/^[a-z_]{1,64}$/);
+  assert.ok(!JSON.stringify([e.message,e.code]).includes("secret"));
+ }
+ for(const exit of [1,12,63,127,137]){
+  const e=await adapter.launch(run(exit),{config,token:"f".repeat(64)}).catch(x=>x);
+  assert.equal(e.code,"worker_failed");
+ }
 });
 function gitMock(newFile=false,repoName="montymi/sesh",base="main"){
  const calls=[], root="https://api.github.com/repos/"+repoName, proposed="e".repeat(40), head="f".repeat(40);
