@@ -1,0 +1,74 @@
+// What the run viewer shows: bounded previews of what each model call carried and answered. Pure functions,
+// no I/O. Everything is clipped, because a conversation holds whole source files and the ticket's text, and the
+// trace is only a window onto it, not a copy. Nothing here is ever fed back into a run.
+export const PREVIEW=4096;
+const clip=v=>{const s=typeof v==="string"?v:JSON.stringify(v??"");return {text:s.length>PREVIEW?s.slice(0,PREVIEW):s,length:s.length};};
+
+// A tool call as the model made it. The edits the agent proposes are what a reader most wants to see, so
+// their old and new text are kept apart, each clipped, not as one clipped JSON string.
+export function summarizeCall(call){
+ const name=String(call?.function?.name??"").slice(0,64);
+ const raw=call?.function?.arguments;
+ let args;try{args=typeof raw==="string"?JSON.parse(raw):raw;}catch{args=undefined;}
+ const out={name,id:typeof call?.id==="string"?call.id.slice(0,64):undefined};
+ if(args&&typeof args==="object"&&!Array.isArray(args)){
+  if(typeof args.path==="string")out.path=args.path.slice(0,512);
+  if(name==="propose_edit"&&typeof args.old==="string"&&typeof args.new==="string"){
+   const o=clip(args.old),n=clip(args.new);out.edit={old:o.text,oldLength:o.length,new:n.text,newLength:n.length};
+  }else if(name==="propose_new_file"&&typeof args.content==="string"){
+   const c=clip(args.content);out.file={content:c.text,length:c.length};
+  }
+ }
+ if(out.path===undefined&&out.edit===undefined&&out.file===undefined){const a=clip(raw);out.args=a.text;out.argsLength=a.length;}
+ return out;
+}
+
+// The messages a request added since the one before it (the model is sent the whole conversation each time).
+export function summarizeMessages(messages,from=0){
+ if(!Array.isArray(messages))return [];
+ const start=Number.isSafeInteger(from)&&from>=0&&from<=messages.length?from:0;
+ return messages.slice(start).map(m=>{
+  const c=clip(m?.content??"");
+  const out={role:String(m?.role??"").slice(0,16),preview:c.text,length:c.length};
+  if(typeof m?.tool_call_id==="string")out.toolCallId=m.tool_call_id.slice(0,64);
+  if(Array.isArray(m?.tool_calls))out.toolCalls=m.tool_calls.slice(0,16).map(summarizeCall);
+  return out;
+ });
+}
+
+export function summarizeCompletion(completion){
+ const choice=completion?.choices?.[0],m=choice?.message??{};
+ const c=clip(m.content??"");
+ const out={finish:typeof choice?.finish_reason==="string"?choice.finish_reason.slice(0,32):undefined,content:c.text,contentLength:c.length};
+ if(Array.isArray(m.tool_calls))out.toolCalls=m.tool_calls.slice(0,16).map(summarizeCall);
+ const u=completion?.usage;
+ if(u&&typeof u==="object"){
+  const n=k=>Number.isSafeInteger(u[k])&&u[k]>=0?u[k]:undefined;
+  out.usage={prompt:n("prompt_tokens"),completion:n("completion_tokens"),total:n("total_tokens")};
+ }
+ return out;
+}
+
+// One recorder per broker: remembers, per run, how many messages the last request had and how many calls were made,
+// and writes events best effort. A trace failure is never a run failure.
+export function createTracer(store){
+ const seen=new Map();
+ const put=(run,kind,data)=>{try{store.recordTrace?.(run,kind,data);}catch{}};
+ return Object.freeze({
+  request(run,{model,maxTokens,chat}){
+   const entry=seen.get(run)??{messages:0,calls:0};
+   entry.calls+=1;
+   const sent=chat.messages.length;
+   put(run,"model.request",{call:entry.calls,model:String(model??"").slice(0,128),maxTokens,messages:sent,
+    bytes:Buffer.byteLength(JSON.stringify(chat)),tools:Array.isArray(chat.tools)?chat.tools.length:0,
+    new:summarizeMessages(chat.messages,entry.messages)});
+   entry.messages=sent;seen.set(run,entry);
+   if(seen.size>64)seen.delete(seen.keys().next().value);
+   return entry.calls;
+  },
+  response(run,call,completion,latencyMs){put(run,"model.response",{call,latencyMs,...summarizeCompletion(completion)});},
+  failure(run,call,stage){put(run,"model.error",{call,stage:String(stage).slice(0,32)});},
+  read(run,path,bytes){put(run,"repo.read",{path:String(path).slice(0,512),bytes});},
+  readFailure(run,path){put(run,"repo.error",{path:String(path).slice(0,512)});}
+ });
+}

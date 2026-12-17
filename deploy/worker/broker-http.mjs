@@ -2,12 +2,14 @@ import {createServer} from "node:https";
 import {createServer as createHttpServer} from "node:http";
 import {randomBytes} from "node:crypto";
 import {normalizeChat} from "./chat-contract.mjs";
+import {createTracer} from "./trace.mjs";
 // A request carries the whole conversation (see chat-contract.mjs); a reply carries up to the granted output tokens.
 export const MAX_BODY=2097152,MAX_REPLY=524288;
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
 // The trusted controller owns the TLS configuration and provider functions.
 // No raw URL, arbitrary HTTP headers, shell commands or credentials are accepted.
 export function brokerHandler({store,readFile,infer}){
+  const tracer=createTracer(store);
   return async(req,res)=>{
     try{
       const match=/^\/runs\/(sesh-[0-9a-f]{64})\/v1\/chat\/completions$/.exec(req.url);
@@ -30,18 +32,26 @@ export function brokerHandler({store,readFile,infer}){
         request={kind:"model.infer",runId:match[1],requestId:randomBytes(16).toString("hex"),model,chat,maxOutputTokens:max_tokens};
       }
       const op=store.authorizeBroker(auth.slice(7),request);
+      const run=op.runId??request.runId;
+      const call=match?tracer.request(run,{model:request.model,maxTokens:request.maxOutputTokens,chat:request.chat}):0;
+      const started=Date.now();
       let result;
       try{
         result=await (op.kind==="repo.read"?readFile(op):infer(op));
-      }catch{return send(res,502,{error:"provider failed"});}
+      }catch{
+        if(match)tracer.failure(run,call,"provider");else tracer.readFailure(run,request.path);
+        return send(res,502,{error:"provider failed"});
+      }
       // Providers must return bounded plain-text results, not headers or credentials.
-      if(typeof result!=="string"||Buffer.byteLength(result)>MAX_REPLY)return send(res,502,{error:"invalid provider response"});
+      if(typeof result!=="string"||Buffer.byteLength(result)>MAX_REPLY){if(match)tracer.failure(run,call,"response");return send(res,502,{error:"invalid provider response"});}
       if(match){
         let completion;
-        try{completion=JSON.parse(result);}catch{return send(res,502,{error:"invalid completion"});}
-        if(completion?.model!==request.model||!Array.isArray(completion.choices)||completion.choices.length!==1||completion.choices[0]?.message?.role!=="assistant")return send(res,502,{error:"invalid completion"});
+        try{completion=JSON.parse(result);}catch{tracer.failure(run,call,"completion");return send(res,502,{error:"invalid completion"});}
+        if(completion?.model!==request.model||!Array.isArray(completion.choices)||completion.choices.length!==1||completion.choices[0]?.message?.role!=="assistant"){tracer.failure(run,call,"completion");return send(res,502,{error:"invalid completion"});}
+        tracer.response(run,call,completion,Date.now()-started);
         return send(res,200,completion);
       }
+      tracer.read(run,request.path,Buffer.byteLength(result));
       return send(res,200,{result});
     }catch{
       if(!res.headersSent)send(res,403,{error:"refused"});

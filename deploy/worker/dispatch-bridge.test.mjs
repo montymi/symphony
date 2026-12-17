@@ -349,3 +349,11 @@ test("every code the worker can fail with is one a claim can be released for",()
  assert.equal(RELEASE_REASONS.length,14);assert.equal(new Set(RELEASE_REASONS).size,14);
  assert.ok(RELEASE_REASONS.every(r=>/^[a-z_]{1,64}$/.test(r)));
 });
+
+test("the dispatch outcome is recorded in the run's trace as well as the log",async t=>{
+ const k=setup(t);failingWorker(k,"worker_patch_budget");
+ await finish(await k.make().handle(payload));
+ const run=k.store.listRuns(1)[0];
+ const outcome=k.store.traceEvents(run.name,0,20).filter(e=>e.kind==="run.outcome");
+ assert.deepEqual(outcome.map(e=>e.data),[{outcome:"failed",code:"worker_patch_budget",retained:true,released:false}]);
+});

@@ -53,3 +53,9 @@ A refused tool call (text that is absent or ambiguous, a file not yet read, a pa
 Sizes on the model path, sized for a run that reads whole source files into the conversation and resends them with every call: a conversation up to 1 MiB and 512 messages (`chat-contract.mjs`), a request body up to 2 MiB and a reply up to 512 KiB (broker and public proxy), 280 s for the model upstream and 295 s at the proxy, 290 s in the worker, and 220 agent steps. A sandbox lives as long as the claim lease allows, up to 40 minutes (`MAX_SANDBOX_MS`).
 
 Operator limits: `SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS` is both what the broker grants and what the controller passes to the worker as its reply limit (1024 to 100000; a reply must be able to hold an edit or a new file, so use at least 8192). `SYMPHONY_RUNTIME_TOTAL_UNITS` must cover several calls, since each reserves its input bytes plus that output limit. `SYMPHONY_RUNTIME_SPEND_MICRODOLLARS` is the most one run can spend, whatever the other limits allow.
+
+## Run trace
+
+The broker records what each run's agent did, so a run can be read after (and, with the viewer, during) its work: per model call the model, how many messages and bytes were sent, only the messages added since the last call, and the reply (its text, its tool calls, finish reason, usage, latency); each file read; each provider failure; and the run's outcome. Proposed edits are kept as their old and new text. Every preview is clipped to 4 KiB, a run's trace holds at most 3000 events and 6 MiB (then one `trace.truncated` notice and nothing more), and events are pruned after 14 days when the store opens.
+
+It lives in the run store on the volume and is as sensitive as the run: it holds clipped source and ticket text, never a credential. Recording is best effort and can never fail a call. Nothing reads it over the network yet; `traceEvents` and `listRuns` in `run-store.mjs` are what a viewer reads.

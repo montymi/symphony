@@ -82,7 +82,10 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    try{lock=store.acquireDispatchLock({ticketId:p.id,revision:p.ready_revision,owner});}
    catch{return {status:"refused",code:"lock_unavailable"};}
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
-   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));return r;});
+   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));
+    // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
+    try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),retained:r.retained===true,released:r.released===true});}catch{}
+    return r;});
    return {status:"accepted",done};
   }
  });
