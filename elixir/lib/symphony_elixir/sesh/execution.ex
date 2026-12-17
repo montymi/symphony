@@ -1,25 +1,30 @@
 defmodule SymphonyElixir.Sesh.Execution do
   @moduledoc "Trusted controller-only, revision-bound Sesh claim and submission."
-  alias SymphonyElixir.Sesh.ServiceAuth
-  @root "https://connect.montymi.com/rest/v1/capabilities/"
+  alias SymphonyElixir.Sesh.{Policy, ServiceAuth}
 
-  @spec claim(integer(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def claim(revision, hash, opts \\ []) do
+  @max_id 2_147_483_647
+  # A pull request address for SOME repository. Which repositories are permitted is the operator policy,
+  # enforced by the controller before it asks for a submission; this only refuses what is not a PR.
+  @pr ~r|^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/pull/[1-9][0-9]{0,9}$|
+
+  @spec claim(integer(), integer(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def claim(ticket, revision, hash, opts \\ []) do
     nonce = Keyword.get_lazy(opts, :nonce, fn -> :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower) end)
 
-    with {:ok, fields} <- fields(revision, hash, nonce),
+    with {:ok, fields} <- fields(ticket, revision, hash, nonce),
          {:ok, result} <- invoke("claim", "claim " <> fields, opts) do
-      claim_receipt(result, revision, hash, nonce)
+      claim_receipt(result, ticket, revision, hash, nonce)
     end
   end
 
   @spec submit(map(), String.t(), keyword()) :: {:ok, true} | {:error, term()}
-  def submit(%{"service" => "symphony", "id" => 30, "claim_id" => claim_id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, pr, opts \\ []) do
-    with true <- is_integer(claim_id) and claim_id > 0,
-         true <- is_binary(pr) and Regex.match?(~r|^https://github\.com/montymi/sesh/pull/[1-9][0-9]*$|, pr),
-         {:ok, fields} <- fields(revision, hash, nonce),
+  def submit(%{"service" => service, "id" => ticket, "claim_id" => claim_id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, pr, opts \\ []) do
+    with {:ok, %Policy{service_id: ^service}} <- Policy.fetch(),
+         true <- is_integer(claim_id) and claim_id > 0,
+         true <- is_binary(pr) and Regex.match?(@pr, pr),
+         {:ok, fields} <- fields(ticket, revision, hash, nonce),
          {:ok, result} <- invoke("submit", "submit " <> fields <> " pr " <> pr, opts),
-         %{"id" => 30, "claim_id" => ^claim_id, "ready_revision" => ^revision, "pr" => ^pr} <- result do
+         %{"id" => ^ticket, "claim_id" => ^claim_id, "ready_revision" => ^revision, "pr" => ^pr} <- result do
       {:ok, true}
     else
       {:error, _} = error -> error
@@ -27,29 +32,30 @@ defmodule SymphonyElixir.Sesh.Execution do
     end
   end
 
-  defp fields(revision, hash, nonce) do
-    if is_integer(revision) and revision in 1..2_147_483_647 and
+  defp fields(ticket, revision, hash, nonce) do
+    if is_integer(ticket) and ticket in 1..@max_id and is_integer(revision) and revision in 1..2_147_483_647 and
          is_binary(hash) and Regex.match?(~r/^sha256:[0-9a-f]{64}$/, hash) and
          is_binary(nonce) and Regex.match?(~r/^[0-9a-f]{32}$/, nonce) do
-      {:ok, "ticket #30 revision #{revision} hash #{hash} nonce #{nonce}"}
+      {:ok, "ticket ##{ticket} revision #{revision} hash #{hash} nonce #{nonce}"}
     else
       {:error, :invalid_claim_binding}
     end
   end
 
   @doc false
-  @spec claim_receipt(term(), integer(), String.t(), String.t()) :: {:ok, map()} | {:error, atom()}
-  def claim_receipt(%{"id" => 30, "claim_id" => id, "ready_revision" => revision, "text_hash" => hash, "expires_at" => expires}, revision, hash, nonce)
+  @spec claim_receipt(term(), integer(), integer(), String.t(), String.t()) :: {:ok, map()} | {:error, atom()}
+  def claim_receipt(%{"id" => ticket, "claim_id" => id, "ready_revision" => revision, "text_hash" => hash, "expires_at" => expires}, ticket, revision, hash, nonce)
       when is_integer(id) and id > 0 and is_binary(expires) do
-    with {:ok, at, _} <- DateTime.from_iso8601(expires),
+    with {:ok, %Policy{service_id: service}} <- Policy.fetch(),
+         {:ok, at, _} <- DateTime.from_iso8601(expires),
          true <- DateTime.diff(at, DateTime.utc_now(), :second) >= 40 do
-      {:ok, %{"service" => "symphony", "id" => 30, "claim_id" => id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce, "expires_at" => expires}}
+      {:ok, %{"service" => service, "id" => ticket, "claim_id" => id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce, "expires_at" => expires}}
     else
       _ -> {:error, :invalid_claim_receipt}
     end
   end
 
-  def claim_receipt(_, _, _, _), do: {:error, :invalid_claim_receipt}
+  def claim_receipt(_, _, _, _, _), do: {:error, :invalid_claim_receipt}
 
   defp invoke(verb, sentence, opts) do
     auth = Keyword.get(opts, :auth, &ServiceAuth.token/0)
@@ -57,9 +63,15 @@ defmodule SymphonyElixir.Sesh.Execution do
     capability = "sesh." <> verb
     key = :crypto.hash(:sha256, sentence) |> Base.encode16(case: :lower)
 
+    with {:ok, %Policy{connect_origin: origin}} <- Policy.fetch() do
+      invoke(auth, post, origin <> "/rest/v1/capabilities/", capability, sentence, key)
+    end
+  end
+
+  defp invoke(auth, post, root, capability, sentence, key) do
     case auth.() do
       {:ok, token} when is_binary(token) and byte_size(token) > 0 ->
-        case post.(@root <> capability <> "/invoke",
+        case post.(root <> capability <> "/invoke",
                json: %{sentence: sentence},
                headers: [{"authorization", "Bearer " <> token}, {"idempotency-key", key}],
                retry: false,

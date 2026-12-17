@@ -11,7 +11,11 @@ Set `SYMPHONY_POLICY_FILE` (absolute path) or `SYMPHONY_POLICY` (inline JSON), n
 ```json
 {
   "version": 1,
-  "service":  {"id": "symphony", "issuer": "charon", "styx_subject": "<account>", "grants": ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"]},
+  "service":  {"id": "symphony", "issuer": "charon", "styx_subject": "<account>",
+               "grants": ["sesh.claim@1", "sesh.submit@1", "sesh.tickets@1"],
+               "read_only_grants": ["sesh.tickets@1"],
+               "context_grants": ["ariadne.query@1", "ariadne.repos@1"]},
+  "connect":  {"origin": "https://<connect host>", "issuer": "https://<identity provider>"},
   "broker":   {"origin": "https://<broker host>"},
   "inference": {"base_url": "https://<provider>/v1", "model": "<id>"},
   "branches": {"prefix": "<handle>"},
@@ -23,6 +27,12 @@ Set `SYMPHONY_POLICY_FILE` (absolute path) or `SYMPHONY_POLICY` (inline JSON), n
 }
 ```
 
+- **Service and grants.** `grants` are one app's verbs (the tracker) and must equal what Hades signs into
+  each statement. `read_only_grants` is an optional subset of them (a bootstrap, read-only grant is
+  accepted). `context_grants` is an optional read-only set for exactly one other app. Anything else the
+  identity provider reports is refused. `connect` says where capabilities are invoked and who issues the
+  tokens. The Elixir bridge reads the same document: its machine identity (`STYX_SERVICE_USER_ID`) must
+  equal `service.styx_subject`, and both sides report the same digest, the SHA-256 of the raw text.
 - **Repositories.** A run may act on a repository only if `repos` names it, exactly or by `<owner>/*`
   (exact wins). Which repository, commit and files a given run touches is still decided by the
   Charon-signed admission statement the owner approved; the policy bounds what that can name.

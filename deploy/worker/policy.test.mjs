@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {writeFileSync,mkdtempSync,rmSync,symlinkSync} from "node:fs";
+import {writeFileSync,mkdtempSync,rmSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {parsePolicy,loadPolicy,configurePolicy,hasPolicy,policy} from "./policy.mjs";
@@ -32,6 +33,26 @@ test("the document is strict: unknown keys, bad shapes and out-of-range values a
  for(const cmd of ["/bin/sh","sh -c","a;b","","$(x)","../x"])bad(d=>{d.profiles.default.checks[0].cmd=cmd});
  bad(d=>{d.profiles.default.checks[0].cwd="../up"});bad(d=>{d.profiles.default.checks[0].timeoutMs=1});bad(d=>{d.profiles.default.checks[0].timeoutMs=900001});
  bad(d=>{d.profiles.default.checks[0].args=["a\u0000b"]});bad(d=>{d.profiles.default.checks.push({...d.profiles.default.checks[0]})}); // duplicate name
+});
+test("connect and the grant sets: one app's verbs, a read-only subset of it, another app's read-only context",()=>{
+ const p=parsePolicy(DOC);
+ assert.equal(p.connect.origin,"https://connect.montymi.com");assert.equal(p.connect.issuer,"https://styx.montymi.com");
+ assert.equal(p.service.app,"sesh");assert.deepEqual([...p.service.readOnlyGrants],["sesh.tickets@1"]);assert.equal(p.service.contextGrants.length,5);
+ bad(d=>{delete d.connect});bad(d=>{d.connect.origin="http://connect.example"});bad(d=>{d.connect.issuer="https://x.example/path"});bad(d=>{d.connect.extra=1});
+ bad(d=>{d.service.grants=["sesh.claim@1","other.submit@1"]});                 // grants are ONE app's verbs
+ bad(d=>{d.service.read_only_grants=["sesh.admin@1"]});                         // read-only must be a subset of grants
+ bad(d=>{d.service.context_grants=["sesh.query@1"]});                           // context is another app
+ bad(d=>{d.service.context_grants=["a.x@1","b.y@1"]});                          // and only one other app
+ bad(d=>{d.service.grants=["nodot@1"]});
+ // both optional lists may be absent
+ const d=clone(DOC);delete d.service.read_only_grants;delete d.service.context_grants;
+ const q=parsePolicy(d);assert.deepEqual([...q.service.readOnlyGrants],[]);assert.deepEqual([...q.service.contextGrants],[]);
+});
+test("the digest is the sha256 of the raw document text, so Node and Elixir report the same one",()=>{
+ const text=JSON.stringify(DOC,null,2)+"\n";
+ assert.equal(loadPolicy({SYMPHONY_POLICY:text}).digest,createHash("sha256").update(text).digest("hex"));
+ // reformatting the same document is a different digest: it is the text that was loaded
+ assert.notEqual(loadPolicy({SYMPHONY_POLICY:JSON.stringify(DOC)}).digest,loadPolicy({SYMPHONY_POLICY:text}).digest);
 });
 test("any language: the checks are data, so a Go, Elixir or shell toolchain needs no code change",()=>{
  const d=clone(DOC);

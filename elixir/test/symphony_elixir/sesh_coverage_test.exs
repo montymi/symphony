@@ -31,7 +31,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
   defp restore_key_path(path), do: Application.put_env(:symphony_elixir, :styx_key_path, path)
 
   defp put_identity(dir, mode \\ 0o600) do
-    System.put_env("STYX_SERVICE_USER_ID", "123")
+    System.put_env("STYX_SERVICE_USER_ID", "404153149151043513")
     System.put_env("STYX_SERVICE_KEY_ID", "456")
     System.put_env("STYX_GATEWAY_PROJECT_ID", "789")
     key = :public_key.generate_key({:rsa, 2048, 65_537})
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
     test "fails closed without identity configuration" do
       Enum.each(~w(STYX_SERVICE_USER_ID STYX_SERVICE_KEY_ID STYX_GATEWAY_PROJECT_ID), &System.delete_env/1)
       assert {:error, :missing_styx_identity_config} = ServiceAuth.token()
-      System.put_env("STYX_SERVICE_USER_ID", "123")
+      System.put_env("STYX_SERVICE_USER_ID", "404153149151043513")
       System.put_env("STYX_SERVICE_KEY_ID", "not-digits")
       System.put_env("STYX_GATEWAY_PROJECT_ID", "789")
       assert {:error, :missing_styx_identity_config} = ServiceAuth.token()
@@ -227,7 +227,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
       assert {:error, :invalid_sesh_states} = Adapter.validate_config(%{active_states: ["open"], terminal_states: ["done"]})
     end
 
-    test "reads only ticket 30 through the gateway and filters by state", %{dir: dir} do
+    test "reads any ticket through the gateway and keeps only the states asked for", %{dir: dir} do
       put_identity(dir)
       owner = self()
 
@@ -281,8 +281,12 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
 
     test "rejects tickets that are not exactly the approved shape" do
       for bad <- [
-            %{"id" => 31},
-            %{"session" => "Other"},
+            %{"id" => 0},
+            %{"id" => "30"},
+            %{"id" => 2_147_483_648},
+            %{"session" => "   "},
+            %{"session" => 5},
+            %{"session" => String.duplicate("s", 101)},
             %{"title" => "   "},
             %{"title" => 5},
             %{"description" => nil},
@@ -321,7 +325,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
         ok_post("sesh.claim", claim_result()).(url, opts)
       end
 
-      assert {:ok, receipt} = Execution.claim(1, @hash, nonce: @nonce, auth: auth_ok(), post: post)
+      assert {:ok, receipt} = Execution.claim(30, 1, @hash, nonce: @nonce, auth: auth_ok(), post: post)
       assert %{"service" => "symphony", "claim_id" => 7, "nonce" => @nonce} = receipt
       assert_received {:post, url, opts}
       assert url == "https://connect.montymi.com/rest/v1/capabilities/sesh.claim/invoke"
@@ -334,7 +338,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
 
     test "default options still fail closed when no service identity is configured" do
       Enum.each(~w(STYX_SERVICE_USER_ID STYX_SERVICE_KEY_ID STYX_GATEWAY_PROJECT_ID), &System.delete_env/1)
-      assert {:error, :sesh_auth_unavailable} = Execution.claim(1, @hash)
+      assert {:error, :sesh_auth_unavailable} = Execution.claim(30, 1, @hash)
 
       receipt = %{"service" => "symphony", "id" => 30, "claim_id" => 7, "ready_revision" => 1, "text_hash" => @hash, "nonce" => @nonce}
       assert {:error, :sesh_auth_unavailable} = Execution.submit(receipt, @pr)
@@ -346,7 +350,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
         ok_post("sesh.claim", claim_result()).(nil, nil)
       end
 
-      assert {:ok, %{"nonce" => nonce}} = Execution.claim(1, @hash, auth: auth_ok(), post: post)
+      assert {:ok, %{"nonce" => nonce}} = Execution.claim(30, 1, @hash, auth: auth_ok(), post: post)
       assert nonce =~ ~r/^[0-9a-f]{32}$/
     end
 
@@ -363,7 +367,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
       ]
 
       for {rev, hash, nonce} <- bindings do
-        assert {:error, :invalid_claim_binding} = Execution.claim(rev, hash, nonce: nonce, auth: auth_ok(), post: post)
+        assert {:error, :invalid_claim_binding} = Execution.claim(30, rev, hash, nonce: nonce, auth: auth_ok(), post: post)
       end
 
       receipt = %{"service" => "symphony", "id" => 30, "claim_id" => 7, "ready_revision" => 1, "text_hash" => "bad", "nonce" => @nonce}
@@ -372,7 +376,7 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
 
     test "claim reports refusals, uncertain transport and auth failure distinctly" do
       refuse = fn _, _ -> {:ok, %Req.Response{status: 409, body: %{}}} end
-      assert {:error, {:sesh_refused, 409}} = Execution.claim(1, @hash, nonce: @nonce, auth: auth_ok(), post: refuse)
+      assert {:error, {:sesh_refused, 409}} = Execution.claim(30, 1, @hash, nonce: @nonce, auth: auth_ok(), post: refuse)
 
       for post <- [
             fn _, _ -> {:error, :timeout} end,
@@ -380,16 +384,16 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
             fn _, _ -> {:ok, %Req.Response{status: 200, body: %{"ok" => true, "capability" => "sesh.submit", "result" => %{}}}} end,
             fn _, _ -> {:ok, %Req.Response{status: 200, body: "garbage"}} end
           ] do
-        assert {:error, :sesh_transport_uncertain} = Execution.claim(1, @hash, nonce: @nonce, auth: auth_ok(), post: post)
+        assert {:error, :sesh_transport_uncertain} = Execution.claim(30, 1, @hash, nonce: @nonce, auth: auth_ok(), post: post)
       end
 
       post = fn _, _ -> flunk("must not post") end
-      assert {:error, :sesh_auth_unavailable} = Execution.claim(1, @hash, nonce: @nonce, auth: fn -> {:error, :x} end, post: post)
-      assert {:error, :sesh_auth_unavailable} = Execution.claim(1, @hash, nonce: @nonce, auth: fn -> {:ok, ""} end, post: post)
+      assert {:error, :sesh_auth_unavailable} = Execution.claim(30, 1, @hash, nonce: @nonce, auth: fn -> {:error, :x} end, post: post)
+      assert {:error, :sesh_auth_unavailable} = Execution.claim(30, 1, @hash, nonce: @nonce, auth: fn -> {:ok, ""} end, post: post)
     end
 
     test "claim receipt must match revision, hash, ticket and have usable lifetime" do
-      assert {:ok, _} = Execution.claim_receipt(claim_result(), 1, @hash, @nonce)
+      assert {:ok, _} = Execution.claim_receipt(claim_result(), 30, 1, @hash, @nonce)
       other = "sha256:" <> String.duplicate("c", 64)
 
       for {result, rev, hash} <- [
@@ -405,7 +409,8 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
             {%{}, 1, @hash},
             {nil, 1, @hash}
           ] do
-        assert {:error, :invalid_claim_receipt} = Execution.claim_receipt(result, rev, hash, @nonce), inspect(result)
+        got = Execution.claim_receipt(result, 30, rev, hash, @nonce)
+        assert {:error, :invalid_claim_receipt} = got, inspect(result)
       end
     end
 
@@ -428,7 +433,8 @@ defmodule SymphonyElixir.Sesh.CoverageTest do
       receipt = %{"service" => "symphony", "id" => 30, "claim_id" => 7, "ready_revision" => 1, "text_hash" => @hash, "nonce" => @nonce}
       post = fn _, _ -> flunk("must not post") end
 
-      for pr <- ["https://github.com/other/repo/pull/1", "https://github.com/montymi/sesh/pull/0", "https://github.com/montymi/sesh/pull/1/files", nil] do
+      # Which repositories may run is the operator policy, enforced by the controller; this refuses what is not a PR.
+      for pr <- ["https://github.example/other/repo/pull/1", "https://github.com/montymi/sesh/pull/0", "https://github.com/montymi/sesh/pull/1/files", nil] do
         assert {:error, :submission_unconfirmed} = Execution.submit(receipt, pr, auth: auth_ok(), post: post)
       end
 
