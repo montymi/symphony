@@ -41,7 +41,7 @@ def make(on=True, handler=None):
         seen.append((str(request.url), request.headers.get("authorization")))
         return httpx.Response(200, json={"ok": True})
 
-    app = gateway.create_app(public_url="https://symphony.example", viewer_subject=OWNER, ui_token=TOKEN,
+    app = gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN,
                              source=Source(on), transport=controller(handler or default), secure=False)
     return TestClient(app), seen, app
 
@@ -122,32 +122,11 @@ def test_every_other_shape_is_refused_before_the_controller(path):
     assert r.status_code == 404 and seen == []
 
 
-def test_someone_else_with_a_role_is_refused():
-    client, seen, _ = make()
-    sign_in(client, subject="1")
-    assert client.get("/ui/api/runs").status_code == 403 and seen == []
-
-
-PARTNER = "403871090998304697"
-
-
-def make_two():
-    app = gateway.create_app(public_url="https://symphony.example", viewer_subject=f"{OWNER}, {PARTNER}", ui_token=TOKEN,
-                             source=Source(True), transport=controller(lambda r: httpx.Response(200, json={"ok": True})), secure=False)
-    return TestClient(app)
-
-
-def test_every_named_viewer_may_look_and_nobody_else():
-    for subject, status in ((OWNER, 200), (PARTNER, 200), ("1", 403)):
-        client = make_two()
+def test_anyone_holding_the_role_may_look_whoever_they_are():
+    for subject in (OWNER, "403871090998304697", "1"):
+        client, seen, _ = make()
         sign_in(client, subject=subject)
-        assert client.get("/ui/api/runs").status_code == status
-
-
-def test_a_bad_entry_in_the_viewer_list_is_refused():
-    for bad in (f"{OWNER},", f"{OWNER},abc", ""):
-        with pytest.raises(ValueError):
-            gateway.create_app(public_url="https://symphony.example", viewer_subject=bad, ui_token=TOKEN, source=Source(True))
+        assert client.get("/ui/api/runs").status_code == 200 and len(seen) == 1
 
 
 def test_a_session_without_the_role_is_no_session():
@@ -173,8 +152,8 @@ def test_a_controller_error_body_is_not_passed_through():
 
 
 def test_sign_in_needs_a_whole_configuration():
-    for bad in ({"ui_token": "x"}, {"viewer_subject": "abc"}):
-        kw = dict(public_url="https://symphony.example", viewer_subject=OWNER, ui_token=TOKEN, source=Source(True))
+    for bad in ({"ui_token": "x"},):
+        kw = dict(public_url="https://symphony.example", ui_token=TOKEN, source=Source(True))
         kw.update(bad)
         with pytest.raises(ValueError):
             gateway.create_app(**kw)
