@@ -7,7 +7,9 @@ import {readFileSync, existsSync} from "node:fs";
 
 const here=p=>new URL(p,import.meta.url);
 const json=p=>JSON.parse(readFileSync(here(p),"utf8"));
-const dockerfile=()=>readFileSync(here("../../Dockerfile"),"utf8");
+// The Dockerfile exists in a repository checkout, not inside the image this suite also runs in.
+const DOCKERFILE=here("../../Dockerfile");
+const dockerfile=()=>readFileSync(DOCKERFILE,"utf8");
 const EXACT=/^\d+\.\d+\.\d+$/;
 
 test("package.json pins @vercel/sandbox to one exact version and nothing else",()=>{
@@ -40,7 +42,7 @@ test("no locked package runs an install script",()=>{
  assert.deepEqual(scripted,[]);
 });
 
-test("the image installs only from the lockfile, without scripts, and copies just node_modules",()=>{
+test("the image installs only from the lockfile, without scripts, and copies just node_modules",{skip:!existsSync(DOCKERFILE)&&"no Dockerfile beside this checkout (running inside the image)"},()=>{
  const d=dockerfile();
  assert.match(d,/npm ci --omit=dev --ignore-scripts/);
  assert.match(d,/COPY deploy\/worker\/package\.json deploy\/worker\/package-lock\.json /);
