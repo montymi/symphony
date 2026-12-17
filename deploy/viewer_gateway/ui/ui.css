@@ -83,3 +83,14 @@ ol.events{list-style:none;margin:0;padding:0;font-family:ui-monospace,monospace;
 .ev .when{color:#7d8793}.ev .kind{color:#6cb6ff}.ev .what{white-space:pre-wrap;overflow-wrap:anywhere}
 .gate{max-width:28rem;margin:4rem auto;text-align:center}
 @media (max-width:720px){.viewer{display:flex;flex-direction:column}.runs{max-height:30vh}.ev{grid-template-columns:4rem 1fr}.ev .what{grid-column:1/-1}}
+
+/* readable model calls */
+.ev-main{min-width:0}
+.ev-sum{color:#7d8793}
+.ev-modelresponse .kind{color:#7ee2a8}.ev-modelrequest .kind{color:#6cb6ff}
+.tc{display:flex;flex-wrap:wrap;gap:.2rem .7rem;align-items:baseline;margin:.15rem 0}
+.tc-name{color:#7ee2a8;font-weight:600}.tc-path{color:#d6dbe1;overflow-wrap:anywhere}.tc-note{color:#e0b25a}
+.said{color:#d6dbe1;margin:.15rem 0;white-space:pre-wrap}
+.tr{display:flex;gap:.7rem;margin:.1rem 0;color:#9aa5b1}.tr.bad .tr-text{color:#f2a07b}.tr-role{color:#7d8793;min-width:3.5rem}.tr-text{overflow-wrap:anywhere}
+details.raw{margin:.2rem 0}details.raw summary{color:#5d6773;font-size:.75rem;cursor:pointer}
+details.raw pre{max-height:24rem;overflow:auto;margin:.3rem 0;padding:.5rem .7rem;background:#0f1318;border:1px solid #1e252d;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem}

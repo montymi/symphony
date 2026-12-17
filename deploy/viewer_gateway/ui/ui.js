@@ -81,12 +81,51 @@
     box.append(tbl);
   }
 
+  const parse = (d) => { if (typeof d !== "string") return d ?? {}; try { return JSON.parse(d); } catch { return d; } };
+  const short = (v, n) => { const t = String(v ?? ""); return t.length > n ? t.slice(0, n) + "…" : t; };
+  // A tool call's own arguments are a JSON string; show them as the few facts a reader wants.
+  function callLine(c) {
+    const row = el("div", "tc");
+    row.append(el("span", "tc-name", String(c.name ?? "?")));
+    let target = c.path ?? "";
+    if (!target && typeof c.args === "string") { const a = parse(c.args); target = typeof a === "object" ? (a.file_path ?? a.path ?? a.pattern ?? "") : ""; }
+    if (target) row.append(el("span", "tc-path", String(target)));
+    if (c.edit) row.append(el("span", "tc-note", "edit " + num(c.edit.oldLength ?? 0) + " → " + num(c.edit.newLength ?? 0) + " chars"));
+    if (c.file) row.append(el("span", "tc-note", "new file " + num(c.file.contentLength ?? 0) + " chars"));
+    return row;
+  }
+  function drawBody(kind, d) {
+    const box = el("div", "ev-body");
+    if (kind === "model.response") {
+      if (d.content) box.append(el("div", "said", short(d.content, 1500)));
+      for (const c of d.toolCalls || []) box.append(callLine(c));
+    } else if (kind === "model.request") {
+      for (const m of d.new || []) {
+        if (m.role === "tool") { const r = el("div", "tr" + (/^Error/.test(m.preview || "") ? " bad" : "")); r.append(el("span", "tr-role", "result"), el("span", "tr-text", short(m.preview, 240))); box.append(r); }
+        else { for (const c of m.toolCalls || []) box.append(callLine(c)); if (m.preview) box.append(el("div", "said", short(m.preview, 600))); }
+      }
+    }
+    return box;
+  }
+  function summary(kind, d) {
+    if (typeof d !== "object" || d === null) return "";
+    const bits = [];
+    if (d.call != null) bits.push("call " + d.call);
+    if (kind === "model.response") { if (d.finish) bits.push(d.finish); if (d.latencyMs != null) bits.push((d.latencyMs / 1000).toFixed(1) + "s"); if (d.usage) bits.push(num(d.usage.prompt) + " in · " + num(d.usage.completion) + " out"); }
+    if (kind === "model.request") { if (d.messages != null) bits.push(d.messages + " messages"); if (d.bytes != null) bits.push(Math.round(d.bytes / 1024) + " KiB"); }
+    return bits.join(" · ");
+  }
   function drawEvent(e) {
-    const li = el("li", "ev ev-" + String(e.kind || "").replace(/[^a-z]/g, ""));
+    const kind = String(e.kind ?? "");
+    const li = el("li", "ev ev-" + kind.replace(/[^a-z]/g, ""));
     const when = new Date(e.at ?? e.ts ?? Date.now()).toISOString().slice(11, 19);
-    li.append(el("span", "when", when), el("span", "kind", String(e.kind ?? "")));
-    const body = e.data ?? e.detail ?? e.payload ?? {};
-    li.append(el("span", "what", typeof body === "string" ? body : JSON.stringify(body).slice(0, 2000)));
+    const d = parse(e.data ?? e.detail ?? e.payload ?? {});
+    const main = el("div", "ev-main");
+    main.append(el("div", "ev-sum", summary(kind, d)));
+    if (typeof d === "object" && d !== null) main.append(drawBody(kind, d));
+    const raw = el("details", "raw"); raw.append(el("summary", "", "JSON"), el("pre", "", typeof d === "string" ? d : JSON.stringify(d, null, 2)));
+    main.append(raw);
+    li.append(el("span", "when", when), el("span", "kind", kind), main);
     return li;
   }
 
