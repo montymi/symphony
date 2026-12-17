@@ -53,6 +53,9 @@ end
 identity = StyxBootstrap.Identity.init!()
 {:ok, _} = Application.ensure_all_started(:req)
 broker = Port.open({:spawn_executable, "/usr/local/bin/node"}, [:binary, :exit_status, args: ["/app/worker/controller-server.mjs"]])
+# The controller prints fixed status codes only (SESH_* lines: a word, then up to four lowercase
+# codes). Those are the only controller lines that reach the service log; anything else is dropped.
+status_line = ~r/^SESH_[A-Z_]+( [a-z0-9_]+){0,4}$/
 # Port output is a byte stream; readiness may arrive in multiple chunks.
 await_ready = fn await_ready, buffer, deadline ->
   remaining = max(0, deadline - System.monotonic_time(:millisecond))
@@ -63,6 +66,8 @@ await_ready = fn await_ready, buffer, deadline ->
         byte_size(buffer) > 4096 -> raise "broker startup output exceeded limit"
         String.ends_with?(buffer, "\n") and Enum.any?(String.split(buffer, "\n", trim: true), &(&1 in ["BROKER_LISTENING disabled", "BROKER_LISTENING configured"])) ->
           IO.puts(if("BROKER_LISTENING configured" in String.split(buffer, "\n", trim: true), do: "BROKER_LISTENING configured", else: "BROKER_LISTENING disabled"))
+          # Status lines that arrived with the ready line (dispatch and admission intake state).
+          buffer |> String.split("\n", trim: true) |> Enum.filter(&Regex.match?(status_line, &1)) |> Enum.each(&IO.puts/1)
         true -> await_ready.(await_ready, buffer, deadline)
       end
     {^broker, {:exit_status, _}} -> raise "broker startup failed"
@@ -107,6 +112,19 @@ Task.start(fn ->
     _ -> IO.puts("MARATHON_SMOKE transport unavailable")
   end
 end)
-receive do
-  {^broker, {:exit_status, _}} -> raise "broker exited"
+# Forward the controller's later status lines (a refused or retained dispatch, a failed intake
+# listen) line by line, and fail when it exits. Unmatched data used to pile up in this mailbox
+# unread, so those lines never reached the log and the mailbox only grew.
+forward_status = fn forward_status, partial ->
+  receive do
+    {^broker, {:data, chunk}} ->
+      {complete, [rest]} = (partial <> chunk) |> String.split("\n") |> Enum.split(-1)
+      complete |> Enum.filter(&Regex.match?(status_line, &1)) |> Enum.each(&IO.puts/1)
+      forward_status.(forward_status, binary_part(rest, 0, min(byte_size(rest), 512)))
+
+    {^broker, {:exit_status, _}} ->
+      raise "broker exited"
+  end
 end
+
+forward_status.(forward_status, "")
