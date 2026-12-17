@@ -6,11 +6,14 @@ import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {startAdmissionIntake} from "./admission-intake.mjs";
 import {loadPolicy,configurePolicy} from "./policy.mjs";
 import {createUi,UI_TOKEN_RE} from "./ui-server.mjs";
+import {reconcileOnBoot} from "./reconcile.mjs";
 // The operator policy names everything this service may act on. Unset or invalid: every run refuses.
 let policyStatus="not_configured";
 try{const p=loadPolicy();if(p){configurePolicy(p);policyStatus="loaded v"+p.version+" "+p.digest.slice(0,12);}}
 catch{policyStatus="refused invalid_policy";}
 const store=openRunStore("/identity/symphony-runs/runs.sqlite");
+// Read before dispatch can start a run of its own: whatever is not "stopped" now was left by a process that is gone.
+const orphans=store.unresolved().filter(r=>["starting","running","stopping"].includes(r.state));
 const {mode,readFile,infer}=configuredProviders(store);
 // The run viewer's read API exists only when the operator sets SYMPHONY_UI_TOKEN; the gateway holds it.
 const uiToken=process.env.SYMPHONY_UI_TOKEN;
@@ -29,6 +32,7 @@ server.listen(8081,"127.0.0.1",()=>{
  console.log("SESH_POLICY "+policyStatus);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
+ reconcileOnBoot({store,runs:orphans}).catch(()=>console.log("RUN_RECONCILE skipped unexpected_error"));
 });
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
  dispatch.server?.close();

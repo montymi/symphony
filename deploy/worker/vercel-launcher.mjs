@@ -36,6 +36,17 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
    if(!RUN.test(opts?.name)||!Number.isSafeInteger(opts.timeout)||opts.timeout<10000||opts.timeout>MAX_SANDBOX_MS)throw Error("invalid sandbox scope");
    return Sandbox.create({name:opts.name,token,teamId,projectId,source:{type:"snapshot",snapshotId},persistent:false,timeout:opts.timeout,resources:{vcpus:1},ports:[],networkPolicy:{allow:[new URL(broker).hostname]}});
   },
+  // Stop a run's sandbox by its name, for a run a restart left half-stopped. Resolves only when the provider has
+  // confirmed it: "stopped", or "gone" when the provider no longer knows the sandbox (it ended with its timeout).
+  // Any other failure throws and the caller leaves the run as it is.
+  async stop(name){
+   if(!RUN.test(name)||typeof Sandbox.get!=="function")throw Error("invalid sandbox scope");
+   let vm;
+   try{vm=await Sandbox.get({name,token,teamId,projectId});}
+   catch(e){if(e?.response?.status===404)return "gone";throw e;}
+   await vm.stop();
+   return "stopped";
+  },
   async launch(vm,{config,token:runToken}){
    if(config?.broker!==broker||!RUN.test(config.run)||!/^[0-9a-f]{64}$/.test(runToken))throw Error("invalid worker envelope");
    const data=Buffer.from(JSON.stringify({config,token:runToken}));
