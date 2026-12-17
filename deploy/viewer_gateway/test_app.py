@@ -128,6 +128,28 @@ def test_someone_else_with_a_role_is_refused():
     assert client.get("/ui/api/runs").status_code == 403 and seen == []
 
 
+PARTNER = "403871090998304697"
+
+
+def make_two():
+    app = gateway.create_app(public_url="https://symphony.example", viewer_subject=f"{OWNER}, {PARTNER}", ui_token=TOKEN,
+                             source=Source(True), transport=controller(lambda r: httpx.Response(200, json={"ok": True})), secure=False)
+    return TestClient(app)
+
+
+def test_every_named_viewer_may_look_and_nobody_else():
+    for subject, status in ((OWNER, 200), (PARTNER, 200), ("1", 403)):
+        client = make_two()
+        sign_in(client, subject=subject)
+        assert client.get("/ui/api/runs").status_code == status
+
+
+def test_a_bad_entry_in_the_viewer_list_is_refused():
+    for bad in (f"{OWNER},", f"{OWNER},abc", ""):
+        with pytest.raises(ValueError):
+            gateway.create_app(public_url="https://symphony.example", viewer_subject=bad, ui_token=TOKEN, source=Source(True))
+
+
 def test_a_session_without_the_role_is_no_session():
     client, seen, _ = make()
     sign_in(client, roles=())
