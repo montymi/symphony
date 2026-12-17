@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {vercelWorker} from "./vercel-launcher.mjs";
-import {githubWriter} from "./github-writer.mjs";
+import {githubWriter,branchFor} from "./github-writer.mjs";
 
 const run="sesh-"+"a".repeat(64), commit="b".repeat(40), tree="c".repeat(40), blob="d".repeat(40);
 const broker="https://symphony.montymi.com";
 const config={broker,run,repo:"montymi/sesh",commit,task:"Edit a.py",files:["a.py"]};
-const args={repo:{name:config.repo,commit},claim:{service:"symphony",id:30,ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()},run,replacements:{"a.py":"x=2\n"}};
+const args={repo:{name:config.repo,commit},claim:{service:"symphony",id:30,ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()},run,title:"Expose authorized ticket editing!",replacements:{"a.py":"x=2\n"}};
 
 test("launcher supplies only the run credential to the worker, and restricts egress",async()=>{
  let createOptions, files, command;
@@ -46,7 +46,7 @@ function gitMock(newFile=false){
   else if(path==="/git/blobs/"+blob)data={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
   else if(path==="/git/trees"&&method==="POST"){assert.deepEqual(body,{base_tree:tree,tree:[{path:newFile?"migration.py":"a.py",mode:"100644",type:"blob",content:"x=2\n"}]});data={sha:proposed};}
   else if(path==="/git/commits"&&method==="POST"){assert.deepEqual(body.parents,[commit]);data={sha:head};}
-  else if(path==="/git/refs"&&method==="POST"){assert.equal(body.ref,"refs/heads/symphony/"+run);data={ref:body.ref,object:{sha:head}};}
+  else if(path==="/git/refs"&&method==="POST"){assert.equal(body.ref,"refs/heads/montymi/sesh/30/expose-authorized-ticket-editing");data={ref:body.ref,object:{sha:head}};}
   else if(path==="/pulls"&&method==="POST")data={number:7,html_url:"https://github.com/montymi/sesh/pull/7",head:{sha:head},base:{ref:"main"}};
   else throw Error("unexpected "+path);
   return new Response(JSON.stringify(data));
@@ -57,6 +57,18 @@ test("writer creates branch and PR with separate controller credentials",async()
  const {calls,fetcher}=gitMock(),write=githubWriter({token:"write",readToken:"read",files:["a.py"],fetcher});
  assert.equal(await write(args),"https://github.com/montymi/sesh/pull/7");
  assert.deepEqual(calls.filter(c=>c.method==="POST").map(c=>c.path),["/git/trees","/git/commits","/git/refs","/pulls"]);
+});
+test("branch is montymi/sesh/<ticket>/<slug> from the approved title, or refused",()=>{
+ assert.equal(branchFor(30,"Expose authorized ticket editing!"),"montymi/sesh/30/expose-authorized-ticket-editing");
+ assert.equal(branchFor(30,"  ../../Évil; rm -rf /  "),"montymi/sesh/30/evil-rm-rf");
+ assert.equal(branchFor(30,"!!!"),"montymi/sesh/30/change");
+ assert.match(branchFor(30,"x".repeat(200)),/^montymi\/sesh\/30\/x{40}$/);
+ for(const [id,title] of [[0,"t"],[-1,"t"],[1.5,"t"],["30","t"],[30,""],[30,"   "],[30,undefined],[30,7]])assert.throws(()=>branchFor(id,title),/branch binding refused/);
+});
+test("writer refuses a missing title before any GitHub call",async()=>{
+ const {calls,fetcher}=gitMock(),write=githubWriter({token:"write",readToken:"read",files:["a.py"],fetcher});
+ await assert.rejects(write({...args,title:""}),/branch binding refused/);
+ assert.equal(calls.length,0);
 });
 test("writer refuses out-of-scope changes, stale claims and no-op replacements",async()=>{
  const {calls,fetcher}=gitMock(),write=githubWriter({token:"write",readToken:"read",files:["a.py"],fetcher});
