@@ -199,7 +199,9 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     secure: bool = True,
 ) -> FastAPI:
-    if not re.fullmatch(r"[0-9a-f]{64}", ui_token) or not re.fullmatch(r"[0-9]{1,30}", viewer_subject):
+    # One subject, or several separated by commas: everyone the operator named may look, nobody else.
+    viewers = [part.strip() for part in viewer_subject.split(",")]
+    if not re.fullmatch(r"[0-9a-f]{64}", ui_token) or not all(re.fullmatch(r"[0-9]{1,30}", v) for v in viewers):
         raise ValueError("invalid viewer configuration")
     store = MemorySessions()
     sessions = BrowserSessions(
@@ -212,10 +214,13 @@ def create_app(
     )
 
     def who(request: Request) -> tuple[bool, bool]:
-        """(signed in, may look): signed in through authkit, which holds the role here, and the one subject the operator
+        """(signed in, may look): signed in through authkit, which holds the role here, and one of the subjects the operator
         named. Blocking (it may fetch the sign-in configuration or renew roles), so it never runs on the event loop."""
         subject = sessions.signed_in(request)
-        return subject is not None, subject is not None and hmac.compare_digest(subject.encode(), viewer_subject.encode())
+        if subject is None:
+            return False, False
+        matches = [hmac.compare_digest(subject.encode(), v.encode()) for v in viewers]  # no early exit
+        return True, any(matches)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store

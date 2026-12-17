@@ -78,7 +78,7 @@ Three parts, so that no browser ever holds a credential that reads runs:
 
 | Part | Does |
 |---|---|
-| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), refuses anyone but `SYMPHONY_VIEWER_SUBJECT`, serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, a one-verb grammar (`runs`, read) and `kits.json`. There is no `run`, so nothing can be done through Connect. |
+| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), refuses anyone but the subjects in `SYMPHONY_VIEWER_SUBJECT` (one, or several separated by commas), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, a one-verb grammar (`runs`, read) and `kits.json`. There is no `run`, so nothing can be done through Connect. |
 | `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
 | `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
 
@@ -86,7 +86,7 @@ The page writes every value with `textContent`, under a CSP of `default-src 'non
 
 **Turning it on, by hand.** Make the app in Styx as a PKCE public client with no secret (redirect `https://symphony.montymi.com/api/auth/callback`), give the viewer's account the `player` role on its project, then set `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_PROJECT_ID` and (for the players organization) `AUTH_ORG_ID`: ids, not secrets, all or none. With those the gateway needs no catalog entry and no `AUTH_NETWORK_KEY`.
 
-**Turning it on, through Charon.** Admit the app (a private catalog entry, so Charon creates its Styx project and PKCE client, and the owner gets `admin` on it), then set `SYMPHONY_UI_TOKEN` (64 hex, shared by the gateway and the controller), `AUTH_STATE_SECRET` (64 hex), `SYMPHONY_VIEWER_SUBJECT` (the person's Styx subject) and `AUTH_NETWORK_KEY` (Charon's public network key). Until all four are set the gateway does not start (`SESH_VIEWER off` in the log). Once admitted, the gateway reads its client and project ids from Charon, signed against the pinned key, and opens by itself; until then it refuses everyone.
+**Turning it on, through Charon.** Admit the app (a private catalog entry, so Charon creates its Styx project and PKCE client, and the owner gets `admin` on it), then set `SYMPHONY_UI_TOKEN` (64 hex, shared by the gateway and the controller), `AUTH_STATE_SECRET` (64 hex), `SYMPHONY_VIEWER_SUBJECT` (the Styx subject of each person who may look, separated by commas) and `AUTH_NETWORK_KEY` (Charon's public network key). Until all four are set the gateway does not start (`SESH_VIEWER off` in the log). Once admitted, the gateway reads its client and project ids from Charon, signed against the pinned key, and opens by itself; until then it refuses everyone.
 
 The gateway's packages are in `deploy/viewer_gateway/requirements.lock`, with hashes, installed into `/opt/viewer` in the image. Regenerate it from `requirements.in` with `pip-compile --generate-hashes --allow-unsafe --strip-extras`; run its tests with `pytest deploy/viewer_gateway`.
 
