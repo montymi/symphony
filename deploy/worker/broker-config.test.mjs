@@ -25,3 +25,13 @@ test("explicit configuration requires fixed provider and independently supplied 
  assert.equal(typeof p.readFile,"function");
  assert.equal(typeof p.infer,"function");
 });
+
+test("the cached-input rate is optional, positive and never above the input rate; the settle switch is on, off or unset",()=>{
+ const store={reserveSpend(){},settleSpend(){}};
+ for(const ok of [{},{SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:"100000"},{SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:"1000000"},
+   {SYMPHONY_SPEND_SETTLE:"on"},{SYMPHONY_SPEND_SETTLE:"off"}])assert.equal(configuredProviders(store,{...env,...ok}).mode,"configured");
+ for(const bad of [{SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:"0"},{SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:"1000001"},
+   {SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:"abc"},{SYMPHONY_MARATHON_CACHED_INPUT_MICRODOLLARS_PER_MILLION:""},
+   {SYMPHONY_SPEND_SETTLE:"yes"},{SYMPHONY_SPEND_SETTLE:""},{SYMPHONY_SPEND_SETTLE:"OFF"},{SYMPHONY_SPEND_SETTLE:"1"}])
+  assert.throws(()=>configuredProviders(store,{...env,...bad}),/./,JSON.stringify(bad));
+});
