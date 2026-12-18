@@ -75,7 +75,7 @@ test("ready notification: live re-read, durable nonce claim, run, PR, submit, lo
  assert.equal(k.eng.claims[0].nonce,k.store.getPreclaim(30,1).nonce);
  assert.equal(k.eng.submits.length,1);assert.equal(k.eng.submits[0].pr,PR);
  assert.equal(k.store.unresolved().length,0);
- assert.deepEqual(k.logs,["SESH_DISPATCH submitted"]);
+ assert.deepEqual(k.logs,["SESH_DISPATCH submitted ticket=30 rev=1"]);
  // Sesh moved the ticket on; a repeat wake-up is a no-op and never a second PR.
  k.eng.status="review";
  assert.deepEqual(await finish(await d.handle(payload)),{outcome:"not_ready"});
@@ -269,7 +269,7 @@ test("a failed run whose claim is provably unused gives the claim back and frees
  assert.equal(k.releases[0].reason,"worker_patch_budget");
  assert.deepEqual(Object.keys(k.releases[0].claim).sort(),["claim_id","expires_at","id","nonce","ready_revision","service","text_hash"]);
  assert.equal(k.releases[0].claim.nonce,k.store.getPreclaim(30,1).nonce);   // the claim this run made, no other
- assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget claim_released"]);
+ assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget claim_released ticket=30 rev=1"]);
  assert.equal(k.store.unresolved().length,0);
  // the lock is free: the next approval (a new revision) is accepted, not refused as locked_other
  k.eng.status="ready";k.eng.revision=2;k.eng.claimedNonce=null;
@@ -280,7 +280,7 @@ test("without sesh.release@1 in the policy a failed run keeps its claim and its 
  const k=setup(t);failingWorker(k,"worker_patch_budget");withRelease(k);
  assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"worker_patch_budget",retained:true});
  assert.equal(k.releases.length,0);
- assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget lock_retained"]);
+ assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_patch_budget lock_retained ticket=30 rev=1"]);
 });
 
 test("a release Sesh does not confirm, or that fails, keeps the lock",async t=>{
@@ -288,7 +288,7 @@ test("a release Sesh does not confirm, or that fails, keeps the lock",async t=>{
   grantRelease(t);const k=setup(t);failingWorker(k,"worker_failed");withRelease(k,answer);
   assert.deepEqual(await finish(await k.make().handle(payload)),{outcome:"failed",code:"worker_failed",retained:true});
   assert.equal(k.releases.length,1);
-  assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_failed lock_retained"]);
+  assert.deepEqual(k.logs,["SESH_DISPATCH failed worker_failed lock_retained ticket=30 rev=1"]);
  }
 });
 
