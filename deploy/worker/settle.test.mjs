@@ -59,13 +59,23 @@ test("without a usable report the whole reservation stands",t=>{
 });
 
 test("a report below the floor is charged the floor: a guard against our own unit mistakes",t=>{
- const k=setup(t,10000);const op=k.reserve(1000);
+ const k=setup(t,10000000);const op=k.reserve(1000000);
  const row=k.store.settleSpend(op,{actual:5});
- assert.deepEqual([row.settlement,row.reason,row.charged_microdollars,row.refunded_microdollars],["settled","floor",1000*SETTLE_FLOOR_PERCENT/100,900]);
- assert.equal(SETTLE_FLOOR_PERCENT,10);
+ assert.deepEqual([row.settlement,row.reason,row.charged_microdollars,row.refunded_microdollars],["settled","floor",1000000*SETTLE_FLOOR_PERCENT/100,999000]);
+ assert.equal(SETTLE_FLOOR_PERCENT,0.1);
  // exactly at the floor is not floored
- assert.equal(k.store.settleSpend(k.reserve(1000),{actual:100}).reason,"");
- assert.equal(k.store.settleSpend(k.reserve(7),{actual:1}).charged_microdollars,1);   // ceil(0.7)=1: a call is never free
+ assert.equal(k.store.settleSpend(k.reserve(1000000),{actual:1000}).reason,"");
+ assert.equal(k.store.settleSpend(k.reserve(7),{actual:1}).charged_microdollars,1);   // ceil(0.007)=1: a call is never free
+});
+test("a call with a cached prompt is charged what it cost, not a share of the worst case",t=>{
+ // The last call of revision 9 of #30: 76,431 prompt tokens (75,776 cached), 147 completion, reserved 256,843.
+ const tariff={inputPerMillion:300000,outputPerMillion:1200000,cachedInputPerMillion:7000};
+ const actual=actualCost({prompt:76431,completion:147,total:76578,cached:75776},tariff);
+ assert.equal(actual,904);
+ const k=setup(t,10000000);const op=k.reserve(256843);
+ const row=k.store.settleSpend(op,{actual});
+ assert.deepEqual([row.settlement,row.reason,row.charged_microdollars],["settled","",904]);
+ assert.equal(row.refunded_microdollars,256843-904);
 });
 
 test("past its reservation a call is an overrun: debited as far as the budget goes, and the run is revoked",t=>{

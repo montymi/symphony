@@ -1,7 +1,7 @@
 import unittest
 import json
 from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
-                               ConfigError, Guard, MAX_REFUSALS, Proposal, ToolError, exit_code, validate_config)
+                               ConfigError, Guard, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -181,15 +181,39 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(g.call(lambda: None, "Recorded"), "Recorded")
         self.assertEqual(g.refused, 0)
 
-    def test_a_model_that_never_corrects_itself_is_stopped_with_the_tool_exit_code(self):
+    def test_a_model_that_repeats_the_same_refusal_is_stopped_with_the_tool_exit_code(self):
         def wrong():
             raise ToolError("old text not found in the file as it now is; read it again")
         g = Guard()
-        for _ in range(MAX_REFUSALS):
+        for _ in range(MAX_SAME_REFUSALS):
             self.assertTrue(g.call(wrong).startswith("Refused: "))
         with self.assertRaises(ToolError) as caught:
             g.call(wrong)
         self.assertEqual(exit_code(caught.exception), EXIT["tool"])
+
+    def test_different_refusals_and_a_success_between_are_not_a_loop(self):
+        def wrong(why):
+            def f():
+                raise ToolError(why)
+            return f
+        g = Guard()
+        for _ in range(3):                              # many refusals, but the kind changes, or something worked
+            for _ in range(MAX_SAME_REFUSALS):
+                self.assertTrue(g.call(wrong("old text not found in the file as it now is; read it")).startswith("Refused"))
+            self.assertEqual(g.call(lambda: "ok"), "ok")  # a success ends the streak
+            self.assertTrue(g.call(wrong("file outside scope; only approved paths")).startswith("Refused"))
+        self.assertGreater(g.refused, MAX_SAME_REFUSALS * 2)   # well past the same-kind limit, and still going
+
+    def test_the_same_kind_about_different_files_is_still_the_same_loop(self):
+        g = Guard()
+        def guess(n):
+            def f():
+                raise ToolError("file outside scope; only existing approved paths may be read: m%d.py" % n)
+            return f
+        for i in range(MAX_SAME_REFUSALS):
+            g.call(guess(i))
+        with self.assertRaises(ToolError):
+            g.call(guess(99))
 
     def test_an_error_that_is_not_a_refusal_still_ends_the_run(self):
         class BrokerDown(Exception):

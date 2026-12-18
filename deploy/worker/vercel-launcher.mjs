@@ -10,6 +10,29 @@ const MAX=65536;
 export const WORKER_EXIT=Object.freeze({2:"worker_config_invalid",3:"worker_envelope_invalid",4:"worker_import_failed",
  5:"worker_broker_refused",6:"worker_broker_error",7:"worker_broker_unreachable",8:"worker_tool_refused",
  9:"worker_patch_budget",10:"worker_agent_failed",11:"worker_result_too_large"});
+// The wait for a worker is one long request. A dropped connection (a proxy, a reset, the provider restarting) must not
+// end a healthy run, so a waited-for command is started detached and waited for again, up to POLL_RETRIES times in a
+// row, and a failure says what kind it was by a fixed word, never by the provider's message.
+const POLL_RETRIES=20,POLL_BACKOFF_MS=3000;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+export function transportDetail(e){
+ const text=`${e?.name??""} ${e?.code??""} ${e?.message??""}`;
+ const status=Number(e?.response?.status??e?.status);
+ if(/timeout|timed out|ETIMEDOUT|AbortError/i.test(text))return "timeout";
+ if(/ECONN|EPIPE|socket|fetch failed|terminated|stream|network|ConnectionError/i.test(text))return "connection";
+ if(status>=500)return "provider_error";
+ if(status>=400)return "provider_refused";
+ return "unknown";
+}
+async function finish(started,{retries=POLL_RETRIES,backoff=POLL_BACKOFF_MS,wait=sleep}={}){
+ if(typeof started?.exitCode==="number")return started;
+ let failures=0;
+ for(;;){
+  try{return await started.wait();}
+  catch(e){if(++failures>retries)throw e;await wait(backoff);}
+ }
+}
+export {finish as waitForWorker};
 const wrapper=String.raw`
 import os, resource, subprocess, sys, tempfile
 from pathlib import Path
@@ -53,7 +76,9 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
    if(data.length>MAX)throw Error("worker envelope too large");
    const code=workerSource??await readFile(new URL("./deepagents_worker.py",import.meta.url));
    await vm.writeFiles([{path:"symphony-worker.py",content:Buffer.from(code)},{path:"symphony-envelope.json",content:data}]);
-   const r=await vm.runCommand({cmd:"python3",args:["-I","-c",wrapper]});
+   let r;
+   try{r=await finish(await vm.runCommand({cmd:"python3",args:["-I","-c",wrapper],detached:true}));}
+   catch(e){const err=Error("worker transport failed");err.code="worker_failed";err.detail=transportDetail(e);throw err;}
    if(r.exitCode!==0){const e=Error("worker failed");e.code=WORKER_EXIT[r.exitCode]??"worker_failed";throw e;}
    const output=await r.stdout();
    if(typeof output!=="string"||Buffer.byteLength(output)>MAX)throw Error("worker output too large");

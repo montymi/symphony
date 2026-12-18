@@ -159,27 +159,42 @@ def validate_config(config):
         raise ConfigError("duplicate file scope")
     return config
 
-# How many refused tool calls one run tolerates before it gives up. A refusal is answered to the model so it can
-# correct itself (an ambiguous `old` text, a file it has not read); this stops a model that never does.
-MAX_REFUSALS = 40
+# How many refused tool calls one run tolerates. A refusal is answered to the model so it can correct itself (an
+# ambiguous `old` text, a file it has not read). What ends a run is a loop: the same kind of refusal again and again
+# with nothing in between that worked. Different mistakes, or the same one after something succeeded, are not a loop.
+# MAX_REFUSALS is only a backstop for a run that fails in many different ways.
+MAX_SAME_REFUSALS = 6
+MAX_REFUSALS = 100
+
+
+def refusal_kind(error):
+    """The part of a refusal's reason that does not depend on which file or text it was about."""
+    return str(error).split(";")[0][:48]
 
 
 class Guard:
     """Turns a refused tool call into a reply the model can read and act on. A raised exception does not reach the
     model: the agent framework ends the run with it, so one wrong guess at some text would end everything."""
 
-    def __init__(self, limit=MAX_REFUSALS):
+    def __init__(self, limit=MAX_REFUSALS, same=MAX_SAME_REFUSALS):
         self.limit = limit
+        self.same = same
         self.refused = 0
+        self.streak = 0
+        self.last = None
 
     def call(self, action, done=None):
         try:
             value = action()
         except ToolError as error:
             self.refused += 1
-            if self.refused > self.limit:
+            kind = refusal_kind(error)
+            self.streak = self.streak + 1 if kind == self.last else 1
+            self.last = kind
+            if self.streak > self.same or self.refused > self.limit:
                 raise ToolError("too many refused tool calls") from error
             return "Refused: " + str(error)
+        self.streak, self.last = 0, None
         return value if done is None else done
 
 
