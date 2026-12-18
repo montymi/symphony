@@ -42,7 +42,7 @@ jobs:
           working_directory: elixir
 
       - name: Install Zig
-        run: mise install zig@0.15.2
+        run: mise install zig@0.16.0
 
       - name: Install xz
         run: sudo apt-get update && sudo apt-get install -y xz-utils
@@ -70,7 +70,7 @@ jobs:
           sed -i -E 's/(version: "[^"]+)"/\1-nightly"/' mix.exs
 
       - name: Build Burrito executable
-        run: BURRITO_TARGET=${{ matrix.target }} MIX_ENV=prod mise exec zig@0.15.2 -- mix release symphony --overwrite
+        run: BURRITO_TARGET=${{ matrix.target }} MIX_ENV=prod mise exec zig@0.16.0 -- mix release symphony --overwrite
 
       - name: Stage release assets
         env:
