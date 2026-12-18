@@ -286,6 +286,23 @@ def create_app(
     def the_check(q: str = "") -> dict[str, Any]:
         return check_sentence(q[:200])
 
+    @app.post("/styx/check")
+    async def preview(request: Request) -> JSONResponse:
+        """Parse a private sentence without fetching a run or consulting credentials."""
+        headers = {"Cache-Control": "no-store"}
+        media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if request.query_params or media != "application/json":
+            return JSONResponse({"error": "Send a JSON body without query parameters."}, 400, headers)
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict) or set(body) != {"q"} or not isinstance(body["q"], str):
+            return JSONResponse({"error": "Send one text field named q."}, 400, headers)
+        if len(body["q"]) > 200:
+            return JSONResponse({"error": "Sentence too long."}, 413, headers)
+        return JSONResponse(check_sentence(body["q"]), headers=headers)
+
     # ---- the language, run: a gateway's access token with the player role, never a browser cookie ----
     reader = httpx.Client(base_url=controller_url, transport=sync_transport, timeout=10, follow_redirects=False)
     guards: dict[int, Any] = {}

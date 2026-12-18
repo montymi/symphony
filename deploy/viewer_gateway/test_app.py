@@ -68,6 +68,35 @@ def test_card_and_grammar_say_what_charon_reads():
         assert client.get("/styx/check", params={"q": bad}).json()["ok"] is False, bad
 
 
+def test_body_previews_only_parse_and_do_not_consult_the_controller(caplog):
+    def no_controller(_):
+        pytest.fail("A preview must not read a run")
+
+    source = Source(False)
+    app = gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN, source=source,
+                             transport=controller(no_controller), sync_transport=controller(no_controller), secure=False)
+    client = TestClient(app)
+    marker = "synthetic-private-run"
+    for sentence in ("runs", f"usage {RUN}", f"events {RUN}", "run " + marker, ""):
+        response = client.post("/styx/check", json={"q": sentence})
+        assert response.status_code == 200
+        assert response.json() == gateway.check_sentence(sentence)
+        assert not response.request.url.query
+        assert response.headers["cache-control"] == "no-store"
+    assert marker not in caplog.text
+
+
+def test_body_preview_refuses_ambiguous_and_oversized_input():
+    client, _, _ = make()
+    for body in ({}, {"q": 1}, {"q": "runs", "dry": True}, ["runs"]):
+        response = client.post("/styx/check", json=body)
+        assert response.status_code == 400
+        assert response.headers["cache-control"] == "no-store"
+    assert client.post("/styx/check?q=old", json={"q": "runs"}).status_code == 400
+    assert client.post("/styx/check", content=b"invalid").status_code == 400
+    assert client.post("/styx/check", json={"q": "x" * 201}).status_code == 413
+
+
 def test_kits_document_is_public():
     client, _, _ = make()
     assert client.get("/.well-known/montymi/kits.json").json()["montymi"] == 1
