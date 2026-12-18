@@ -53,6 +53,7 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
    const worker=vercelWorker({Sandbox,token:c.token,teamId:c.teamId,projectId:c.projectId,snapshotId:c.snapshotId,broker:c.broker});
    const write=githubWriter({token:c.write,readToken:c.read,repo:scope.repo.name,files:[...scope.files],newFiles:[...scope.newFiles],...(fetcher?{fetcher}:{})});
    const allowed=new Set([...scope.files,...scope.newFiles]);
+   const sameList=(received,approved)=>Array.isArray(received)&&received.length===approved.length&&received.every((p,i)=>p===approved[i]);
    // The controller's own read of an admitted existing file at the pinned commit, to apply the worker's edits to.
    const reader=githubReader({token:c.read,repo:scope.repo.name,commit:scope.repo.commit,...(fetcher?{fetcher}:{})});
    const existing=new Set(scope.files);
@@ -65,7 +66,7 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
     // Only the fixed run envelope keys can reach the sandbox, and only for this admitted scope.
     launch:async(vm,{config,token}={})=>{
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
-        config.readMode!==scope.readMode||!Array.isArray(config.files)||!config.files.every(p=>allowed.has(p)))throw Error("launch outside admitted scope");
+        config.readMode!==scope.readMode||!sameList(config.files,scope.files)||!sameList(config.newFiles??[],scope.newFiles))throw Error("launch outside admitted scope");
      return worker.launch(vm,{config,token});
     },
     // Writes are bound to the admitted repo, pinned commit and file scope; anything else is refused before any GitHub call.
