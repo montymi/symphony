@@ -92,7 +92,7 @@ def test_page_is_served_with_a_strict_csp():
     r = client.get("/ui")
     assert r.status_code == 200 and "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
-    assert client.get("/ui/ui.js").status_code == 200 and client.get("/ui/ui.css").status_code == 200
+    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ui.css", "theme.js", "palettes.js"))
 
 
 def test_the_owner_sees_data_through_the_internal_token_only():

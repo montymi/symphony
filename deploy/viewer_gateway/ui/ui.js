@@ -22,30 +22,54 @@
   }
   function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; $("signout-form").hidden = false; }
 
+  // Tickets are albums, runs are tracks. The cover is a gradient from the ticket number: drawn, not fetched.
+  const hue = (id) => (Number(id) * 47) % 360;
+  let expanded = null;
   async function loadRuns() {
     try {
       const { runs } = await get("/ui/api/runs");
       showViewer(); link("connected", true);
       const nav = $("runs"); nav.replaceChildren();
       if (!runs.length) nav.append(el("p", "empty", "No runs yet."));
-      for (const r of runs) {
-        const b = el("button", "run-item" + (r.name === current ? " active" : ""));
-        b.type = "button";
-        b.append(el("span", "t", "#" + r.ticket_id + " rev " + r.revision), el("span", "s st-" + String(r.state).replace(/[^a-z]/g, ""), r.state),
-          el("span", "m", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " spent · " + (r.remaining_microdollars == null ? "no budget" : usd(r.remaining_microdollars) + " left")));
-        b.addEventListener("click", () => open(r.name));
-        nav.append(b);
+      const albums = new Map();
+      for (const r of runs) { if (!albums.has(r.ticket_id)) albums.set(r.ticket_id, []); albums.get(r.ticket_id).push(r); }
+      if (expanded === null && runs.length) expanded = runs[0].ticket_id;
+      for (const [ticket, tracks] of albums) {
+        tracks.sort((x, y) => y.updated_at - x.updated_at);
+        const open_ = ticket === expanded;
+        const card = el("section", "album" + (open_ ? " open" : ""));
+        const head = el("button", "sleeve"); head.type = "button"; head.setAttribute("aria-expanded", String(open_));
+        const cover = el("span", "cover", "#" + ticket); cover.style.setProperty("--h", String(hue(ticket)));
+        const spent = tracks.reduce((n, t) => n + Number(t.charged_microdollars ?? 0), 0);
+        const running = tracks.some((t) => t.state === "running" || t.state === "starting");
+        head.append(cover, el("span", "a-title", "Ticket " + ticket), el("span", "a-sub", tracks.length + (tracks.length === 1 ? " track" : " tracks") + " · " + usd(spent) + (running ? " · playing" : "")));
+        head.addEventListener("click", () => { expanded = expanded === ticket ? null : ticket; loadRunsNow(); });
+        card.append(head);
+        if (open_) {
+          const list = el("ol", "tracks");
+          tracks.forEach((r, i) => {
+            const li = el("li"); const b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button";
+            b.append(el("span", "t", (i + 1) + ". rev " + r.revision), el("span", "s st-" + String(r.state).replace(/[^a-z]/g, ""), r.state),
+              el("span", "m", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " spent · " + (r.remaining_microdollars == null ? "no budget" : usd(r.remaining_microdollars) + " left")));
+            b.addEventListener("click", () => open(r.name, true));
+            li.append(b); list.append(li);
+          });
+          card.append(list);
+        }
+        nav.append(card);
       }
       if (!current && runs.length) open(runs[0].name);
     } catch (e) { if (e.message !== "auth") link("unavailable", false); }
     runsTimer = setTimeout(loadRuns, 10000);
   }
+  function loadRunsNow() { clearTimeout(runsTimer); loadRuns(); }
 
-  async function open(name) {
+  async function open(name, byTap) {
     current = name; last = 0; clearTimeout(timer);
     const pane = $("run"); pane.replaceChildren(el("p", "empty", "Loading…"));
     for (const b of document.querySelectorAll(".run-item")) b.classList.remove("active");
     await refresh(true);
+    if (byTap && window.matchMedia && window.matchMedia("(max-width:899px)").matches) pane.scrollIntoView({ block: "start" });
   }
 
   async function refresh(first) {
@@ -55,7 +79,7 @@
       const [meta, usage, ev] = await Promise.all([get(`/ui/api/runs/${name}`), get(`/ui/api/runs/${name}/usage`), get(`/ui/api/runs/${name}/events?after=${first ? 0 : last}&limit=200`)]);
       if (name !== current) return;
       const pane = $("run");
-      if (first) { pane.replaceChildren(el("h2", "", "#" + meta.run.ticket + " revision " + meta.run.revision), el("p", "state", meta.run.state), el("div", "", ""), el("h3", "", "Events"), el("ol", "events")); pane.children[2].id = "usage"; }
+      if (first) { pane.replaceChildren(el("h2", "", "#" + meta.run.ticket + " revision " + meta.run.revision), el("p", "state", meta.run.state), replayButton(name), el("div", "", ""), el("h3", "", "Events"), el("ol", "events")); pane.children[3].id = "usage"; }
       drawUsage($("usage"), usage);
       const list = pane.querySelector("ol.events");
       pane.querySelector(".state").textContent = meta.run.state;
@@ -63,6 +87,25 @@
       last = ev.last;
       timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : 3000);
     } catch (e) { if (e.message !== "auth") link("unavailable", false); timer = setTimeout(() => refresh(false), 8000); }
+  }
+
+  // Replay: fetch the whole trace, clear the list, and lay the events back down in order.
+  function replayButton(name) {
+    const b = el("button", "replay", "Replay"); b.type = "button";
+    b.addEventListener("click", async () => {
+      b.disabled = true; clearTimeout(timer);
+      try {
+        const all = []; let after = 0;
+        for (let i = 0; i < 40; i++) { const ev = await get(`/ui/api/runs/${name}/events?after=${after}&limit=200`); all.push(...ev.events); if (ev.events.length < 200) { after = ev.last; break; } after = ev.last; }
+        if (name !== current) return;
+        const list = $("run").querySelector("ol.events"); list.replaceChildren();
+        const quick = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        for (const e of all) { list.append(drawEvent(e)); if (!quick) await new Promise((r) => setTimeout(r, 160)); if (name !== current) return; }
+        last = after;
+      } catch (e) { if (e.message !== "auth") link("unavailable", false); }
+      finally { b.disabled = false; if (name === current) timer = setTimeout(() => refresh(false), 3000); }
+    });
+    return b;
   }
 
   function drawUsage(box, u) {
