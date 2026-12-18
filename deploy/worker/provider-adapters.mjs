@@ -2,6 +2,7 @@
 // Fixed upstream endpoints, no redirects, bounded responses, no retries.
 import {normalizeChat,chatBytes} from "./chat-contract.mjs";
 import {isRepo} from "./repo-policy.mjs";
+import {isDeniedPath} from "./scope-policy.mjs";
 const MAX=131072;
 // GitHub reads are small and quick; a model call may write a long reply, so it gets a larger bound and more time.
 const MODEL_MAX=1048576,MODEL_TIMEOUT_MS=280000;
@@ -47,6 +48,55 @@ export function githubReader({token,repo,commit,fetcher=fetch}){
   const bytes=Buffer.from(blob.content,"base64");
   if(bytes.length!==entry.size||bytes.includes(0))throw Error("not a text file");
   return new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+ };
+}
+// Controller-only, deliberately not wired into the worker broker yet. Its caller must first
+// verify a separate, signed discovery grant for this exact repository and base commit.
+// Directory metadata and source are read-only; neither operation creates a write authorization.
+const DISCOVERY_SEGMENT=/^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$/;
+const discoveryPath=p=>typeof p==="string"&&p.length>0&&p.length<=512&&
+  p.split("/").length<=20&&p.split("/").every(s=>DISCOVERY_SEGMENT.test(s)&&!s.endsWith("."))&&!isDeniedPath(p);
+export const MAX_DISCOVERY_ENTRIES=512;
+export function githubDiscovery({token,repo,commit,fetcher=fetch}){
+ if(typeof token!=="string"||!token||!isRepo(repo)||!shaPattern.test(commit))throw Error("invalid GitHub binding");
+ const headers={Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};
+ const root="https://api.github.com/repos/"+repo;
+ const get=path=>jsonResponse(fetcher,root+path,{headers});
+ const read=githubReader({token,repo,commit,fetcher});
+ return async op=>{
+  if(op?.repo!==repo||op?.commit!==commit)throw Error("repository scope refused");
+  if(op.kind==="repo.read"){
+   if(!discoveryPath(op.path))throw Error("discovery path refused");
+   return read(op);
+  }
+  if(op.kind!=="repo.list"||(op.path!=="."&&!discoveryPath(op.path)))throw Error("discovery path refused");
+  const head=await get("/git/commits/"+commit);
+  if(head.sha!==commit||!shaPattern.test(head.tree?.sha))throw Error("invalid commit");
+  let tree=head.tree.sha;
+  const treeAt=async sha=>{
+   const data=await get("/git/trees/"+sha);
+   if(data.sha!==sha||data.truncated||!Array.isArray(data.tree))throw Error("invalid tree");
+   return data.tree;
+  };
+  // Walk only immutable, real directories. No symlinks, gitlinks, ref guessing or Contents API.
+  if(op.path!==".")for(const part of op.path.split("/")){
+   const entry=(await treeAt(tree)).find(e=>e.path===part);
+   if(!entry||entry.type!=="tree"||entry.mode!=="040000"||!shaPattern.test(entry.sha))throw Error("not a directory");
+   tree=entry.sha;
+  }
+  const entries=[];
+  for(const e of await treeAt(tree)){
+   if(typeof e?.path!=="string"||e.path.includes("/")||!discoveryPath(op.path==="."?e.path:op.path+"/"+e.path)||!shaPattern.test(e.sha))continue;
+   if(e.type==="tree"&&e.mode==="040000")entries.push({name:e.path,type:"directory"});
+   else if(e.type==="blob"&&["100644","100755"].includes(e.mode)&&Number.isSafeInteger(e.size)&&e.size>=0&&e.size<=262144)
+    entries.push({name:e.path,type:"file",size:e.size});
+  }
+  // Fail rather than silently showing an incomplete directory or accepting an ambiguous tree.
+  if(entries.length>MAX_DISCOVERY_ENTRIES||new Set(entries.map(e=>e.name)).size!==entries.length)throw Error("directory listing refused");
+  entries.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+  const result=JSON.stringify({path:op.path,entries});
+  if(Buffer.byteLength(result)>65536)throw Error("directory listing refused");
+  return result;
  };
 }
 // Only an owner-approved fixed-price provider contract may be supplied.
