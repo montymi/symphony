@@ -1,4 +1,5 @@
 // Integration fixture only. Never deployed, no upstream credentials or actual repo.
+import "./use-test-policy.mjs";
 import {readFileSync} from "node:fs";
 import {openRunStore} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
@@ -9,7 +10,7 @@ const now=Date.now(),claim={service:"symphony",id:1,claim_id:1,ready_revision:1,
 const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
 const store=openRunStore(dir+"/runs.sqlite");
 store.reserve(plan,claim,now);store.mark("starting",plan.name,"reserved",now);store.mark("running",plan.name,"starting",now);
-const token=store.grantBroker(plan.name,{models:[model],maxOutputTokens:2048,totalUnits:500000,reads:1,calls:3},now);
+const token=store.grantBroker(plan.name,{models:[model],maxOutputTokens:2048,totalUnits:500000,reads:1,calls:3,files:["a.py"]},now);
 store.grantSpend(plan.name,1000000,now);
 let n=0,reads=0;
 const infer=subconsciousInference({token:"fixture",baseURL:"https://api.subconscious.dev/v1",model,
@@ -19,7 +20,7 @@ const infer=subconsciousInference({token:"fixture",baseURL:"https://api.subconsc
  if(body.model!==model||!body.tools.some(t=>t.function.name==="read_source")||body.stream!==false)throw Error("wire mismatch");
  if(i===1&&!body.messages.some(m=>m.role==="tool"&&m.content.includes("answer = 1")))throw Error("missing read result");
  if(i===2&&!body.messages.some(m=>m.role==="tool"&&m.content.includes("Recorded for controller review")))throw Error("missing proposal result");
- const call=i===0?["read_source",{path:"a.py"}]:i===1?["propose_replacement",{path:"a.py",content:"answer = 2\n"}]:null;
+ const call=i===0?["read_source",{path:"a.py"}]:i===1?["propose_edit",{path:"a.py",old:"answer = 1",new:"answer = 2"}]:null;
  const message=call?{role:"assistant",content:null,tool_calls:[{id:"call_"+i,type:"function",function:{name:call[0],arguments:JSON.stringify(call[1])}}]}:{role:"assistant",content:"Done"};
  return new Response(JSON.stringify({id:"fixture-"+i,object:"chat.completion",created:1,model,choices:[{index:0,message,finish_reason:call?"tool_calls":"stop"}],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}}));
  }});
