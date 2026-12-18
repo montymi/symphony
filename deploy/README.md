@@ -90,6 +90,11 @@ Three parts, so that no browser ever holds a credential that reads runs:
 | `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
 | `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
 
+Connect previews use `POST /styx/check` with `Content-Type: application/json` and one
+text field `q` of at most 200 characters. The public relay accepts up to 4096 bytes,
+omits credentials and rejects query parameters. The parser returns a non-cacheable
+reading and never contacts the controller. Existing GET clients remain compatible.
+
 The page writes every value with `textContent`, under a CSP of `default-src 'none'; script-src 'self'`.
 
 **Turning it on, by hand.** Make the app in Styx as a PKCE public client with no secret (redirect `https://symphony.montymi.com/api/auth/callback`), give the viewer's account the `player` role on its project, then set `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_PROJECT_ID` and (for the players organization) `AUTH_ORG_ID`: ids, not secrets, all or none. With those the gateway needs no catalog entry and no `AUTH_NETWORK_KEY`.

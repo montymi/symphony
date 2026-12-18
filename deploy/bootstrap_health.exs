@@ -64,6 +64,38 @@ defmodule StyxBootstrap.Health do
     _ -> send_resp(conn, 502, "Intake unavailable")
   end
 
+  @viewer_base "http://127.0.0.1:8090"
+  @preview_max 4_096
+
+  # A signed-out, parse-only preview. Match before the general POST clause below.
+  # Do not relay cookies, authorization, query parameters or arbitrary viewer paths.
+  def call(%Plug.Conn{method: "POST", request_path: "/styx/check"} = conn, _opts) do
+    conn = put_resp_header(conn, "cache-control", "no-store")
+
+    with :enabled <- if(viewer_up?(), do: :enabled, else: :disabled),
+         "" <- conn.query_string,
+         ["application/json"] <- get_req_header(conn, "content-type"),
+         :ok <- declared_size_ok(conn, @preview_max),
+         {:ok, body, conn} <- read_body(conn, length: @preview_max, read_length: @preview_max + 1, read_timeout: 5_000),
+         true <- byte_size(body) <= @preview_max do
+      case Req.post(@viewer_base <> "/styx/check", body: body, headers: [{"content-type", "application/json"}],
+             retry: false, redirect: false, decode_body: false, receive_timeout: 5_000, connect_options: [timeout: 1_000]) do
+        {:ok, %{status: status, body: reply}} when status in [200, 400, 413] and is_binary(reply) and byte_size(reply) <= 32_768 ->
+          conn |> put_resp_content_type("application/json") |> send_resp(status, reply)
+
+        _ -> send_resp(conn, 502, "Viewer unavailable")
+      end
+    else
+      :disabled -> send_resp(conn, 404, "Not found")
+      false -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
+      :too_large -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
+      {:more, _, conn} -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
+      _ -> send_resp(conn, 400, "Send JSON without query parameters")
+    end
+  rescue
+    _ -> send_resp(conn, 502, "Viewer unavailable")
+  end
+
   def call(%Plug.Conn{method: "POST", request_path: path} = conn, _opts) do
     if path == "/v1/operation" or Regex.match?(~r|^/runs/sesh-[0-9a-f]{64}/v1/chat/completions$|, path) do
       with "" <- conn.query_string,
@@ -95,7 +127,6 @@ defmodule StyxBootstrap.Health do
   # to Charon; this passes only its own routes to it over loopback, and nothing else. It holds no data and no
   # decision: the gateway checks the session before it asks the controller for anything. Off with the gateway
   # (no token, secret or viewer subject configured): 404, like any other path.
-  @viewer_base "http://127.0.0.1:8090"
   @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
   @viewer_relay ~w(content-type location set-cookie cache-control content-security-policy x-content-type-options referrer-policy cross-origin-resource-policy)
 
