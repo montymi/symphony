@@ -50,7 +50,7 @@ export function githubReader({token,repo,commit,fetcher=fetch}){
   return new TextDecoder("utf-8",{fatal:true}).decode(bytes);
  };
 }
-// Controller-only, deliberately not wired into the worker broker yet. Its caller must first
+// Controller-only; the broker calls it only after the durable grant authorizes the operation. The caller must first
 // verify a separate, signed discovery grant for this exact repository and base commit.
 // Directory metadata and source are read-only; neither operation creates a write authorization.
 export const MAX_DISCOVERY_ENTRIES=512;

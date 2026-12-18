@@ -45,7 +45,7 @@ test("a stop the provider does not confirm leaves the run stopping and the slot 
   assert.equal(store.get(plan.name).state,"stopping");
   assert.equal(store.canReleaseClaim(30,1),false);
   assert.equal(store.acquireDispatchLock({ticketId:31,revision:1,owner:"b".repeat(32)}).acquired,false);
-  assert.match(lines.join("\n"),/left .* stopping provider_down/);
+  assert.match(lines.join("\n"),/SESH_RECONCILE left stopping provider_down/);
   assert.doesNotMatch(lines.join("\n"),/secret-token/);
 });
 
@@ -80,7 +80,7 @@ test("without runtime credentials nothing is stopped or changed",async t=>{
   const out=await reconcileOnBoot({env:{},store,runs:store.unresolved(),log:l=>lines.push(l)});
   assert.equal(out.skipped,true);
   assert.equal(store.get(plan.name).state,"stopping");
-  assert.match(lines[0],/skipped runtime_not_configured runs=1/);
+  assert.equal(lines[0],"SESH_RECONCILE skipped runtime_not_configured");
   assert.deepEqual(await reconcileOnBoot({env:{},store,runs:[],log:quiet}),{stopped:0,left:0,released:0,skipped:false});
 });
 
@@ -98,4 +98,36 @@ test("vercelWorker.stop confirms a stop, treats an unknown sandbox as gone, and 
   await assert.rejects(failing.stop(NAME));
   await assert.rejects(ok.stop("not-a-run"));
   await assert.rejects(vercelWorker({...cfg,Sandbox:{create(){}}}).stop(NAME));
+});
+
+test("a provider stop that never answers is cut off, logged, and leaves the run stopping with its slot held",async t=>{
+  const {store,plan}=fixture(t,"stopping");
+  const lines=[];
+  const out=await reconcileOrphans({store,runs:store.unresolved(),stop:()=>new Promise(()=>{}),stopTimeoutMs:30,log:l=>lines.push(l)});
+  assert.deepEqual(out,{stopped:0,left:1,released:0});
+  assert.equal(store.get(plan.name).state,"stopping");
+  assert.match(lines.join("\n"),/SESH_RECONCILE begin n1/);
+  assert.match(lines.join("\n"),/SESH_RECONCILE left stopping stop_timeout/);
+});
+
+// The container's entrypoint (deploy/bootstrap_health.exs) forwards only controller lines of this shape to the service log
+// and drops the rest. Every line recovery prints must survive that filter, or it is silent in production.
+const RELAYED=/^SESH_[A-Z_]+( [a-z0-9_]+){0,4}$/;
+
+test("every line boot recovery prints passes the entrypoint's log filter",async t=>{
+  const lines=[];
+  const log=l=>lines.push(l);
+  {
+    const {store}=fixture(t,"stopping");
+    await reconcileOrphans({store,runs:store.unresolved(),stop:async()=>"stopped",log});
+  }
+  {
+    const {store}=fixture(t,"stopping");
+    await reconcileOrphans({store,runs:store.unresolved(),stop:async()=>{throw Object.assign(Error("x"),{code:"provider_down"});},log});
+    await reconcileOrphans({store,runs:store.unresolved(),stop:()=>new Promise(()=>{}),stopTimeoutMs:20,log});
+  }
+  await reconcileOnBoot({store:{},runs:[],log});
+  await reconcileOnBoot({env:{},store:{},runs:[{name:"x"}],log});
+  assert.ok(lines.length>=6,lines.join("\n"));
+  for(const l of lines)assert.match(l,RELAYED,l);
 });

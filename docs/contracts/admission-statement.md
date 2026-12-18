@@ -98,7 +98,7 @@ a scope that breaks a rule above, or whose recomputed hash differs from `file_sc
 
 ## Three levels of context and authority
 
-1. Ariadne preflight supplies the structural context and signed decision described above.
+1. Hades first checks Ariadne visibility, then, when entitled, obtains real structural context via the separately authorized `ariadne.context` capability at the exact repository and commit. Its answer includes actual bounded results of the five graph reads, not just their names. The context service restricts the graph view to the intersection of the initiating user, trusted service and target repository. Required integration failure refuses admission; explicit unavailable cases retain the source-verification requirement.
 2. When the owner explicitly approves repository discovery (`repository_discovery: true` on the Hades proposal), the signed scope carries `readMode:"repository"`. It permits bounded, metered directory enumeration and regular source reads from the exact repository and immutable base commit using the separate read credential. Denied paths, symlinks, submodules and repository escapes cannot be read. This mode is carried in the controller's durable broker grant; worker arguments and environment variables cannot enable it.
 3. Edits and proposed new files remain confined to the exact signed `files` and `newFiles` lists. Discovery never widens those lists, and existing approval, claim, submission and merge boundaries remain in force.
 
