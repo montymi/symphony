@@ -15,6 +15,7 @@ const sha=v=>createHash("sha256").update(v).digest();
 export const RELEASE_REASONS=Object.freeze(["worker_config_invalid","worker_envelope_invalid","worker_import_failed","worker_broker_refused",
  "worker_broker_error","worker_broker_unreachable","worker_tool_refused","worker_patch_budget","worker_agent_failed","worker_result_too_large",
  "worker_failed","validation_refused","proposal_invalid","dispatch_failed"]);
+const detailOf=e=>typeof e?.detail==="string"&&/^[a-z_]{1,24}$/.test(e.detail)?e.detail:undefined;
 const reasonOf=code=>RELEASE_REASONS.includes(code)?code:"dispatch_failed";
 // Giving a claim back is only ever attempted when the operator's policy lists the capability.
 const releaseGranted=()=>policy()?.service?.grants?.includes("sesh.release@1")===true;
@@ -64,12 +65,12 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
       store.canReleaseClaim(p.id,p.ready_revision)){
     try{released=(await client.releaseClaim({claim:receipt,reason:reasonOf(codeOf(e))}))===true;}catch{released=false;}
    }
-   if(released){store.releaseDispatchLock(lock);return {outcome:"failed",code:codeOf(e),retained:false,released:true};}
+   if(released){store.releaseDispatchLock(lock);return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),retained:false,released:true};}
    // Otherwise release only when provably nothing external happened. Every other failure keeps
    // the durable lock: operator reconciliation, never a second worker, claim or PR.
    const retained=recovered||claimState==="succeeded"||claimState==="uncertain"||store.hasRun(p.id,p.ready_revision);
    if(!retained)store.releaseDispatchLock(lock);
-   return {outcome:"failed",code:codeOf(e),retained};
+   return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),retained};
   }
  };
  return Object.freeze({
@@ -84,7 +85,7 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
    const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
     // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
-    try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),retained:r.retained===true,released:r.released===true});}catch{}
+    try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),retained:r.retained===true,released:r.released===true});}catch{}
     return r;});
    return {status:"accepted",done};
   }

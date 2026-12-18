@@ -1,7 +1,7 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {vercelWorker,WORKER_EXIT} from "./vercel-launcher.mjs";
+import {vercelWorker,WORKER_EXIT,waitForWorker,transportDetail} from "./vercel-launcher.mjs";
 import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
 import {githubWriter,branchFor} from "./github-writer.mjs";
 
@@ -121,4 +121,29 @@ test("writer creates only explicitly approved absent files and refuses overwrite
  await assert.rejects(bad(args),/already exists/);
  assert.equal(other.calls.filter(c=>c.method==="POST").length,0);
  assert.throws(()=>githubWriter({token:"write",readToken:"read",repo:"montymi/sesh",files:["a.py"],newFiles:["a.py"],fetcher}));
+});
+
+test("a dropped connection while waiting for the worker does not end the run, and a real failure says what kind",async()=>{
+ const done={exitCode:0,stdout:async()=>JSON.stringify({run,replacements:{}})};
+ let tries=0;
+ const flaky={wait:async()=>{if(++tries<3)throw Object.assign(Error("fetch failed"),{code:"ECONNRESET"});return done}};
+ assert.equal(await waitForWorker(flaky,{backoff:0,wait:async()=>{}}),done);
+ assert.equal(tries,3);
+ const dead={wait:async()=>{throw Object.assign(Error("socket hang up"),{code:"ECONNRESET"})}};
+ await assert.rejects(waitForWorker(dead,{retries:2,backoff:0,wait:async()=>{}}),/socket hang up/);
+ assert.equal(await waitForWorker(done),done);          // an already finished command is not waited for
+ assert.deepEqual(["timeout","connection","provider_error","provider_refused","unknown"],[
+  transportDetail(Object.assign(Error("x"),{name:"TimeoutError"})),transportDetail(Error("fetch failed")),
+  transportDetail({status:502}),transportDetail({response:{status:403}}),transportDetail(Error("odd"))]);
+});
+test("the worker is started detached, and a transport failure is a fixed code and detail with no provider text",async()=>{
+ const adapter=vercelWorker({Sandbox:{create:async()=>{}},token:"t",teamId:"t",projectId:"p",snapshotId:"snap_test",broker:"https://symphony.montymi.com",workerSource:"x"});
+ let command;
+ const vm={writeFiles:async()=>{},runCommand:async c=>{command=c;return {exitCode:0,stdout:async()=>JSON.stringify({run,replacements:{}})}}};
+ await adapter.launch(vm,{config,token:"f".repeat(64)});
+ assert.equal(command.detached,true);
+ const broken={writeFiles:async()=>{},runCommand:async()=>{throw Object.assign(Error("secret-looking provider text"),{name:"TimeoutError"})}};
+ const e=await adapter.launch(broken,{config,token:"f".repeat(64)}).catch(x=>x);
+ assert.deepEqual([e.code,e.detail],["worker_failed","timeout"]);
+ assert.ok(!String(e.message).includes("secret"));
 });

@@ -21,8 +21,10 @@ const transitions = {
 // What a run's trace may hold: events and bytes per run, and how long events are kept.
 // A call settled to a reported cost below this share of its reservation is charged this share: a guard against OUR
 // parsing mistakes (a unit mix-up would otherwise refund nearly everything). It is not a defence against a provider
-// that misreports, which the ledger can only mirror.
-export const SETTLE_FLOOR_PERCENT = 10;
+// that misreports, which the ledger can only mirror. The reservation prices the worst case (every output token the
+// grant allows), so a call that costs a few hundred times less than that is normal, most of all with a cached prompt:
+// the floor is a tenth of one percent, which still catches a thousandfold mistake and no longer decides the charge.
+export const SETTLE_FLOOR_PERCENT = 0.1;
 export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_KEEP_MS = 14 * 24 * 3600 * 1000;
 export function openRunStore(path) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
