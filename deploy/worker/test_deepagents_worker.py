@@ -1,7 +1,7 @@
 import unittest
 import json
 from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
-                               ConfigError, Guard, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, ToolError, exit_code, validate_config)
+                               ConfigError, Guard, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -338,3 +338,24 @@ class DiscoveryTest(unittest.TestCase):
             p.edit("context.py", "read", "write")
         with self.assertRaises(ToolError):
             p.new_file("context.py", "write")
+
+
+class FailureNameTest(unittest.TestCase):
+    """The worker says what kind of connection failure ended it, by class name only."""
+
+    def test_a_transport_error_is_named_and_a_refusal_or_an_odd_error_is_not(self):
+        class RemoteProtocolError(Exception):
+            pass
+        class ReadTimeout(Exception):
+            pass
+        self.assertEqual(failure_name(RemoteProtocolError("Server disconnected: secret-looking text")), "RemoteProtocolError")
+        wrapped = RuntimeError("agent failed")
+        wrapped.__cause__ = ReadTimeout("slow")
+        self.assertEqual(failure_name(wrapped), "ReadTimeout")          # found through the cause chain
+        self.assertEqual(failure_name(ToolError("too many refused tool calls")), "")
+        self.assertEqual(failure_name(ValueError("anything")), "")
+
+    def test_the_name_never_carries_the_message(self):
+        class ConnectError(Exception):
+            pass
+        self.assertNotIn("password", failure_name(ConnectError("password=hunter2")))

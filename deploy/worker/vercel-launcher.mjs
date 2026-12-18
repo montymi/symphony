@@ -33,7 +33,7 @@ async function finish(started,{retries=POLL_RETRIES,backoff=POLL_BACKOFF_MS,wait
  }
 }
 export {finish as waitForWorker};
-const wrapper=String.raw`
+export const workerWrapper=String.raw`
 import os, resource, subprocess, sys, tempfile
 from pathlib import Path
 p=Path("symphony-envelope.json")
@@ -45,7 +45,11 @@ with tempfile.TemporaryFile() as out:
         resource.setrlimit(resource.RLIMIT_FSIZE,(65536,65536))
     r=subprocess.run([sys.executable,"symphony-worker.py"],input=data,stdout=out,stderr=subprocess.DEVNULL,preexec_fn=limit)
     if r.returncode == -25: sys.exit(11)  # SIGXFSZ: the result outgrew the file size limit
-    if r.returncode: sys.exit(r.returncode if 2 <= r.returncode <= 10 else 1)
+    if r.returncode:
+        if 2 <= r.returncode <= 10:
+            out.seek(0)
+            sys.stdout.write("".join(c for c in out.read(96).decode("ascii", "ignore") if c.isalpha() or c == "_")[:48])
+        sys.exit(r.returncode if 2 <= r.returncode <= 10 else 1)
     out.seek(0)
     result=out.read(65537)
     if len(result)>65536: sys.exit(11)
@@ -77,9 +81,14 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
    const code=workerSource??await readFile(new URL("./deepagents_worker.py",import.meta.url));
    await vm.writeFiles([{path:"symphony-worker.py",content:Buffer.from(code)},{path:"symphony-envelope.json",content:data}]);
    let r;
-   try{r=await finish(await vm.runCommand({cmd:"python3",args:["-I","-c",wrapper],detached:true}));}
+   try{r=await finish(await vm.runCommand({cmd:"python3",args:["-I","-c",workerWrapper],detached:true}));}
    catch(e){const err=Error("worker transport failed");err.code="worker_failed";err.detail=transportDetail(e);throw err;}
-   if(r.exitCode!==0){const e=Error("worker failed");e.code=WORKER_EXIT[r.exitCode]??"worker_failed";throw e;}
+   if(r.exitCode!==0){
+    const e=Error("worker failed");e.code=WORKER_EXIT[r.exitCode]??"worker_failed";
+    // The worker names the class of the error that ended it (letters only; never a message). Anything else is dropped.
+    try{const name=String(await r.stdout()).trim();if(/^[A-Za-z_]{1,48}$/.test(name))e.detail=name.toLowerCase().slice(0,24);}catch{}
+    throw e;
+   }
    const output=await r.stdout();
    if(typeof output!=="string"||Buffer.byteLength(output)>MAX)throw Error("worker output too large");
    try{return JSON.parse(output);}catch{throw Error("invalid worker output");}

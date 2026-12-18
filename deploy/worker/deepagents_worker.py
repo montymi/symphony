@@ -5,6 +5,7 @@ for approved new files. The controller applies the edits to the pinned commit's 
 the result and writes it; the worker never returns a whole existing file.
 """
 import json
+import time
 import os
 import re
 import sys
@@ -27,6 +28,9 @@ PRELOAD_BUDGET = 786432
 # A model call may write a long reply (the broker waits up to 295 s); a run reads many files and makes many
 # edits, each a model step and a tool step. The broker's call count, not this, is the real bound.
 MODEL_TIMEOUT_SECONDS = 290
+# A model call is about a cent, so a dropped connection is worth trying again; a refusal (4xx) is not retried.
+MODEL_RETRIES = 2
+OPERATION_RETRIES = 2
 RECURSION_LIMIT = 220
 MODEL = "subconscious/deepseek-v4.1-flash-marathon"
 
@@ -97,6 +101,24 @@ def _status(e):
             return code
     return None
 
+TRANSPORT_ERRORS = ("ConnectError", "ReadTimeout", "ConnectTimeout", "APIConnectionError", "APITimeoutError",
+                    "TransportError", "RemoteProtocolError", "WriteTimeout", "PoolTimeout", "ReadError", "WriteError",
+                    "CloseError", "NetworkError", "ProxyError")
+
+
+def failure_name(error):
+    """The class name of the error that decided the exit code, or "" when none did. A class name is a fixed label with
+    no message text in it, so it can be reported without risking a credential."""
+    seen = 0
+    while error is not None and seen < 8:
+        seen += 1
+        name = type(error).__name__
+        if name in TRANSPORT_ERRORS or _status(error) is not None:
+            return name
+        error = error.__cause__ or error.__context__
+    return ""
+
+
 def exit_code(error):
     """The fixed exit code for why the worker failed. Looks at the error and what caused it."""
     seen = 0
@@ -114,8 +136,7 @@ def exit_code(error):
         status = _status(error)
         if status is not None:
             return EXIT["broker_5xx"] if status >= 500 else EXIT["broker_4xx"]
-        if name in ("ConnectError", "ReadTimeout", "ConnectTimeout", "APIConnectionError", "APITimeoutError",
-                    "TransportError", "RemoteProtocolError", "WriteTimeout", "PoolTimeout"):
+        if name in TRANSPORT_ERRORS:
             return EXIT["broker_transport"]
         if name == "GraphRecursionError":
             return EXIT["agent"]
@@ -276,11 +297,18 @@ def run(config, token, *, transport=None, verify=True):
     context_cache = {}
     with httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport, verify=verify) as client:
         def operation(kind, path):
-            response = client.post(origin + "/v1/operation",
-                headers={"Authorization": "Bearer " + token},
-                json={"kind": kind, "runId": config["run"],
-                      "requestId": secrets.token_hex(16), "repo": config["repo"],
-                      "commit": config["commit"], "path": path})
+            for attempt in range(OPERATION_RETRIES + 1):
+                try:
+                    response = client.post(origin + "/v1/operation",
+                        headers={"Authorization": "Bearer " + token},
+                        json={"kind": kind, "runId": config["run"],
+                              "requestId": secrets.token_hex(16), "repo": config["repo"],
+                              "commit": config["commit"], "path": path})
+                    break
+                except httpx.TransportError:
+                    if attempt == OPERATION_RETRIES:
+                        raise
+                    time.sleep(1 + 2 * attempt)
             response.raise_for_status()
             result = response.json()["result"]
             if not isinstance(result, str) or len(result.encode()) > MAX_SOURCE:
@@ -339,7 +367,7 @@ def run(config, token, *, transport=None, verify=True):
 
         model = PatientChat(model=MODEL, api_key=token,
             base_url=origin + "/runs/" + config["run"] + "/v1",
-            max_tokens=config.get("maxOutputTokens", MAX_OUTPUT_TOKENS), max_retries=0, timeout=MODEL_TIMEOUT_SECONDS, streaming=False,
+            max_tokens=config.get("maxOutputTokens", MAX_OUTPUT_TOKENS), max_retries=MODEL_RETRIES, timeout=MODEL_TIMEOUT_SECONDS, streaming=False,
             use_responses_api=False, http_client=client, stream_usage=False, disabled_params={"parallel_tool_calls": None}, model_kwargs={})
         agent = create_deep_agent(model=model, tools=[read_source, propose_edit, propose_new_file]+([list_source] if discovery else []),
             system_prompt="Implement the approved task. The approved source files have already been read for you (see the read_source results above); use read_source "
@@ -383,6 +411,8 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
     except Exception as error:
         print("worker failed", file=sys.stderr)
+        # The launcher's wrapper keeps these (letters only) and the controller records them as the failure's detail.
+        print(failure_name(error))
         return exit_code(error)
     return 0
 

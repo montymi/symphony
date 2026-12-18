@@ -1,7 +1,11 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {vercelWorker,WORKER_EXIT,waitForWorker,transportDetail} from "./vercel-launcher.mjs";
+import {vercelWorker,WORKER_EXIT,waitForWorker,transportDetail,workerWrapper} from "./vercel-launcher.mjs";
+import {spawnSync} from "node:child_process";
+import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
 import {githubWriter,branchFor} from "./github-writer.mjs";
 
@@ -146,4 +150,27 @@ test("the worker is started detached, and a transport failure is a fixed code an
  const e=await adapter.launch(broken,{config,token:"f".repeat(64)}).catch(x=>x);
  assert.deepEqual([e.code,e.detail],["worker_failed","timeout"]);
  assert.ok(!String(e.message).includes("secret"));
+});
+
+test("the wrapper passes on the worker's error class, letters only, and nothing else",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"wrap-"));
+ try{
+  writeFileSync(join(dir,"symphony-envelope.json"),"{}");
+  writeFileSync(join(dir,"symphony-worker.py"),"import sys\nprint('RemoteProtocolError: secret=1 text')\nsys.exit(7)\n");
+  const r=spawnSync("python3",["-I","-c",workerWrapper],{cwd:dir,encoding:"utf8"});
+  assert.equal(r.status,7);
+  assert.equal(r.stdout,"RemoteProtocolErrorsecrettext");     // letters and underscores only: no space, colon, digit or equals
+  writeFileSync(join(dir,"symphony-envelope.json"),"{}");
+  writeFileSync(join(dir,"symphony-worker.py"),"import sys\nprint('{\"ok\":1}')\n");
+  const ok=spawnSync("python3",["-I","-c",workerWrapper],{cwd:dir,encoding:"utf8"});
+  assert.deepEqual([ok.status,ok.stdout.trim()],[0,'{"ok":1}']);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test("a failed worker's class name becomes the detail, and a message-looking stdout does not",async()=>{
+ const adapter=vercelWorker({Sandbox:{create:async()=>{}},token:"t",teamId:"t",projectId:"p",snapshotId:"snap_test",broker:"https://symphony.montymi.com",workerSource:"x"});
+ const run7=out=>({writeFiles:async()=>{},runCommand:async()=>({exitCode:7,stdout:async()=>out,stderr:async()=>"nope"})});
+ const e=await adapter.launch(run7("RemoteProtocolError"),{config,token:"f".repeat(64)}).catch(x=>x);
+ assert.deepEqual([e.code,e.detail],["worker_broker_unreachable","remoteprotocolerror"]);
+ const leak=await adapter.launch(run7("secret-looking output"),{config,token:"f".repeat(64)}).catch(x=>x);
+ assert.equal(leak.detail,undefined);
 });
