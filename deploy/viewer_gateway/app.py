@@ -343,6 +343,8 @@ def create_app(
         ("/ui/", "index.html", "text/html; charset=utf-8"),
         ("/ui/ui.js", "ui.js", "text/javascript; charset=utf-8"),
         ("/ui/ui.css", "ui.css", "text/css; charset=utf-8"),
+        ("/ui/theme.js", "theme.js", "text/javascript; charset=utf-8"),
+        ("/ui/palettes.js", "palettes.js", "text/javascript; charset=utf-8"),
     ):
         body = (UI_DIR / name).read_bytes()
         app.add_api_route(path, lambda body=body, kind=kind: Response(body, media_type=kind), methods=["GET"], include_in_schema=False)

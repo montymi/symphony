@@ -4,19 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#12161b">
-<title>Symphony · runs</title>
+<title>Symphony · shelf</title>
 <link rel="stylesheet" href="/ui/ui.css">
+<script src="/ui/palettes.js"></script>
+<script src="/ui/theme.js"></script>
 </head>
 <body>
 <header class="bar">
-  <h1>Symphony <span>runs</span></h1>
-  <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
+  <h1>Symphony <span>shelf</span></h1>
+  <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><button id="theme-btn" type="button" aria-expanded="false" aria-controls="cfg">Theme</button><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
 </header>
+<section id="cfg" class="cfg" aria-label="Theme" hidden></section>
 <main id="app">
   <div id="gate" class="gate"><p id="gate-note" role="status">Checking sign-in…</p><a id="signin" class="btn" href="/api/auth/start?return_to=/ui" hidden>Sign in</a></div>
   <div id="viewer" class="viewer" hidden>
-    <nav id="runs" class="runs" aria-label="Runs"></nav>
-    <section id="run" class="run" aria-live="polite"><p class="empty">Select a run.</p></section>
+    <nav id="runs" class="shelf" aria-label="Tickets"></nav>
+    <section id="run" class="run" aria-live="polite"><p class="empty">Pick a track.</p></section>
   </div>
 </main>
 <script src="/ui/ui.js"></script>
