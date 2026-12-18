@@ -31,7 +31,7 @@ export async function reconcileOrphans({store,runs,stop,log=console.log,now=Date
 
 // `runs` is read once, by the caller, before dispatch can start a run of its own; only those are touched.
 export async function reconcileOnBoot({env=process.env,store,runs,loadSandbox=defaultLoad,log=console.log}){
- if(!runs.length)return {stopped:0,left:0,released:0,skipped:false};
+ if(!runs.length){log("RUN_RECONCILE none runs=0");return {stopped:0,left:0,released:0,skipped:false};}
  if(!hasRuntimeEnv(env)){log("RUN_RECONCILE skipped runtime_not_configured runs="+runs.length);return {stopped:0,left:runs.length,released:0,skipped:true};}
  try{
   const c=parseRuntime(env);
