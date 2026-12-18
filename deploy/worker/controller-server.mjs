@@ -32,7 +32,7 @@ server.listen(8081,"127.0.0.1",()=>{
  console.log("SESH_POLICY "+policyStatus);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
- reconcileOnBoot({store,runs:orphans}).catch(()=>console.log("RUN_RECONCILE skipped unexpected_error"));
+ reconcileOnBoot({store,runs:orphans}).catch(()=>console.log("SESH_RECONCILE skipped unexpected_error"));
 });
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
  dispatch.server?.close();
