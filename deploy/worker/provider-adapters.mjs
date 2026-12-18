@@ -2,7 +2,7 @@
 // Fixed upstream endpoints, no redirects, bounded responses, no retries.
 import {normalizeChat,chatBytes} from "./chat-contract.mjs";
 import {isRepo} from "./repo-policy.mjs";
-import {isDeniedPath} from "./scope-policy.mjs";
+import {isDiscoveryPath as discoveryPath} from "./scope-policy.mjs";
 const MAX=131072;
 // GitHub reads are small and quick; a model call may write a long reply, so it gets a larger bound and more time.
 const MODEL_MAX=1048576,MODEL_TIMEOUT_MS=280000;
@@ -53,9 +53,6 @@ export function githubReader({token,repo,commit,fetcher=fetch}){
 // Controller-only, deliberately not wired into the worker broker yet. Its caller must first
 // verify a separate, signed discovery grant for this exact repository and base commit.
 // Directory metadata and source are read-only; neither operation creates a write authorization.
-const DISCOVERY_SEGMENT=/^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$/;
-const discoveryPath=p=>typeof p==="string"&&p.length>0&&p.length<=512&&
-  p.split("/").length<=20&&p.split("/").every(s=>DISCOVERY_SEGMENT.test(s)&&!s.endsWith("."))&&!isDeniedPath(p);
 export const MAX_DISCOVERY_ENTRIES=512;
 export function githubDiscovery({token,repo,commit,fetcher=fetch}){
  if(typeof token!=="string"||!token||!isRepo(repo)||!shaPattern.test(commit))throw Error("invalid GitHub binding");

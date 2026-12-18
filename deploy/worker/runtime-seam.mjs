@@ -18,10 +18,11 @@ import {githubReader} from "./provider-adapters.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo} from "./repo-policy.mjs";
+import {DISCOVERY_MODE} from "./scope-policy.mjs";
 export const RUNTIME_ENV_KEYS=Object.freeze(["SYMPHONY_RUNTIME_VERCEL_TOKEN","SYMPHONY_RUNTIME_VERCEL_TEAM_ID","SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","SYMPHONY_RUNTIME_SNAPSHOT_ID","SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN","SYMPHONY_RUNTIME_GITHUB_READ_TOKEN","SYMPHONY_RUNTIME_BROKER_MODELS","SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","SYMPHONY_RUNTIME_TOTAL_UNITS","SYMPHONY_RUNTIME_READS","SYMPHONY_RUNTIME_CALLS","SYMPHONY_RUNTIME_SPEND_MICRODOLLARS"]);
 const invalid=()=>new SeamError("invalid_runtime_config");
 const SHA=/^[0-9a-f]{40}$/,SECRET=/^[\x21-\x7e]{8,512}$/,ID=/^[A-Za-z0-9_-]{1,128}$/,MODEL=/^[A-Za-z0-9._\/-]{1,128}$/;
-const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens"]);
+const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens","readMode"]);
 const secret=v=>{if(typeof v!=="string"||!SECRET.test(v))throw invalid();return v;};
 const int=(v,max)=>{if(typeof v!=="string"||!/^[1-9][0-9]{0,11}$/.test(v))throw invalid();const n=Number(v);if(!Number.isSafeInteger(n)||n>max)throw invalid();return n;};
 const RETIRED="SYMPHONY_RUNTIME_BROKER_URL";
@@ -41,7 +42,7 @@ export function parseRuntime(env){
  return Object.freeze({token,teamId,projectId,snapshotId,write,read,broker:policy().brokerOrigin,limits,spend:int(e("SPEND_MICRODOLLARS"),100000000)});
 }
 const checkScope=s=>{
- if(!s||!isRepo(s.repo?.name)||!SHA.test(s.repo.commit??"")||!Array.isArray(s.files)||!Array.isArray(s.newFiles))throw new SeamError("runtime_scope_invalid");
+ if(!s||(s.readMode!==undefined&&s.readMode!==DISCOVERY_MODE)||!isRepo(s.repo?.name)||!SHA.test(s.repo.commit??"")||!Array.isArray(s.files)||!Array.isArray(s.newFiles))throw new SeamError("runtime_scope_invalid");
 };
 export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
  const c=parseRuntime(env); // env is snapshotted here; later mutation cannot change credentials or limits
@@ -64,7 +65,7 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
     // Only the fixed run envelope keys can reach the sandbox, and only for this admitted scope.
     launch:async(vm,{config,token}={})=>{
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
-        !Array.isArray(config.files)||!config.files.every(p=>allowed.has(p)))throw Error("launch outside admitted scope");
+        config.readMode!==scope.readMode||!Array.isArray(config.files)||!config.files.every(p=>allowed.has(p)))throw Error("launch outside admitted scope");
      return worker.launch(vm,{config,token});
     },
     // Writes are bound to the admitted repo, pinned commit and file scope; anything else is refused before any GitHub call.

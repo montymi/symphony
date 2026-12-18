@@ -362,3 +362,22 @@ test("readStatement: verified, bound, non-consuming; refuses missing, forged, wr
  for(const bad of [null,"x",{ticketId:31,revision:1,textHash:BASE.textHash},{ticketId:30,revision:0,textHash:BASE.textHash},{ticketId:30,revision:1,textHash:"nope"}])
   assert.equal(await out(envelope(payload()),{b:bad}),"admission_binding_mismatch");
 });
+
+test("repository discovery is explicit in the signed scope and hash; a legacy admission cannot be upgraded",async()=>{
+ const {fileScopeHash}=await import("./scope-policy.mjs");
+ const expanded={files:[...BASE.files].sort(),newFiles:[...BASE.newFiles].sort(),readMode:"repository"};
+ const hash=fileScopeHash(expanded),live={...expanded,fileScopeHash:hash};
+ assert.notEqual(hash,fsh);
+ const signed=envelope(payload({scope:expanded,file_scope_hash:hash}));
+ assert.equal(await code(signed,{scope:live}),"allow");
+ assert.equal(await code(signed),"admission_binding_mismatch");
+ assert.equal(await code(envelope(payload()),{scope:live}),"admission_binding_mismatch");
+ assert.equal(await code(envelope(payload({scope:{...expanded,readMode:"all"},file_scope_hash:hash})),{scope:live}),"admission_statement_invalid");
+ const cannot=setup(signed);
+ try{
+  const {createScopeSeam}=await import("./scope-resolver.mjs");
+  const resolved=await createScopeSeam({reader:cannot.adapter}).resolve(binding);
+  assert.equal(resolved.readMode,"repository");
+  assert.equal((await cannot.adapter.admit(binding,repo,resolved)).readMode,"repository");
+ }finally{cannot.done();}
+});

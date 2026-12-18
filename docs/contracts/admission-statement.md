@@ -1,10 +1,6 @@
 # Charon admission statement, `symphony.admission/1`
 
-Status (updated in place; the type string stays `symphony.admission/1`, nothing was ever signed in production): the Symphony VERIFIER is implemented (`deploy/worker/admission-statement.mjs`,
-`admission-adapter.mjs`). The PRODUCER does not exist. Charon/Hades does not sign these statements
-yet, and Sesh does not yet trigger signing when the owner marks ticket #30 ready. Until both are
-built and a key is pinned, the `admit` seam keeps refusing with `admission_not_configured`.
-Nothing here enables dispatch.
+The Symphony verifier implements this contract. Hades owns proposal approval, signing and private delivery. Repository discovery is an explicit opt-in signed extension; both producer and verifier must support it before use. Nothing here independently enables dispatch.
 
 ## Trust model
 
@@ -55,8 +51,8 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
 | `ticket` | `{id:30, ready_revision:int>=1, text_hash:"sha256:<64hex>"}` approved revision and text hash |
 | `repo` | `"montymi/sesh"` |
 | `base_commit` | exact 40 hex commit SHA |
-| `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, exactly those two keys: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
-| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
+| `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, with optional `readMode:"repository"`: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
+| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` (plus `readMode:"repository"` as the final key only when explicitly approved), computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
 | `service` | `{id:"symphony", styx_subject:"404153149151043513", grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]}`, grants exactly this sorted list |
 | `user_authorized` | `true` only if the initiating user is entitled to Sesh and `montymi/sesh` now |
 | `service_authorized` | `true` only if Symphony's grants cover this exact repo, commit and file scope now |
@@ -94,11 +90,19 @@ breaks them):
 - DENY list (checked first): any path segment equal (case-insensitively) to `.git`, `.github`, `.claude` or
   `.ssh`; a basename starting with `.env`, or equal to `.npmrc` or `.netrc`; a basename ending in `.pem` or
   `.key`. Lockfiles are not denied.
-- `scope` has exactly the keys `files` and `newFiles`, both arrays of strings, both sorted.
+- `scope` has exactly the keys `files` and `newFiles`, both arrays of strings, both sorted, and optionally `readMode` whose only accepted value is `"repository"`. Absence preserves the legacy file-scoped read behavior and hash.
 
 Refusal codes: a missing `scope`, extra keys, wrong types or unsorted lists are `admission_statement_invalid`;
 a scope that breaks a rule above, or whose recomputed hash differs from `file_scope_hash`, is
 `admission_scope_invalid`.
+
+## Three levels of context and authority
+
+1. Ariadne preflight supplies the structural context and signed decision described above.
+2. When the owner explicitly approves repository discovery (`repository_discovery: true` on the Hades proposal), the signed scope carries `readMode:"repository"`. It permits bounded, metered directory enumeration and regular source reads from the exact repository and immutable base commit using the separate read credential. Denied paths, symlinks, submodules and repository escapes cannot be read. This mode is carried in the controller's durable broker grant; worker arguments and environment variables cannot enable it.
+3. Edits and proposed new files remain confined to the exact signed `files` and `newFiles` lists. Discovery never widens those lists, and existing approval, claim, submission and merge boundaries remain in force.
+
+The extension is backward compatible: legacy signed payloads and their canonical hashes are unchanged. For the extended scope the hashed bytes are exactly `JSON.stringify({files:[...sorted],newFiles:[...sorted],readMode:"repository"})`.
 
 ## Verifier checks, in order
 
@@ -133,7 +137,7 @@ writable, at most 65536 bytes. The name is derived only from the live re-verifie
 no public endpoint. The private, HMAC-authenticated intake is the other `fetchStatement`
 implementation (statements stored in the run store): `docs/contracts/admission-delivery.md`. Charon should write via atomic rename and mode 0600.
 
-## What the producer side must implement (not built)
+## Producer requirements
 
 Hades/Charon: hold the Ed25519 signing key; on the owner's ready action (and only then) resolve the
 user's Sesh and repo entitlement, Symphony's service grants, and the Ariadne decision, read

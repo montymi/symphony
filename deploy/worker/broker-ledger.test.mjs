@@ -8,13 +8,13 @@ import {openRunStore} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
 import {brokerHandler,createBrokerServer} from "./broker-http.mjs";
 import {Readable} from "node:stream";
-function setup(t,totalUnits=20){
+function setup(t,totalUnits=20,scope={}){
  const dir=mkdtempSync(join(tmpdir(),"broker-")),path=join(dir,"runs.sqlite");
  const store=openRunStore(path),now=Date.now();
  const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+120000).toISOString()};
  const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
  store.reserve(plan,claim,now);store.mark("starting",plan.name,"reserved",now);store.mark("running",plan.name,"starting",now);
- const token=store.grantBroker(plan.name,{models:["test"],maxOutputTokens:10,totalUnits,reads:2,calls:2},now);
+ const token=store.grantBroker(plan.name,{models:["test"],maxOutputTokens:10,totalUnits,reads:2,calls:2,...scope},now);
  const read={runId:plan.name,kind:"repo.read",repo:plan.repo.name,commit:plan.repo.commit,path:"a.txt",requestId:"1".repeat(32)};
  const model={runId:plan.name,kind:"model.infer",model:"test",input:"12345",maxOutputTokens:10,requestId:"2".repeat(32)};
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
@@ -153,4 +153,17 @@ test("the store grants the largest output limit the operator can set, and no mor
  };
  assert.match(grantWith(131072,7)(),/^[0-9a-f]{64}$/);
  assert.throws(grantWith(131073,8));
+});
+
+test("HTTP discovery listing and read use the authenticated durable grant, shared read budget and no inference",async t=>{
+ const {store,token,read}=setup(t,20,{files:["a.txt"],readMode:"repository"});
+ const seen=[];
+ const handler=brokerHandler({store,readFile:async op=>{seen.push(op);return op.kind==="repo.list"?"directory":"context";},infer:async()=>assert.fail("not inference")});
+ const list={...read,kind:"repo.list",path:"."};
+ assert.equal((await call(handler,token,{...list,repo:"montymi/other"})).status,403);
+ assert.equal((await call(handler,token,{...list,path:".git"})).status,403);
+ assert.equal((await call(handler,token,list)).body.result,"directory");
+ assert.equal((await call(handler,token,{...read,path:"context.py",requestId:"2".repeat(32)})).body.result,"context");
+ assert.equal((await call(handler,token,{...list,requestId:"3".repeat(32)})).status,403);
+ assert.deepEqual(seen.map(op=>[op.kind,op.readMode]),[["repo.list","repository"],["repo.read","repository"]]);
 });

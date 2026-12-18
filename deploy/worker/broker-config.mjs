@@ -30,5 +30,5 @@ export function configuredProviders(store,env=process.env){
  const switchValue=env.SYMPHONY_SPEND_SETTLE;
  if(switchValue!==undefined&&!["on","off"].includes(switchValue))throw Error("invalid broker configuration");
  if(typeof store?.reserveSpend!=="function")throw Error("missing spend ledger");
- return {mode:"configured",...controllerProviders({store,githubToken,provider:{token,baseURL,model,tariff,settle:switchValue!=="off"}})};
+ return {mode:"configured",...controllerProviders({store,githubToken,discoveryToken:env.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN,provider:{token,baseURL,model,tariff,settle:switchValue!=="off"}})};
 }

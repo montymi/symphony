@@ -5,6 +5,7 @@ import {createHash} from "node:crypto";
 import {executeApproved} from "./controller.mjs";
 import {isRepo,isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
+import {fileScopeHash as hashScope,DISCOVERY_MODE} from "./scope-policy.mjs";
 const hash=value=>createHash("sha256").update(value).digest("hex");
 const SHA=/^[0-9a-f]{40}$/;
 const HASH=/^sha256:[0-9a-f]{64}$/;
@@ -48,7 +49,7 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
  throw Error("Ariadne entitlement unknown or required integration unavailable");
 }
 
-export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],execute=executeApproved,recover=false,...runtime}){
+export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],readMode,execute=executeApproved,recover=false,...runtime}){
  const item=await readTicket();
  if(item?.status!=="ready"&&!(recover&&item?.status==="doing"))return {status:"not_ready"};
  const binding=approvedTicket(item,{recover});
@@ -60,13 +61,16 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
     new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f\x7f]/.test(p)))
    throw Error("invalid admitted file scope");
- const scope=Object.freeze({files:Object.freeze([...files].sort()),newFiles:Object.freeze([...newFiles].sort())});
- const fileScopeHash=hash(JSON.stringify(scope));
+ if(readMode!==undefined&&readMode!==DISCOVERY_MODE)throw Error("invalid read discovery scope");
+ const scope=Object.freeze({files:Object.freeze([...files].sort()),newFiles:Object.freeze([...newFiles].sort()),...(readMode===undefined?{}:{readMode})});
+ const fileScopeHash=hashScope(scope);
  // Revalidate the real user and service policy immediately before claiming.
- const evidence=checkAdmission(await admit(binding,repo,{...scope,fileScopeHash}),binding,repo,fileScopeHash);
+ const admission=await admit(binding,repo,{...scope,fileScopeHash});
+ if(admission?.readMode!==readMode)throw Error("read discovery admission refused");
+ const evidence=checkAdmission(admission,binding,repo,fileScopeHash);
  const digest=hash(JSON.stringify({evidence,fileScopeHash}));
  const {context,...metadata}=evidence;
- const recorded=JSON.stringify({...metadata,fileScopeHash,...(context?{contextHash:hash(context)}:{})});
+ const recorded=JSON.stringify({...metadata,fileScopeHash,...(readMode===undefined?{}:{readMode}),...(context?{contextHash:hash(context)}:{})});
  const nonce=store.prepareClaim({ticketId:binding.ticketId,revision:binding.revision,
    textHash:binding.textHash,repo:repo.name,commit:repo.commit,admissionDigest:digest,evidence:recorded});
  const claim=await claimTicket({...binding,nonce});
@@ -74,5 +78,5 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
     claim.ready_revision!==binding.revision||claim.text_hash!==binding.textHash||claim.nonce!==nonce)
    throw Error("claim response binding refused");
  // Only verified architecture context reaches the worker. It is not approval text.
- return execute({...runtime,store,claim,repo,session:binding.session,files:scope.files,newFiles:scope.newFiles,task:binding.task,architecture:evidence});
+ return execute({...runtime,store,claim,repo,session:binding.session,files:scope.files,newFiles:scope.newFiles,...(readMode===undefined?{}:{readMode}),task:binding.task,architecture:evidence});
 }

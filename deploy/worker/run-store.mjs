@@ -6,6 +6,7 @@ import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from 
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { authorizeOperation } from "./broker-policy.mjs";
+import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import { normalizeChat, chatBytes } from "./chat-contract.mjs";
 import { dirname, isAbsolute } from "node:path";
 import { isPrUrl, isRepo } from "./repo-policy.mjs";
@@ -62,6 +63,9 @@ export function openRunStore(path) {
   db.exec(`CREATE TABLE IF NOT EXISTS broker_file_scope (
     run_name TEXT NOT NULL REFERENCES runs(name), path TEXT NOT NULL,
     PRIMARY KEY(run_name,path)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS broker_discovery_scope (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), mode TEXT NOT NULL CHECK(mode='repository')
   ) STRICT;
   CREATE TABLE IF NOT EXISTS spend_limits (
     run_name TEXT PRIMARY KEY REFERENCES runs(name), remaining_microdollars INTEGER NOT NULL CHECK(remaining_microdollars>=0)
@@ -260,6 +264,7 @@ export function openRunStore(path) {
          !integer(limits.maxOutputTokens,131072)||!integer(limits.totalUnits,1000000000)||
          !integer(limits.reads,10000)||!integer(limits.calls,10000)) throw Error("invalid broker limits");
       if(limits.files!==undefined&&(!Array.isArray(limits.files)||limits.files.length<1||limits.files.length>16||new Set(limits.files).size!==limits.files.length||limits.files.some(p=>typeof p!=="string"||!p||p.length>512)))throw Error("invalid file scope");
+      if(limits.readMode!==undefined&&(limits.readMode!==DISCOVERY_MODE||!Array.isArray(limits.files)||!limits.files.length))throw Error("invalid discovery scope");
       const token=randomBytes(32).toString("hex");
       const digest=createHash("sha256").update(token).digest("hex");
       return transaction(()=>{
@@ -268,6 +273,7 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO broker_grants VALUES(?,?,?,?,?,?,?,0)")
           .run(name,digest,JSON.stringify(limits.models),limits.maxOutputTokens,limits.totalUnits,limits.reads,limits.calls);
         if(limits.files)for(const path of limits.files)db.prepare("INSERT INTO broker_file_scope VALUES(?,?)").run(name,path);
+        if(limits.readMode===DISCOVERY_MODE)db.prepare("INSERT INTO broker_discovery_scope VALUES(?,?)").run(name,limits.readMode);
         return token;
       });
     },
@@ -290,15 +296,16 @@ export function openRunStore(path) {
       return transaction(()=>{
         const run=get(request.runId);
         const grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(request.runId);
+        const readMode=db.prepare("SELECT mode FROM broker_discovery_scope WHERE run_name=?").get(request.runId)?.mode;
         if(!run||!grant||grant.revoked||now<run.updated_at||
            !timingSafeEqual(digest,Buffer.from(grant.digest,"hex"))||
            !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
-             repo:run.repo,commit:run.commit_sha,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
+             repo:run.repo,commit:run.commit_sha,readMode,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
           throw Error("broker denied");
         let units=0,reads=0,calls=0,chat;
-        if(request.kind==="repo.read") {
+        if(request.kind==="repo.read"||request.kind==="repo.list") {
           const count=db.prepare("SELECT COUNT(*) AS n FROM broker_file_scope WHERE run_name=?").get(run.name).n;
-          if(count&&!db.prepare("SELECT 1 FROM broker_file_scope WHERE run_name=? AND path=?").get(run.name,request.path))throw Error("file scope denied");
+          if(readMode!==DISCOVERY_MODE&&count&&!db.prepare("SELECT 1 FROM broker_file_scope WHERE run_name=? AND path=?").get(run.name,request.path))throw Error("file scope denied");
           reads=1;
         }
         else {
@@ -318,7 +325,7 @@ export function openRunStore(path) {
         db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
           .run(units,reads,calls,run.name);
         return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
-          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
+          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path,...(readMode===undefined?{}:{readMode})}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
       });
     },
     // Set once by the trusted controller, never by a worker.
@@ -467,7 +474,7 @@ export function openRunStore(path) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)return [];
       return db.prepare(`SELECT r.name,r.ticket_id,r.revision,r.state,r.updated_at,r.expires_at,
           (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind='model.infer') AS model_calls,
-          (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind='repo.read') AS reads,
+          (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind IN ('repo.read','repo.list')) AS reads,
           (SELECT coalesce(sum(b.reserved_units),0) FROM broker_requests b WHERE b.run_name=r.name) AS units,
           (SELECT g.remaining_calls FROM broker_grants g WHERE g.run_name=r.name) AS calls_left,
           (SELECT d.state FROM deliveries d WHERE d.run_name=r.name) AS delivery,
