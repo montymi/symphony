@@ -70,6 +70,14 @@ A call with no usage report, an odd one (negative or fractional counts, a total 
 
 `model_usage` holds one row per call, written in the transaction that settles it: model, `max_tokens`, conversation bytes, reserved, charged and refunded microdollars, how it settled and why, prompt, completion, total, cached and reasoning tokens as reported, finish reason, latency, the tool calls the reply made, and the conversation's bytes by role (how much of it was source files). It is the source of truth for money and tokens; the run trace holds content previews only, and a viewer joins the two by request id. `usageForRun` returns the rows and the run's totals, and the run list carries each run's charged and remaining spend.
 
+## Releasing
+
+The Symphony service deploys from the branch `release`, never from `main`: a restart ends the run in flight, and its claim then waits out the 30-minute lease. A merge deploys nothing. `make release` fast-forwards `release` to `main` once every check on that commit passed, and only if the run store shows no open run and a free dispatch lock; Railway then deploys it. `make release ARGS=--force-busy` goes past a busy store, for a run that is already lost.
+
+A manual Railway redeploy or a crash still ends a run in flight. Recovery then takes the lease (30 minutes), then `recover`, then a new `ready` and a new admission.
+
+The viewer is part of the same image, so a UI change ships with the next release too. Splitting the viewer into its own service would put the controller's read API on Railway's private network instead of loopback, so it waits for a threat review of that edge.
+
 ## The run viewer
 
 `https://symphony.montymi.com/ui` shows each run as it happens: the model calls and what they carried, the edits the agent proposed, and what each call cost (the usage ledger above). It is read-only: nothing it serves can start, stop, claim, edit or release anything.
