@@ -99,3 +99,13 @@ test("vercelWorker.stop confirms a stop, treats an unknown sandbox as gone, and 
   await assert.rejects(ok.stop("not-a-run"));
   await assert.rejects(vercelWorker({...cfg,Sandbox:{create(){}}}).stop(NAME));
 });
+
+test("a provider stop that never answers is cut off, logged, and leaves the run stopping with its slot held",async t=>{
+  const {store,plan}=fixture(t,"stopping");
+  const lines=[];
+  const out=await reconcileOrphans({store,runs:store.unresolved(),stop:()=>new Promise(()=>{}),stopTimeoutMs:30,log:l=>lines.push(l)});
+  assert.deepEqual(out,{stopped:0,left:1,released:0});
+  assert.equal(store.get(plan.name).state,"stopping");
+  assert.match(lines.join("\n"),/begin runs=1/);
+  assert.match(lines.join("\n"),/left .* stopping stop_timeout/);
+});
