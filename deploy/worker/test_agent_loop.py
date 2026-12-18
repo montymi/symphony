@@ -47,6 +47,40 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
         self.assertEqual(calls,["read","infer","infer","infer"])  # the scope is read once, before the first model call
 
+    def test_signed_discovery_lists_then_reads_context_without_promoting_to_writes(self):
+        token = "c"*64
+        cfg = dict(broker="https://broker.example.com",run="sesh-"+"a"*64,
+                   repo="montymi/sesh",commit="b"*40,task="Use context to change answer",
+                   files=["a.py"], readMode="repository")
+        operations, model_calls = [], []
+        steps = [("list_source", {"path":"."}),
+                 ("read_source", {"path":"context.py"}),
+                 ("propose_edit", {"path":"context.py","old":"helper","new":"bad"}),
+                 ("propose_edit", {"path":"a.py","old":"answer = 1","new":"answer = 2"})]
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                operations.append((body["kind"], body["path"]))
+                value = {"a.py":"answer = 1", ".":'{"entries":[{"name":"context.py"}]}',
+                         "context.py":"helper"}[body["path"]]
+                return httpx.Response(200, json={"result":value})
+            i = len(model_calls)
+            model_calls.append(body)
+            if i == 0:
+                self.assertIn("list_source", {t["function"]["name"] for t in body["tools"]})
+            if i == 3:
+                self.assertTrue(any(m["role"]=="tool" and "Refused:" in m["content"] for m in body["messages"]))
+            message = {"role":"assistant","content":None if i < len(steps) else "Done"}
+            if i < len(steps):
+                name, args = steps[i]
+                message["tool_calls"]=[{"id":"discovery"+str(i),"type":"function","function":{"name":name,"arguments":json.dumps(args)}}]
+            return httpx.Response(200,json={"id":"m"+str(i),"object":"chat.completion","created":1,"model":MODEL,
+                "choices":[{"index":0,"message":message,"finish_reason":"tool_calls" if i < len(steps) else "stop"}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(operations,[("repo.read","a.py"),("repo.list","."),("repo.read","context.py")])
+        self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
+
     def test_an_empty_reply_that_ran_out_of_room_is_asked_again(self):
         """Rev 5, call 16: finish "length", no text, no tool call. The run must go on, not end."""
         token="c"*64

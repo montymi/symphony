@@ -1,9 +1,10 @@
 // Trusted controller. All injected operations are privileged; no worker chooses them.
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
-import {githubReader,subconsciousInference} from "./provider-adapters.mjs";
+import {githubReader,githubDiscovery,subconsciousInference} from "./provider-adapters.mjs";
 import {applyEdits} from "./edits.mjs";
-export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],architecture,broker,create,launch,validate,writePR,submit,limits,spend,readSource}){
- if(!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
+import {DISCOVERY_MODE} from "./scope-policy.mjs";
+export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,writePR,submit,limits,spend,readSource}){
+ if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
     (architecture!==undefined&&(!["available","unavailable"].includes(architecture?.status)||
@@ -11,10 +12,10 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
     typeof broker!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/.test(broker))throw Error("invalid approved scope");
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim);
  const result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
-   const token=store.grantBroker(plan.name,{...limits,files});
+   const token=store.grantBroker(plan.name,{...limits,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
@@ -47,7 +48,9 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  store.markSubmitted(plan.name,pr);
  return {run:plan.name,pr};
 }
-export function controllerProviders({store,githubToken,provider}){
- return {readFile:op=>githubReader({token:githubToken,repo:op.repo,commit:op.commit})(op),
+export function controllerProviders({store,githubToken,discoveryToken,provider}){
+ return {readFile:op=>op.readMode===DISCOVERY_MODE
+  ?githubDiscovery({token:discoveryToken,repo:op.repo,commit:op.commit})(op)
+  :githubReader({token:githubToken,repo:op.repo,commit:op.commit})(op),
  infer:subconsciousInference({...provider,reserveSpend:(op,cost)=>store.reserveSpend(op,cost),settleSpend:(op,o)=>store.settleSpend(op,o)})};
 }

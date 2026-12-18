@@ -66,14 +66,14 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","readSource","spend","writePR"]);
  assert.equal(await rt.create({name:run,timeout:60000}),vm);
  assert.equal(created.source.snapshotId,"snap_abc");assert.deepEqual(created.networkPolicy,{allow:["symphony.montymi.com"]});assert.equal(created.token,"vercel-secret-token");
- const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"]};
+ const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"],newFiles:["n.py"]};
  assert.equal((await rt.launch(vm,{config,token:"f".repeat(64)})).run,run);
  const written=JSON.stringify(files.map(f=>f.content.toString()));
  for(const s of ["vercel-secret-token","github-write-token","github-read-token",...Object.values(ambient)])assert.ok(!written.includes(s),"secret leaked: "+s);
  // launch refuses extra keys, other repo/commit, out-of-scope files
   // the operator's output limit is the one extra key the controller may add
  await rt.launch(vm,{config:{...config,maxOutputTokens:32768},token:"f".repeat(64)});
- for(const bad of [{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
+ for(const bad of [{...config,readMode:"repository"},{...config,files:["n.py"]},{...config,newFiles:[]},{...config,newFiles:["other.py"]},{...config,newFiles:["a.py"]},{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
   await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
  await assert.rejects(rt.launch(vm),/outside admitted scope/);
  const args={repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
@@ -118,4 +118,14 @@ test("build refuses bad scope and an unavailable SDK; env is snapshotted",async(
   await assert.rejects(real.build(scope)); // the pinned SDK is not installed here: fail closed
   await assert.rejects(loadSandbox());
  }
+});
+
+test("discovery launch requires the exact signed mode and both exact write lists",async()=>{
+ const seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}})});
+ const rt=await seam.build({...scope,readMode:"repository"});
+ const vm={writeFiles:async()=>{},runCommand:async()=>({exitCode:0,stdout:async()=>JSON.stringify({run,replacements:{"a.py":"x=2\n"}})})};
+ const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"],newFiles:["n.py"],readMode:"repository"};
+ assert.equal((await rt.launch(vm,{config,token:"f".repeat(64)})).run,run);
+ for(const bad of [{...config,readMode:undefined},{...config,files:["n.py"],newFiles:["a.py"]},{...config,files:["a.py","discovered.py"]},{...config,newFiles:["n.py","discovered.py"]}])
+  await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
 });

@@ -21,6 +21,6 @@ export function createScopeSeam({reader}={}){
    if(!s||typeof s!=="object"||typeof s.scope!=="object"||!s.scope)throw new SeamError("scope_binding_invalid");
    if(!isRepo(s.repo))throw new SeamError("admission_scope_invalid");
    return Object.freeze({repo:Object.freeze({name:s.repo,commit:s.base_commit}),
-    files:deepFreeze(s.scope.files),newFiles:deepFreeze(s.scope.newFiles),fileScopeHash:s.file_scope_hash});
+    files:deepFreeze(s.scope.files),newFiles:deepFreeze(s.scope.newFiles),...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),fileScopeHash:s.file_scope_hash});
   }});
 }

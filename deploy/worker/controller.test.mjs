@@ -100,3 +100,35 @@ test("the worker is told the operator's output limit, the same number the broker
  await executeApproved(args);
  assert.equal(seen,32768);
 });
+
+test("discovery grant meters listing and context reads but never authorizes context edits",async t=>{
+ const {args,events}=setup(t);
+ args.readMode="repository";
+ args.launch=async(vm,{config,token})=>{
+  events.push("launch");assert.equal(config.readMode,"repository");
+  const op={runId:config.run,kind:"repo.read",repo:repoName(config),commit:config.commit,requestId:"1".repeat(32),path:"ctx.py"};
+  for(const bad of [{...op,repo:"montymi/other"},{...op,commit:"e".repeat(40)},{...op,path:".env"},{...op,kind:"repo.write"},{...op,path:"../x"},{...op,kind:"repo.list",path:".ssh"}])
+   assert.throws(()=>args.store.authorizeBroker(token,bad));
+  const read=args.store.authorizeBroker(token,op);
+  assert.equal(read.readMode,"repository");
+  const list=args.store.authorizeBroker(token,{...op,kind:"repo.list",path:".",requestId:"2".repeat(32)});
+  assert.equal(list.kind,"repo.list");
+  assert.throws(()=>args.store.authorizeBroker(token,{...op,requestId:"3".repeat(32)}),/budget/);
+  return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"ctx.py":"unauthorized"}};
+ };
+ await assert.rejects(executeApproved(args),/invalid worker proposal/);
+ assert.deepEqual(events,["launch","stop"]);
+});
+const repoName=config=>config.repo;
+test("legacy grant cannot opt itself into repository discovery",async t=>{
+ const {args}=setup(t);
+ args.launch=async(vm,{config,token})=>{
+  const op={runId:config.run,kind:"repo.read",repo:config.repo,commit:config.commit,requestId:"1".repeat(32),path:"ctx.py",readMode:"repository"};
+  assert.throws(()=>args.store.authorizeBroker(token,op),/scope denied/);
+  assert.throws(()=>args.store.authorizeBroker(token,{...op,kind:"repo.list",path:"."}));
+  const read=args.store.authorizeBroker(token,{...op,path:"a.py"});
+  assert.equal(read.readMode,undefined);
+  return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"allowed"}};
+ };
+ await executeApproved(args);
+});

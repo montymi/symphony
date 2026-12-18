@@ -1,15 +1,14 @@
 // Real ADMISSION seam adapter. It VERIFIES a Charon-signed statement; it never trusts the
 // ticket text, the worker or the poller, and never signs anything. Contract and producer
 // requirements: docs/contracts/admission-statement.md (the Charon producer is NOT built).
-import {createHash} from "node:crypto";
 import {readFileSync,openSync,closeSync,fstatSync,lstatSync,constants,readSync} from "node:fs";
 import {join,isAbsolute} from "node:path";
 import {isRepo,isTicketId} from "./repo-policy.mjs";
+import {fileScopeHash as hashScope,DISCOVERY_MODE} from "./scope-policy.mjs";
 import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,serviceMatches,
   parseStrict,pinKeys,verifyEnvelope} from "./admission-statement.mjs";
 
 const fail = code => { throw new AdmissionError(code); };
-const sha = v => createHash("sha256").update(v).digest("hex");
 const SHA = /^[0-9a-f]{40}$/;
 const REASON = {not_entitled:"user_not_entitled",repo_not_visible:"repo_not_visible",repo_not_indexed:"repo_not_indexed"};
 
@@ -79,11 +78,12 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
         !Array.isArray(scope.files) || !Array.isArray(scope.newFiles) || scope.files.length < 1 || scope.files.length + scope.newFiles.length > 16)
       fail("admission_scope_invalid");
     // Recompute the file-scope hash exactly as dispatchOnce does; never trust the passed-in value alone.
-    const fileScopeHash = sha(JSON.stringify({files:[...scope.files].sort(),newFiles:[...scope.newFiles].sort()}));
+    if(scope.readMode!==undefined&&scope.readMode!==DISCOVERY_MODE)fail("admission_scope_invalid");
+    const fileScopeHash = hashScope(scope);
     if (scope.fileScopeHash !== fileScopeHash) fail("admission_binding_mismatch");
     const s = await readStatement(binding);
     // Exact bound-field match against the controller's own scope (the ticket binding was checked on read).
-    if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash) fail("admission_binding_mismatch");
+    if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash || s.scope.readMode !== scope.readMode) fail("admission_binding_mismatch");
     if (!serviceMatches(s) || s.service_authorized !== true) fail("admission_service_denied");
     if (s.user_authorized !== true) fail("admission_user_denied");
     const a = s.ariadne;
@@ -102,7 +102,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     catch { return fail("admission_replay_store_failed"); }
     if (first !== true) fail("admission_replayed");
     return {ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash,repo:repo.name,commit:repo.commit,
-      fileScopeHash,subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
+      fileScopeHash,...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
   }
   return Object.freeze({configured:true,admit,readStatement});
 }

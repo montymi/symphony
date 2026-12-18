@@ -19,9 +19,10 @@ class HTTPSLoopTest(unittest.TestCase):
             try:
                 cfg=json.loads(proc.stdout.readline())
                 token=cfg.pop("token")
-                cfg.update(task="Change answer from 1 to 2",files=["a.py"])
+                cfg.update(task="Change answer from 1 to 2",files=["a.py"],maxOutputTokens=2048)
                 result=run(cfg,token,verify=ssl.create_default_context(cafile=d+"/cert.pem"))
-                self.assertEqual(result["replacements"],{"a.py":"answer = 2\n"})
+                self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
+                self.assertEqual(result["newFiles"],{})
             finally:
                 proc.terminate()
                 _,err=proc.communicate(timeout=10)

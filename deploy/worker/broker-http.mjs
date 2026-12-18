@@ -49,7 +49,7 @@ export function brokerHandler({store,readFile,infer,ui}){
       const started=Date.now();
       let result;
       try{
-        result=await (op.kind==="repo.read"?readFile(op):infer(op));
+        result=await ((op.kind==="repo.read"||op.kind==="repo.list")?readFile(op):infer(op));
       }catch{
         if(match)tracer.failure(run,call,"provider");else tracer.readFailure(run,request.path);
         return send(res,502,{error:"provider failed"});

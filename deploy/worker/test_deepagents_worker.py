@@ -297,3 +297,20 @@ class PreloadTest(unittest.TestCase):
     def test_budget_counts_bytes_not_characters(self):
         from deepagents_worker import preload_messages
         self.assertEqual(preload_messages([("u.py", "é" * 6)], budget=10), [])
+
+class DiscoveryTest(unittest.TestCase):
+    def test_only_explicit_repository_mode_is_accepted(self):
+        cfg = dict(broker="https://broker.example.com", run="sesh-"+"a"*64,
+                   repo="montymi/sesh", commit="b"*40, task="change", files=["src/a.py"])
+        self.assertEqual(validate_config({**cfg, "readMode":"repository"})["readMode"], "repository")
+        for mode in ("all", True, None, "write-scope-only"):
+            with self.assertRaises(ConfigError):
+                validate_config({**cfg, "readMode":mode})
+    def test_context_files_never_enter_write_proposal(self):
+        p = Proposal(["a.py"], ["new.py"])
+        with self.assertRaises(ToolError):
+            p.record_source("context.py", "read only")
+        with self.assertRaises(ToolError):
+            p.edit("context.py", "read", "write")
+        with self.assertRaises(ToolError):
+            p.new_file("context.py", "write")

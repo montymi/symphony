@@ -16,8 +16,10 @@ export class ScopePolicyError extends Error{
 const fail=reason=>{throw new ScopePolicyError(reason);};
 
 // Same canonical form dispatchOnce and the admission adapter hash: sorted files/newFiles.
-export function fileScopeHash({files,newFiles}){
- return createHash("sha256").update(JSON.stringify({files:[...files].sort(),newFiles:[...newFiles].sort()})).digest("hex");
+export const DISCOVERY_MODE="repository";
+export function fileScopeHash({files,newFiles,readMode}){
+ if(readMode!==undefined&&readMode!==DISCOVERY_MODE)fail("shape");
+ return createHash("sha256").update(JSON.stringify({files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode})})).digest("hex");
 }
 // Deny list for sensitive paths. Deliberately independent of (and checked before) the path allowlist,
 // so it stays in force even if the allowlist is ever loosened. Lockfiles are NOT denied.
@@ -25,6 +27,11 @@ export function isDeniedPath(p){
  if(typeof p!=="string")return false;
  const segs=p.toLowerCase().split("/"),base=segs[segs.length-1];
  return segs.some(s=>DENIED_SEGMENTS.includes(s))||base.startsWith(".env")||DENIED_BASENAMES.includes(base)||base.endsWith(".pem")||base.endsWith(".key");
+}
+// Shared by the durable broker and the immutable Git-tree adapter.
+export function isDiscoveryPath(p){
+ return typeof p==="string"&&p.length>0&&p.length<=MAX_PATH&&p.split("/").length<=20&&
+  p.split("/").every(s=>SEGMENT.test(s)&&!s.endsWith("."))&&!isDeniedPath(p);
 }
 function checkPath(p){
  if(typeof p!=="string")fail("shape");
