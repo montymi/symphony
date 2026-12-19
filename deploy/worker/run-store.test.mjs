@@ -85,3 +85,39 @@ test("dispatch lock validates input, is single-slot, and only same-revision stal
  assert.equal(store.releaseDispatchLock({ticketId:30,revision:1,owner:b}),true);
  assert.equal(store.hasRun(30,1),false);
 });
+
+test("recovery cannot delete a replacement lock for the same ticket and revision",t=>{
+ const {path,now}=fixture(t),store=openRunStore(path);
+ t.after(()=>store.close());
+ const lock={ticketId:30,revision:1,owner:"a".repeat(32)};
+ store.acquireDispatchLock(lock,now);
+ const old=store.dispatchRecovery().lock;
+ store.releaseDispatchLock(lock);
+ // Even a reused owner token is a different acquisition.
+ store.acquireDispatchLock(lock,now+1);
+ assert.equal(store.releaseReconciledDispatchLock(old),false);
+ assert.equal(store.dispatchRecovery().lock.acquired_at,now+1);
+});
+
+test("recovery rechecks that no run started after its snapshot",t=>{
+ const {path,claim,plan,now}=fixture(t),store=openRunStore(path);
+ t.after(()=>store.close());
+ store.acquireDispatchLock({ticketId:30,revision:1,owner:"a".repeat(32)},now);
+ const {lock}=store.dispatchRecovery();
+ store.reserve(plan,claim,now);
+ store.mark("starting",plan.name,"reserved",now);
+ assert.equal(store.releaseReconciledDispatchLock(lock),false);
+ assert.equal(store.get(plan.name).state,"starting");
+ assert.ok(store.dispatchRecovery());
+});
+
+test("recovery cannot clear a slot while an unrelated run is unresolved",t=>{
+ const {path,claim,plan,now}=fixture(t),store=openRunStore(path);
+ t.after(()=>store.close());
+ store.acquireDispatchLock({ticketId:31,revision:1,owner:"a".repeat(32)},now);
+ const {lock}=store.dispatchRecovery();
+ store.reserve(plan,claim,now);
+ assert.equal(store.releaseReconciledDispatchLock(lock),false);
+ assert.equal(store.get(plan.name).state,"reserved");
+ assert.equal(store.dispatchRecovery().lock.ticket_id,31);
+});

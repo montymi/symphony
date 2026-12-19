@@ -13,7 +13,7 @@ const port=(v,fallback)=>{
  const n=/^[1-9][0-9]{3,4}$/.test(raw)?Number(raw):0;
  return n>=1024&&n<=65535?n:0;
 };
-export function startSeshDispatch({env=process.env,store,seams,fetcher,log=console.log,loadSandbox}){
+export function startSeshDispatch({env=process.env,store,seams,fetcher,log=console.log,loadSandbox,bootRecovery}){
  if(env.SYMPHONY_SESH_DISPATCH!=="enabled")return {status:"disabled"};
  if(!hasPolicy())return {status:"refused",code:"policy_not_configured"};
  const controller=port(env.SYMPHONY_BRIDGE_CONTROLLER_PORT,"8082"),elixir=port(env.SYMPHONY_BRIDGE_ELIXIR_PORT,"8083");
@@ -37,7 +37,7 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
   const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,...sdk}):undefined;
   const runtime=injected&&seams.runtime===undefined&&hasRuntimeEnv(env)?createRuntimeSeam({env,...sdk}):undefined;
   const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{}),...(validation?{validation}:{}),...(runtime?{runtime}:{})}:seams;
-  const dispatcher=createDispatcher({store,client,seams:wired,log});
+  const dispatcher=createDispatcher({store,client,seams:wired,log,bootRecovery});
   const server=createDispatchServer({secret,dispatcher});
   // A bind failure must degrade to "no dispatch", never crash the broker process.
   server.on("error",()=>log("SESH_DISPATCH refused listen_failed"));

@@ -24,7 +24,11 @@ const server=createLoopbackBroker({store,readFile,infer,ui});
 // statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still
 // missing scope, validation and runtime seams, the fail-closed defaults refuse every run
 // before any lock, nonce or claim.
-const dispatch=startSeshDispatch({store,seams:{}});
+// Broker readiness lets Elixir start its Sesh bridge. Dispatch waits for the boot stop sweep, then
+// reconciles the retained slot through that bridge; failed reads retry on the next valid wake-up.
+let finishBootRecovery;
+const bootRecovery=new Promise(resolve=>{finishBootRecovery=resolve;});
+const dispatch=startSeshDispatch({store,seams:{},bootRecovery});
 // Private statement intake for Charon-signed admission statements: off unless
 // SYMPHONY_ADMISSION_INTAKE_SECRET is set. Never on the public port; it does not enable dispatch.
 const intake=startAdmissionIntake({store,log:console.log});
@@ -34,7 +38,8 @@ server.listen(8081,"127.0.0.1",()=>{
  console.log("SESH_POLICY "+policyStatus);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
- reconcileOnBoot({store,runs:orphans}).catch(()=>console.log("SESH_RECONCILE skipped unexpected_error"));
+ reconcileOnBoot({store,runs:orphans}).finally(finishBootRecovery)
+  .then(()=>dispatch.dispatcher?.reconcile()).catch(()=>console.log("SESH_RECONCILE skipped unexpected_error"));
 });
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
  dispatch.server?.close();

@@ -176,7 +176,7 @@ export function openRunStore(path) {
     },
     // One durable dispatch slot for the whole controller. A lock left by a dead
     // process is only taken over for the SAME ticket revision and only while no
-    // run row exists; anything else needs manual reconciliation. Never an admin route.
+    // run row exists; anything else needs evidence-based reconciliation. Never an admin route.
     acquireDispatchLock({ticketId,revision,owner},now=Date.now()) {
       if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||
          typeof owner!=="string"||!/^[0-9a-f]{32}$/.test(owner)||!Number.isSafeInteger(now))throw Error("invalid dispatch lock");
@@ -199,15 +199,37 @@ export function openRunStore(path) {
       return transaction(()=>db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=?")
         .run(ticketId,revision,owner).changes===1);
     },
-    // After the provider has confirmed that a run's sandbox is stopped, and only then: give back the one dispatch slot
-    // that run was holding, so later tickets are not blocked behind it. Refused (false) unless the run row is
-    // stopped and no PR write was ever begun for it, which is the same proof canReleaseClaim asks for. It does
-    // not touch Sesh's claim: the owner recovers or re-readies the ticket there.
-    releaseLockOfStoppedRun(name) {
+    // Trusted recovery reads the exact lock and its evidence together, before asking Sesh. No history scan:
+    // stopped runs can still hold the slot, and unrelated historical runs must never release it.
+    dispatchRecovery() {
       return transaction(()=>{
-        const run=get(name);
-        if(!run||run.state!=="stopped"||db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(name)!==undefined)return false;
-        return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=?").run(run.ticket_id,run.revision).changes===1;
+        const lock=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get();
+        if(!lock)return undefined;
+        const preclaim=db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
+        const run=db.prepare("SELECT * FROM runs WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
+        const delivery=run?db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(run.name):undefined;
+        return {lock,preclaim,run,delivery};
+      });
+    },
+    // Only after authoritative Sesh evidence fences this revision. Recheck local evidence and the full lock
+    // identity atomically: a late answer must not clear a replacement lock or a newly started run/delivery.
+    releaseReconciledDispatchLock(lock,now=Date.now()) {
+      return transaction(()=>{
+        const current=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get();
+        if(!current||["ticket_id","revision","owner","acquired_at"].some(k=>current[k]!==lock[k]))return false;
+        const run=db.prepare("SELECT * FROM runs WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
+        if(run&&(!["reserved","stopped"].includes(run.state)||
+          db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(run.name)))return false;
+        if(db.prepare("SELECT 1 AS found FROM runs WHERE state!='stopped' AND (ticket_id!=? OR revision!=?)")
+          .get(lock.ticket_id,lock.revision))return false;
+        // 'reserved' precedes the durable 'starting' intent, so the provider was never called. Retire it
+        // with the lock, otherwise unresolved() would keep blocking the next ticket after a restart.
+        if(run?.state==="reserved"){
+          if(!Number.isSafeInteger(now)||now<run.updated_at)return false;
+          db.prepare("UPDATE runs SET state='stopped',updated_at=? WHERE name=? AND state='reserved'").run(now,run.name);
+        }
+        return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=? AND acquired_at=?")
+          .run(lock.ticket_id,lock.revision,lock.owner,lock.acquired_at).changes===1;
       });
     },
     reserve(plan,claim,now=Date.now(),owner) {
