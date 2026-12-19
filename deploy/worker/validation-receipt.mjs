@@ -1,0 +1,30 @@
+// Operational test evidence, never an admission or release certification.
+import {createHash} from "node:crypto";
+import {policy} from "./policy.mjs";
+const sha=s=>createHash("sha256").update(s).digest("hex");
+const SHA=/^[0-9a-f]{40}$/;
+const keys=(v,expected)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join()===expected.split(",").sort().join();
+const fail=()=>{throw Object.assign(Error("validation_receipt_mismatch"),{code:"validation_receipt_mismatch"});};
+export const checkConfigHash=repo=>sha(JSON.stringify(policy().profileFor(repo)));
+export function validateReceipt(r,p,{requirePassed=true}={}){
+ if(!keys(r,"version,run,repo,ticketId,revision,base,baseTree,tree,head,configHash,startedAt,finishedAt,cleanup,checks")||r.version!==1||
+  r.run!==p.run||r.repo!==p.repo||r.ticketId!==p.ticketId||r.revision!==p.revision||r.base!==p.base||r.baseTree!==p.baseTree||r.tree!==p.tree||r.head!==p.head||
+  ![r.base,r.baseTree,r.tree,r.head].every(s=>typeof s==="string"&&SHA.test(s))||r.configHash!==checkConfigHash(p.repo)||
+  !Number.isSafeInteger(r.startedAt)||!Number.isSafeInteger(r.finishedAt)||r.finishedAt<r.startedAt||r.finishedAt-r.startedAt>3600000||
+  !["stopped","unconfirmed"].includes(r.cleanup)||!Array.isArray(r.checks))fail();
+ const checks=policy().profileFor(p.repo).checks;
+ if(r.checks.length!==checks.length*2)fail();
+ for(const [i,c] of r.checks.entries()){
+  const on=i<checks.length?"base":"candidate",spec=checks[i%checks.length];
+  if(!keys(c,"name,on,outcome,durationMs,commit,tree")||c.name!==spec.name||c.on!==on||
+   !["passed","failed","timeout","output_limit","error","not_run"].includes(c.outcome)||
+   !Number.isSafeInteger(c.durationMs)||c.durationMs<0||c.durationMs>spec.timeoutMs+30000)fail();
+  if(c.outcome==="not_run"){if(c.commit!==null||c.tree!==null||c.durationMs!==0)fail();}
+  else if(c.commit!==(on==="base"?p.base:p.head)||c.tree!==(on==="base"?p.baseTree:p.tree))fail();
+ }
+ if(Buffer.byteLength(JSON.stringify(r))>32768)fail();
+ if(requirePassed&&(r.cleanup!=="stopped"||r.checks.some(c=>c.outcome!=="passed")))fail();
+ return r;
+}
+export const receiptId=r=>sha(JSON.stringify(r));
+export const receiptBlock=r=>`\n\n## Validation receipt\n\nOperational check receipt \`${receiptId(r)}\`.\n\n\`\`\`json\n${JSON.stringify(r,null,2)}\n\`\`\``;

@@ -90,6 +90,7 @@ export async function reconcileDelivery({store,client,runtime,owner,log=console.
  if(typeof runtime?.recoverDelivery!=="function")return result(false,"delivery_recovery_unconfigured");
  const p=store.getDeliveryIntent(run.name);
  if(!p)return result(false,"delivery_intent_missing");
+ try{store.requireValidationReceipt(run.name,p);}catch{return result(false,"delivery_validation_missing");}
  try{
   if(!preclaim||preclaim.repo!==run.repo||preclaim.commit_sha!==run.commit_sha||p.run!==run.name||p.repo!==run.repo||p.base!==run.commit_sha||
     p.ticketId!==lock.ticket_id||p.revision!==lock.revision||p.claimId!==run.claim_id||p.textHash!==preclaim.text_hash||p.expiresAt!==run.expires_at||

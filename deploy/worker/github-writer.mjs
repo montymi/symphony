@@ -5,6 +5,7 @@ import {apiRoot,isTicketId,slug} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
 import {fileScopeHash} from "./scope-policy.mjs";
 import {blobId,treeId,commitId} from "./git-objects.mjs";
+import {validateReceipt,receiptBlock} from "./validation-receipt.mjs";
 const SHA=/^[0-9a-f]{40}$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 // Every branch is <prefix>/<session>/<ticket>/<description> (the prefix is operator policy). The session is the ticket's Sesh session and
@@ -44,13 +45,16 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const fresh=p=>{if(!Number.isSafeInteger(p.expiresAt)||now()>=p.expiresAt-30000)throw fail("delivery_claim_expired");};
  const assertBase=async p=>{if((await get("/git/ref/heads/"+p.baseName)).object?.sha!==p.base)throw fail("delivery_base_changed");};
  const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
+ const bodyFor=p=>`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
+  (p.validation?receiptBlock(p.validation):"")+"\n\n"+marker(p);
  const checkPlan=p=>{
   if(!p||p.version!==1||p.repo!==repoName||!RUN.test(p.run)||!isTicketId(p.ticketId)||!Number.isSafeInteger(p.revision)||p.revision<1||
     !Number.isSafeInteger(p.claimId)||p.claimId<1||!/^sha256:[0-9a-f]{64}$/.test(p.textHash??"")||!Number.isSafeInteger(p.expiresAt)||
     !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==branchFor(p.ticketId,p.session,p.title)||
-    fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
+    fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.baseTree??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
     p.commit.parents?.length!==1||p.commit.parents[0]!==p.base||commitId(p.commit)!==p.head||
-    typeof p.body!=="string"||!p.body.endsWith(marker(p)))throw fail("delivery_plan_invalid");
+    p.body!==bodyFor(p))throw fail("delivery_plan_invalid");
+  if(p.validation)validateReceipt(p.validation,p);
   if(p.payload){
    if(!Array.isArray(p.payload.blobs)||!Array.isArray(p.payload.trees)||p.payload.blobs.some(b=>typeof b.content!=="string"||blobId(b.content)!==b.sha)||
      p.payload.trees.some(t=>treeId(t.tree)!==t.sha)||p.payload.trees.at(-1)?.sha!==p.tree)throw fail("delivery_plan_invalid");
@@ -70,6 +74,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   await assertBase(plan);
   const base=await get("/git/commits/"+repo.commit);
   if(base.sha!==repo.commit||!SHA.test(base.tree?.sha))throw Error("invalid base");
+  plan.baseTree=base.tree.sha;
   const dirs=new Map();
   const directory=async(path,sha)=>{
    if(dirs.has(path))return dirs.get(path);
@@ -104,7 +109,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z")};
   plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[repo.commit],author:person,committer:person};
   plan.head=commitId(plan.commit);
-  plan.body=`Ticket #${claim.id} in ${session}; symphony run ${run}; approved revision ${claim.ready_revision}. Controller-validated proposal; human review required.\n\n${marker(plan)}`;
+  plan.body=bodyFor(plan);
   plan.payload={blobs,trees};checkPlan(plan);return plan;
  };
  const verifyPR=(p,pr)=>{
@@ -121,7 +126,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   return verifyPR(p,await get("/pulls/"+list[0].number));
  };
  const deliver=async(p,journal,{allowCreate=false}={})=>{
-  checkPlan(p);if(typeof journal?.attempt!=="function")throw fail("delivery_journal_required");
+  checkPlan(p);validateReceipt(p.validation,p);if(typeof journal?.attempt!=="function")throw fail("delivery_journal_required");
   await assertBase(p);
   const path="/git/ref/heads/"+p.branch;
   let ref=await maybe(path);
@@ -158,8 +163,12 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  };
  const write=async args=>{
   if(typeof args?.journal?.save!=="function"||typeof args.journal.attempt!=="function")throw fail("delivery_journal_required");
-  const p=await args.journal.save(await prepare(args));
+  const plan=args.prepared??await prepare(args);
+  if(args.repo?.name!==plan.repo||args.repo.commit!==plan.base||args.run!==plan.run||args.claim?.id!==plan.ticketId||args.claim.ready_revision!==plan.revision||args.claim.text_hash!==plan.textHash||args.claim.claim_id!==plan.claimId)throw fail("delivery_plan_invalid");
+  validateReceipt(args.validation,plan);
+  const candidate={...plan,validation:args.validation};candidate.body=bodyFor(candidate);
+  const p=await args.journal.save(candidate);
   return deliver(p,args.journal,{allowCreate:true});
  };
- write.recover=deliver;return write;
+ write.prepare=prepare;write.recover=deliver;return write;
 }

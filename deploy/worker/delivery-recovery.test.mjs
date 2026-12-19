@@ -12,6 +12,7 @@ import {fileScopeHash} from "./scope-policy.mjs";
 import {createDispatcher} from "./dispatch-bridge.mjs";
 import {treeId} from "./git-objects.mjs";
 import {memoryJournal,blob} from "./test-support/github.mjs";
+import {passingReceipt,validatedWrite} from "./test-support/validation.mjs";
 import {gitMock,commit} from "./test-support/github.mjs";
 
 function fixture(t){
@@ -24,7 +25,10 @@ function fixture(t){
  const plan=planRun(claim,repo,now);store.reserve(plan,claim,now);
  for(const [next,old] of [["starting","reserved"],["running","starting"],["stopping","running"],["stopped","stopping"]])store.mark(next,plan.name,old,now);
  store.beginDelivery(plan.name,now);
- const git=gitMock(),write=githubWriter({token:"write",readToken:"read",repo:repo.name,...scope,fetcher:git.fetcher});
+ const git=gitMock(),adapter=githubWriter({token:"write",readToken:"read",repo:repo.name,...scope,fetcher:git.fetcher});
+ const write=async args=>{const prepared=await adapter.prepare(args),validation=passingReceipt(prepared);
+  store.saveValidationReceipt(plan.name,prepared,validation);return adapter({...args,prepared,validation});};
+ write.recover=adapter.recover;
  const journal={save:p=>store.saveDeliveryIntent(plan.name,p),attempt:()=>store.beginPRAttempt(plan.name)};
  let status="doing",pr,submits=0,transitions=0,dropSubmit=false;
  const client={readTicket:async()=>({id:30,ready_revision:1,text_hash:claim.text_hash,status}),
@@ -161,7 +165,7 @@ test("nested replacements and additions preserve unrelated tree entries and mode
  const scope={files:["src/a.py","src/nested/b.py"],newFiles:["src/n.py"]};
  const write=githubWriter({token:"write",readToken:"read",repo:"montymi/sesh",...scope,fetcher:git.fetcher}),journal=memoryJournal();
  const claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),expires_at:new Date(Date.now()+600000).toISOString()};
- await write({repo:{name:"montymi/sesh",commit},claim,run:"sesh-"+"a".repeat(64),title:"Nested edit",session:"Sesh",journal,
+ await validatedWrite(write,{repo:{name:"montymi/sesh",commit},claim,run:"sesh-"+"a".repeat(64),title:"Nested edit",session:"Sesh",journal,
   replacements:{"src/a.py":"x=2\n","src/nested/b.py":"x=3\n","src/n.py":"x=4\n"}});
  const root=git.trees.get(journal.plan.tree);assert.deepEqual(root.filter(e=>e.path!=="src"),outside);
  const actual=git.trees.get(root.find(e=>e.path==="src").sha),nested=git.trees.get(actual.find(e=>e.path==="nested").sha);

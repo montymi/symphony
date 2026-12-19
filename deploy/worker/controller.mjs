@@ -4,7 +4,7 @@ import {githubReader,githubDiscovery,subconsciousInference} from "./provider-ada
 import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
-export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,writePR,submit,limits,spend,readSource}){
+export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -41,13 +41,21 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
     Object.entries(replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
  }
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
- if(await validate({repo,replacements,claim})!==true)throw Error("proposal validation refused");
+ if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
+ const deliveryArgs={repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
+ const prepared=await preparePR(deliveryArgs);
+ const validation=await validate({repo,replacements,claim,plan:prepared});
+ store.saveValidationReceipt(plan.name,prepared,validation);
+ store.requireValidationReceipt(plan.name,{...prepared,validation});
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
  store.beginDelivery(plan.name);
  const journal={save:p=>store.saveDeliveryIntent(plan.name,p),attempt:()=>store.beginPRAttempt(plan.name)};
- const pr=await writePR({repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,journal});
+ const pr=await writePR({...deliveryArgs,prepared,validation,journal});
  if(typeof pr!=="string"||!pr.startsWith("https://github.com/"+repo.name+"/pull/")||!/^\d+$/.test(pr.split("/").at(-1)))throw Error("invalid PR reference");
  store.recordPR(plan.name,pr);
+ const written=store.getDeliveryIntent(plan.name);
+ store.requireValidationReceipt(plan.name,written);
+ if(await verifyPR(written,pr)!==true)throw Error("validated PR head unconfirmed");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile recorded receipt");
  if(await submit({claim,pr})!==true)throw Error("submission not confirmed; reconcile manually");
  store.markSubmitted(plan.name,pr);

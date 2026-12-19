@@ -9,9 +9,10 @@ import {join} from "node:path";
 import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
 import {githubWriter as makeWriter,branchFor} from "./github-writer.mjs";
 
+import {validatedWrite} from "./test-support/validation.mjs";
 import {gitMock as mockGit,commit,memoryJournal} from "./test-support/github.mjs";
 const gitMock=(_new=false,repo="montymi/sesh",base="main")=>mockGit({repo,base});
-const githubWriter=opts=>{const write=makeWriter(opts);return args=>write({...args,journal:args.journal??memoryJournal()});};
+const githubWriter=opts=>{const write=makeWriter(opts);return args=>validatedWrite(write,{...args,journal:args.journal??memoryJournal()});};
 const run="sesh-"+"a".repeat(64);
 const broker="https://symphony.montymi.com";
 const config={broker,run,repo:"montymi/sesh",commit,task:"Edit a.py",files:["a.py"]};

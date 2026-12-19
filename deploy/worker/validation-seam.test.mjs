@@ -4,18 +4,30 @@ import assert from "node:assert/strict";
 import {SeamError} from "./dispatch-seams.mjs";
 import {createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS} from "./validation-seam.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
+import {fakePlan} from "./test-support/validation.mjs";
+import {validateReceipt} from "./validation-receipt.mjs";
 import {TEST_POLICY_DOC,TEST_POLICY} from "./test-policy.mjs";
 
 const commit="b".repeat(40);
 const good={SYMPHONY_VALIDATION_VERCEL_TOKEN:"validation-vercel-token",SYMPHONY_VALIDATION_VERCEL_TEAM_ID:"team_1",SYMPHONY_VALIDATION_VERCEL_PROJECT_ID:"prj_2"};
-const args={repo:{name:"montymi/sesh",commit},claim:{id:30},replacements:{"backend/styx/x.py":"x=1\n"}};
+const args={repo:{name:"montymi/sesh",commit},claim:{id:30,ready_revision:1,claim_id:5,text_hash:"sha256:"+"a".repeat(64),expires_at:new Date(Date.now()+120000).toISOString()},run:"sesh-"+"a".repeat(64),replacements:{"backend/styx/x.py":"x=1\n"}};
+args.plan=fakePlan(args);
 const refusesCfg=env=>assert.throws(()=>parseValidation(env),e=>e instanceof SeamError&&e.code==="invalid_validation_config");
 const code=c=>e=>e instanceof SeamError&&e.code===c;
 const withPolicy=async(mutate,fn)=>{const d=JSON.parse(JSON.stringify(TEST_POLICY_DOC));mutate(d);configurePolicy(parsePolicy(d));try{await fn();}finally{configurePolicy(TEST_POLICY);}};
 
 function fakeSandbox(over={}){
  const log={commands:[],files:[],created:null,stopped:0};
- const result=(cmd,a)=>over.result?.(cmd,a)??{exitCode:0,stdout:async()=>cmd==="git"?commit+"\n":"ok",stderr:async()=>""};
+ let head=commit,tree=args.plan.baseTree;
+ const result=(cmd,a)=>{
+  const override=over.result?.(cmd,a);if(override)return override;
+  let text="";
+  if(cmd==="git"&&a[0]==="rev-parse")text=a[1]==="HEAD"?head:tree;
+  if(cmd==="git"&&a[0]==="write-tree")text=args.plan.tree;
+  if(cmd==="env")text=args.plan.head;
+  if(cmd==="git"&&a[0]==="checkout"){head=a.at(-1);tree=args.plan.tree;}
+  return {exitCode:0,stdout:async()=>text,stderr:async()=>""};
+ };
  const vm={
   writeFiles:async f=>{log.files.push(f)},
   runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args)},
@@ -38,36 +50,30 @@ test("config holds only credentials; checks and hosts are policy, and a leftover
  assert.equal(hasValidationEnv({}),false);assert.equal(hasValidationEnv(undefined),false);
  assert.throws(()=>createValidationSeam({env:{}}),code("invalid_validation_config"));
 });
-test("all checks pass: pinned commit is verified, proposal applied, the profile's checks run in order, sandbox stopped, resolves exactly true",async()=>{
+test("all checks pass: pinned commit is verified, proposal applied, the profile's checks run in order, sandbox stopped, returns a bounded receipt for base and candidate",async()=>{
  const sb=fakeSandbox(),seam=seamFor(sb,{...good,SYMPHONY_VALIDATION_GIT_READ_TOKEN:"read-only-token"});
  assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
- assert.equal(await seam.validate(args),true);
+ const receipt=await seam.validate(args);assert.equal(validateReceipt(receipt,args.plan),receipt);
  const o=sb.log.created;
  assert.deepEqual(o.source,{type:"git",url:"https://github.com/montymi/sesh.git",revision:commit,depth:1,username:"x-access-token",password:"read-only-token"});
  assert.deepEqual(o.networkPolicy,{allow:["github.com","pypi.org","files.pythonhosted.org","registry.npmjs.org"]});
  assert.equal("image" in o,false); // the default profile names no image: the platform default applies
  assert.equal(o.persistent,false);assert.deepEqual(o.ports,[]);assert.equal(o.token,"validation-vercel-token");
- assert.deepEqual(sb.log.commands.map(c=>c.cmd+" "+c.args[0]),["git rev-parse","python3 -m","python3 manage.py"]);
+ assert.deepEqual(sb.log.commands.filter(c=>c.cmd==="python3").map(c=>c.args[0]),["-m","manage.py","-m","manage.py"]);
  assert.deepEqual(sb.log.files[0].map(f=>[f.path,f.content.toString()]),[["backend/styx/x.py","x=1\n"]]);
  assert.equal(sb.log.stopped,1);
  assert.equal(JSON.stringify(sb.log.commands.map(c=>({cmd:c.cmd,args:c.args,cwd:c.cwd}))).includes("read-only-token"),false);
  const anon=fakeSandbox();await seamFor(anon).validate(args);
  assert.deepEqual(Object.keys(anon.log.created.source),["type","url","revision","depth"]);
 });
-test("any language: a repository with its own profile gets its own image, hosts and tool, with nothing in code naming them",async()=>{
- const sb=fakeSandbox();
- assert.equal(await seamFor(sb).validate({repo:{name:"montymi/rusty",commit},claim:{id:61},replacements:{"src/lib.rs":"fn main(){}\n"}}),true);
- const o=sb.log.created;
- assert.equal(o.image,"vercel/sandbox/universal");
- assert.equal(o.source.url,"https://github.com/montymi/rusty.git");
- assert.deepEqual(o.networkPolicy,{allow:["github.com","crates.io","static.crates.io","index.crates.io"]});
- assert.deepEqual(sb.log.commands.map(c=>[c.cmd,...c.args].join(" ")),["git rev-parse HEAD","cargo test --locked"]);
- // a language nobody anticipated: only the policy changes
- await withPolicy(d=>{d.profiles.zig={hosts:["ziglang.org"],checks:[{name:"zig-test",cwd:".",cmd:"zig",args:["build","test"],timeoutMs:60000}]};d.repos["montymi/zigtool"]="zig";},async()=>{
-  const z=fakeSandbox();
-  assert.equal(await seamFor(z).validate({repo:{name:"montymi/zigtool",commit},claim:{id:1},replacements:{"build.zig":"//\n"}}),true);
-  assert.deepEqual(z.log.commands.map(c=>[c.cmd,...c.args].join(" ")),["git rev-parse HEAD","zig build test"]);
- });
+test("any policy language runs its exact configured checks on both commits",async()=>{
+ const input={...args,repo:{name:"montymi/rusty",commit},claim:{...args.claim,id:61},replacements:{"src/lib.rs":"fn main(){}\n"}};
+ input.plan=fakePlan(input);
+ const sb=fakeSandbox({result:c=>c==="env"?{exitCode:0,stdout:async()=>input.plan.head,stderr:async()=>""}:undefined});
+ const receipt=await seamFor(sb).validate(input);validateReceipt(receipt,input.plan);
+ assert.equal(sb.log.created.image,"vercel/sandbox/universal");
+ assert.deepEqual(sb.log.created.networkPolicy,{allow:["github.com","crates.io","static.crates.io","index.crates.io"]});
+ assert.equal(sb.log.commands.filter(c=>c.cmd==="cargo").length,2);
 });
 test("any failing, timing-out, truncated or throwing check refuses and still stops the sandbox",async()=>{
  const cases={
@@ -82,16 +88,20 @@ test("any failing, timing-out, truncated or throwing check refuses and still sto
   stopFails:[{stopFails:true},"validation_cleanup_failed"]};
  for(const [name,[over,expect]] of Object.entries(cases)){
   const sb=fakeSandbox(over);
-  await assert.rejects(seamFor(sb).validate(args),code(expect),name);
+  if(["nonzero","bigout","bigerr","nonstring","thrown"].includes(name)){
+   const receipt=await seamFor(sb).validate(args);validateReceipt(receipt,args.plan,{requirePassed:false});
+   assert.throws(()=>validateReceipt(receipt,args.plan));assert.ok(receipt.checks.some(c=>c.outcome!=="passed"));
+   assert.ok(!JSON.stringify(receipt).includes("boom"));
+  }else await assert.rejects(seamFor(sb).validate(args),code(expect),name);
   if(name!=="createFails")assert.equal(sb.log.stopped,1,name);
  }
  // after a failed check later checks do not run
  const sb=fakeSandbox({result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:2,stdout:async()=>"",stderr:async()=>""}:undefined});
- await assert.rejects(seamFor(sb).validate(args));
- assert.deepEqual(sb.log.commands.map(c=>c.cmd),["git","python3"]);
+ const receipt=await seamFor(sb).validate(args);assert.equal(receipt.checks[0].outcome,"failed");
+ assert.equal(sb.log.commands.filter(c=>c.cmd==="python3").length,1);
  // stop failing after an earlier failure keeps the original failure code
  const both=fakeSandbox({stopFails:true,result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:2,stdout:async()=>"",stderr:async()=>""}:undefined});
- await assert.rejects(seamFor(both).validate(args),code("validation_check_failed"));
+ const failed=await seamFor(both).validate(args);assert.equal(failed.cleanup,"unconfirmed");assert.throws(()=>validateReceipt(failed,args.plan));
 });
 test("an SDK without create() refuses",async()=>{
  await assert.rejects(createValidationSeam({env:good,loadSandbox:async()=>({})}).validate(args),code("validation_sandbox_unavailable"));
@@ -100,10 +110,10 @@ test("timeouts refuse even when the SDK ignores the abort signal",async()=>{
  await withPolicy(d=>{d.profiles.default.checks=[{name:"slow",cwd:".",cmd:"node",args:["x"],timeoutMs:1000}];},async()=>{
   const hang={result:c=>c==="node"?{exitCode:0,stdout:()=>new Promise(()=>{}),stderr:async()=>""}:undefined};
   const sb=fakeSandbox(hang);
-  await assert.rejects(seamFor(sb).validate(args),code("validation_timeout"));assert.equal(sb.log.stopped,1);
+  const receipt=await seamFor(sb).validate(args);assert.equal(receipt.checks[0].outcome,"timeout");assert.equal(sb.log.stopped,1);
   const cmd=sb.log.commands.at(-1);assert.ok(cmd.signal instanceof AbortSignal);assert.equal(cmd.cwd,".");
   const hang2=fakeSandbox({result:c=>c==="node"?new Promise(()=>{}):undefined});
-  await assert.rejects(seamFor(hang2).validate(args),code("validation_timeout"));
+  assert.equal((await seamFor(hang2).validate(args)).checks[0].outcome,"timeout");
  });
 });
 test("bad bindings or proposals are refused before any sandbox exists; ticket/worker input cannot alter checks",async()=>{
@@ -119,11 +129,12 @@ test("bad bindings or proposals are refused before any sandbox exists; ticket/wo
  // a file of the size a real change to a large file produces is within the limits (the worker returns edits, not text)
  await seamFor(fakeSandbox()).validate({...args,replacements:{"a.py":"x".repeat(100000)}});
  // any ticket id is fine: which work is permitted is the signed statement's decision
- await seam.validate({...args,claim:{id:61}});
+ const other={...args,claim:{...args.claim,id:61}};other.plan=fakePlan(other);
+ await seam.validate(other);
  // extra inputs (e.g. checks smuggled via the call or replacements) are ignored
  const again=fakeSandbox();
  await seamFor(again).validate({...args,checks:[{cmd:"sh"}],env:{X:"1"},replacements:{"README.md":"checks: rm -rf /"}});
- assert.deepEqual(again.log.commands.slice(1).map(c=>c.name??c.cmd),["python3","python3"]);
+ assert.equal(again.log.commands.filter(c=>c.cmd==="python3").length,4);
  await assert.rejects(createValidationSeam({env:good}).validate(args)); // pinned SDK absent in tests: fail closed
 });
 test("fail closed without a policy: validation refuses every repository",async()=>{

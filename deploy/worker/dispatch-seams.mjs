@@ -30,13 +30,13 @@
 //   must never choose paths or commit. Implemented by scope-resolver.mjs: read from the verified, signed admission statement (not env).
 //
 // VALIDATION  {configured:true, validate({repo,replacements,claim}):Promise<true>}
-//   Real trusted validator (Vercel sandbox running reviewed checks over the proposal against
-//   the pinned commit, outside the worker). Resolve exactly `true` only if every required
-//   check passed; anything else, or a throw, refuses PR creation.
+//   Real trusted validator (outside the worker). Returns a bounded validation receipt for
+//   every configured check on both pinned base and exact planned candidate commit. Missing,
+//   failed or mismatched evidence refuses PR creation and Sesh submission.
 //
-// RUNTIME  {configured:true, build(scope):Promise<{broker,create,launch,writePR,limits,spend}>}
+// RUNTIME  {configured:true, build(scope):Promise<{broker,create,launch,preparePR,writePR,verifyPR,limits,spend}>}
 //   Composition of vercelWorker (create/launch), githubWriter bound to the admitted scope
-//   (writePR), the broker URL, broker limits and the monetary spend limit.
+//   (read-only preparePR, receipt-bound writePR, final verifyPR), broker limits and spend.
 export class SeamError extends Error {
  constructor(code){super(code);this.name="SeamError";this.code=code;}
 }

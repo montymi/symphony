@@ -125,8 +125,8 @@ Logs use `SESH_DELIVERY released|retained t<id> r<revision> <code>` without sour
 retain the journal for another verification attempt. Old delivery rows without a plan stay manual; their
 identity is never guessed from a branch name. Do not delete a delivery/lock or reset the attempt marker to retry.
 
-These records prove operational delivery identity only. They are not release evidence, check receipts (#90),
-independent certification, or Hades admission authority (#72). They do not enable production dispatch or promotion.
+These delivery records prove operational identity only. The check receipts below add test evidence; neither is
+independent release certification or Hades admission authority (#72). They do not enable production promotion.
 Tests: `node --test deploy/worker/delivery-recovery.test.mjs deploy/worker/git-objects.test.mjs`.
 ## Resuming a model call
 
@@ -170,6 +170,33 @@ restart, budget settlement, refusal, deadline, scope and storage limits. In the 
 `python -m unittest test_resumable_transport test_https_loop` also exercises the real Python agent over TLS,
 deliberately drops a call acknowledgement, and checks exactly three upstream calls and three settlements for
 three distinct model invocations. These checks use scripted upstream responses and never re-run production #30.
+
+### Validation receipts for review
+
+PR delivery now requires an immutable validation receipt in SQLite. The runtime first prepares the exact Git
+tree/head using read-only GitHub operations. The trusted validator checks the base commit/tree, runs every
+operator-profile check on that base, clears generated base artifacts, applies the proposal, and verifies the
+candidate tree. It constructs and checks the exact planned commit locally, checks it out, and repeats every
+configured check on that candidate head. Tracked source must remain unchanged before/after each check. Candidate
+checks cannot reuse generated base artifacts; dependency installation, where configured, runs on both commits.
+
+The receipt binds run, repository, ticket revision, base SHA/tree, candidate tree/head, the exact configured
+profile digest, and bounded timestamps. Each check records its operator name, base/candidate target, actual
+commit/tree, outcome and duration. Failed/unrun checks are persisted for diagnosis and block delivery. Test
+stdout/stderr, command arguments, exception text, environment and credentials are excluded; unknown fields and
+oversized receipts are refused. Successful evidence also requires confirmed validator sandbox cleanup.
+
+The PR body contains the full receipt and its content digest under **Validation receipt**. Sesh's stored PR URL
+links the review to that evidence; the local receipt also records `<PR URL>#validation-receipt`. The receipt is
+persisted before GitHub writes. Immediately before Sesh submission the runtime verifies the exact live branch,
+base, head, PR and receipt body again. Recovery requires that same receipt and today's identical check profile;
+it never invents results for legacy runs or silently skips missing checks. Profile changes need owner review.
+An expired `review` submit may confirm an existing exact receipt, never rerun or create work under an old claim.
+
+All tickets, including #30, require every configured check on both exact commits. To prove the full Styx suite,
+the operator profile must include the complete `python3 manage.py test styx` check; a different command or a
+different SHA cannot stand in for it. A receipt for a disposable staging change does not certify #30's PR.
+These are operational test records, not the independent operator-owned release evidence governed by #72.
 
 ## What the worker returns: edits, not files
 
