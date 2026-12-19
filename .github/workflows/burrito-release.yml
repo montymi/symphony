@@ -113,7 +113,7 @@ jobs:
           - target: macos_x86_64
             runner: macos-15-intel
           - target: macos_arm64
-            runner: macos-14
+            runner: macos-15
 
     steps:
       - name: Download release assets
@@ -128,13 +128,18 @@ jobs:
           test -n "$artifact"
           chmod +x "$artifact"
 
-          set +e
-          output="$(SYMPHONY_INSTALL_DIR="$RUNNER_TEMP/symphony-install" "$artifact" 2>&1)"
-          status=$?
-          set -e
+          check_warning() {
+            status=0
+            output="$(SYMPHONY_INSTALL_DIR="$RUNNER_TEMP/symphony-install" "$artifact" "$@" 2>&1)" || status=$?
+            if test "$status" -ne 1 || ! grep -Fq "This Symphony implementation is a low key engineering preview." <<<"$output"; then
+              echo "Expected the Symphony acknowledgement warning and exit 1, got status $status"
+              printf '%s\n' "$output" | head -c 1200
+              exit 1
+            fi
+          }
 
-          test "$status" -eq 1
-          grep -F "This Symphony implementation is a low key engineering preview." <<<"$output"
+          check_warning
+          check_warning WORKFLOW.md
 
   release:
     if: inputs.nightly || startsWith(github.ref, 'refs/tags/v')
