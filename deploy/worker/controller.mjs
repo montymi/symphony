@@ -44,7 +44,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  if(await validate({repo,replacements,claim})!==true)throw Error("proposal validation refused");
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
  store.beginDelivery(plan.name);
- const pr=await writePR({repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session});
+ const journal={save:p=>store.saveDeliveryIntent(plan.name,p),attempt:()=>store.beginPRAttempt(plan.name)};
+ const pr=await writePR({repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,journal});
  if(typeof pr!=="string"||!pr.startsWith("https://github.com/"+repo.name+"/pull/")||!/^\d+$/.test(pr.split("/").at(-1)))throw Error("invalid PR reference");
  store.recordPR(plan.name,pr);
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired after PR creation; reconcile recorded receipt");

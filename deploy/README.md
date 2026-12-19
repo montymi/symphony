@@ -56,7 +56,7 @@ The controller requires all of the following before freeing the slot:
 
 - The durable preclaim matches the run's repository and commit. No run, or a `reserved` run before any provider
   request, proves no sandbox was started; any other run must be `stopped` after provider confirmation.
-- No delivery row exists. `writing`, `pr_recorded` and `submitted` all retain the slot for delivery reconciliation.
+- No delivery row exists. A delivery is handled by the separate exact-receipt reconciliation below.
 - A fresh authoritative Sesh read proves the old revision is fenced: the ticket is `open` at that revision or a
   later one, or its ready revision has advanced. A `ready` ticket at the same revision is insufficient: an
   interrupted claim request might still commit. Same-revision `review` or `done` also needs manual investigation.
@@ -76,7 +76,7 @@ ticket text, nonces, credentials and provider error messages are never logged.
 | Retained code | Evidence still needed |
 |---|---|
 | `sandbox_stop_unconfirmed` | Provider-confirmed stop; repair provider access and restart to retry the stop sweep |
-| `delivery_writing`, `delivery_pr_recorded`, `delivery_submitted` | Reconcile the possible GitHub/Sesh write and its receipt |
+| `delivery_intent_missing`, `delivery_recovery_unconfigured` | Legacy delivery needs owner review, or runtime configuration |
 | `preclaim_missing`, `run_binding_mismatch` | Investigate the missing or inconsistent durable claim binding |
 | `sesh_unavailable`, `sesh_binding_mismatch` | A successful, correctly bound live Sesh read |
 | `claim_unresolved`, `claim_receipt_missing` | Owner recovery of the old claim, or its exact durable receipt |
@@ -88,6 +88,46 @@ For an isolated recovery check, run `node deploy/worker/reconcile.test.mjs` and
 `node deploy/worker/dispatch-bridge.test.mjs`. These use temporary SQLite stores and fake provider/Sesh adapters to
 interrupt after claim and sandbox stop, reopen the store, and prove the next independently approved ticket can
 run while uncertain writes and unrelated locks stay protected. They do not recover any production ticket.
+
+### Recovering an interrupted PR delivery
+
+After the worker has stopped and the trusted validator accepts its proposal, the controller saves a delivery
+plan in the private SQLite store before any GitHub mutation. It binds the run, claim, ticket revision/hash,
+repository, original admitted file scope, branch, default base, tree and exact expected head commit. Explicit
+author/committer/date and Git object serialization make that head known in advance. The pending source payload
+is limited to 4 MiB per run and discarded when the verified PR receipt is saved; identity metadata remains.
+
+On boot and before a later dispatch, recovery handles this delivery before ordinary claim/lock release. The
+sandbox must be confirmed stopped, the original preclaim must match, and a fresh Sesh read must still show the
+same approved revision/hash in `doing` or `review`. A live dispatch cannot recover itself. Recovery uses the
+original claim nonce; it never starts a worker, repeats validation, consumes another admission or claims again.
+
+While that original claim is fresh and Sesh is `doing`, missing Git objects and the unique branch may be created
+from the saved plan. An existing branch must point at the exact planned head; recovery never updates or force
+pushes it. The head's tree and single parent must match. Recovery searches all PR states for this branch/base and
+adopts only one open PR with the exact repository, branch, base SHA, head SHA and full controller marker/body.
+Base/head drift, closed/foreign PRs or multiple results keep the lock for owner review.
+
+Before the first PR POST, a SQLite compare-and-set records that creation was attempted. A lost response can be
+recovered by reading the matching PR. If that attempt has no visible result, recovery retains the lock: an empty
+read cannot prove the first request will not still commit, so it never sends a second PR creation request. New
+PRs are drafts. No automatic merge or approval is added.
+
+Once GitHub is verified, recovery saves the PR receipt and retries only the original Sesh `submit`. Sesh checks
+the claiming service, current editor membership, revision/hash/nonce and PR, and an exact `review` replay is
+idempotent even after expiry. A `doing` claim too close to expiry cannot advance. A `review` ticket allows only
+verification of an existing PR, never creation. Only confirmed submission and a final SQLite check of the exact
+lock identity, stopped runs and submitted receipt release the queue. A lost Sesh reply remains recoverable.
+
+Logs use `SESH_DELIVERY released|retained t<id> r<revision> <code>` without source content, nonces or credentials.
+`delivery_pr_unknown`, `delivery_pr_ambiguous`, `delivery_*_mismatch` and `delivery_base_changed` need owner review.
+`delivery_claim_expired` needs owner reconciliation; `delivery_github_unavailable` and `delivery_unconfirmed`
+retain the journal for another verification attempt. Old delivery rows without a plan stay manual; their
+identity is never guessed from a branch name. Do not delete a delivery/lock or reset the attempt marker to retry.
+
+These records prove operational delivery identity only. They are not release evidence, check receipts (#90),
+independent certification, or Hades admission authority (#72). They do not enable production dispatch or promotion.
+Tests: `node --test deploy/worker/delivery-recovery.test.mjs deploy/worker/git-objects.test.mjs`.
 
 ## What the worker returns: edits, not files
 

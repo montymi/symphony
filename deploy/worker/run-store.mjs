@@ -6,7 +6,8 @@ import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from 
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { authorizeOperation } from "./broker-policy.mjs";
-import {DISCOVERY_MODE} from "./scope-policy.mjs";
+import {DISCOVERY_MODE,fileScopeHash} from "./scope-policy.mjs";
+import {commitId} from "./git-objects.mjs";
 import { normalizeChat, chatBytes } from "./chat-contract.mjs";
 import { dirname, isAbsolute } from "node:path";
 import { isPrUrl, isRepo } from "./repo-policy.mjs";
@@ -94,6 +95,11 @@ export function openRunStore(path) {
     pr TEXT UNIQUE, updated_at INTEGER NOT NULL,
     CHECK((state='writing' AND pr IS NULL) OR (state!='writing' AND pr IS NOT NULL))
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS delivery_intents (
+    run_name TEXT PRIMARY KEY REFERENCES deliveries(run_name), metadata TEXT NOT NULL,
+    payload TEXT, pr_attempted INTEGER NOT NULL DEFAULT 0 CHECK(pr_attempted IN (0,1)),
+    updated_at INTEGER NOT NULL
+  ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
@@ -136,6 +142,10 @@ export function openRunStore(path) {
   ) STRICT;`);
   db.prepare("DELETE FROM run_events WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
+  const intent = name => {
+    const r=db.prepare("SELECT * FROM delivery_intents WHERE run_name=?").get(name);
+    return r?{...JSON.parse(r.metadata),payload:r.payload===null?null:JSON.parse(r.payload),prAttempted:r.pr_attempted===1}:undefined;
+  };
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
     try { const r=fn(); db.exec("COMMIT"); return r; }
@@ -273,6 +283,36 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
       });
     },
+    // Only the controller-validated proposal for the original admitted scope can acquire a
+    // delivery identity. No remote mutations precede this FULL-synchronous SQLite commit.
+    saveDeliveryIntent(name,plan,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name),d=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        const pre=run?db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(run.ticket_id,run.revision):undefined;
+        if(!run||run.state!=="stopped"||d?.state!=="writing"||!pre||!Number.isSafeInteger(now)||now<d.updated_at||now>=run.expires_at-30000||
+          plan?.version!==1||plan.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||plan.ticketId!==run.ticket_id||plan.revision!==run.revision||
+          plan.claimId!==run.claim_id||plan.expiresAt!==run.expires_at||plan.textHash!==pre.text_hash||pre.repo!==run.repo||pre.commit_sha!==run.commit_sha||
+          JSON.parse(pre.evidence).fileScopeHash!==fileScopeHash(plan.scope)||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||
+          plan.commit.parents[0]!==run.commit_sha||!plan.payload)throw Error("delivery intent denied");
+        const {payload,prAttempted,...metadata}=plan;
+        const m=JSON.stringify(metadata),p=JSON.stringify(payload);
+        if(Buffer.byteLength(m)+Buffer.byteLength(p)>4*1024*1024)throw Error("delivery intent too large");
+        const old=db.prepare("SELECT * FROM delivery_intents WHERE run_name=?").get(name);
+        if(old){if(old.metadata!==m||old.payload!==p)throw Error("delivery intent conflict");}
+        else db.prepare("INSERT INTO delivery_intents(run_name,metadata,payload,updated_at) VALUES(?,?,?,?)").run(name,m,p,now);
+        return intent(name);
+      });
+    },
+    getDeliveryIntent(name) { return intent(name); },
+    // Exactly one PR creation attempt, committed before POST. A lost acknowledgement is
+    // reconciled by exact remote identity, never reset on restart or on an empty read.
+    beginPRAttempt(name,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name),d=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        if(run?.state!=="stopped"||d?.state!=="writing"||!Number.isSafeInteger(now)||now<d.updated_at||now>=run.expires_at-30000)throw Error("PR attempt denied");
+        return db.prepare("UPDATE delivery_intents SET pr_attempted=1,updated_at=? WHERE run_name=? AND pr_attempted=0 AND updated_at<=?").run(now,name,now).changes===1;
+      });
+    },
     recordPR(name,pr,now=Date.now()) {
       return transaction(()=>{
         const run=get(name),delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
@@ -281,9 +321,22 @@ export function openRunStore(path) {
           throw Error("PR receipt denied");
         const changed=db.prepare("UPDATE deliveries SET state='pr_recorded',pr=?,updated_at=? WHERE run_name=? AND state='writing'").run(pr,now,name);
         if(changed.changes!==1)throw Error("delivery conflict");
+        // Keep immutable identities for verification, discard source content after a receipt.
+        db.prepare("UPDATE delivery_intents SET payload=NULL,updated_at=? WHERE run_name=?").run(now,name);
       });
     },
     getDelivery(name) { return db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name); },
+    releaseSubmittedDispatchLock(lock,name,pr) {
+      return transaction(()=>{
+        const current=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get(),run=get(name);
+        if(!current||["ticket_id","revision","owner","acquired_at"].some(k=>current[k]!==lock[k])||
+          run?.state!=="stopped"||run.ticket_id!==lock.ticket_id||run.revision!==lock.revision||
+          !db.prepare("SELECT 1 FROM deliveries WHERE run_name=? AND state='submitted' AND pr=?").get(name,pr)||
+          !intent(name)||db.prepare("SELECT 1 FROM runs WHERE state!='stopped'").get())return false;
+        return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=? AND acquired_at=?")
+          .run(lock.ticket_id,lock.revision,lock.owner,lock.acquired_at).changes===1;
+      });
+    },
     markSubmitted(name,pr,now=Date.now()) {
       return transaction(()=>{
         const delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);

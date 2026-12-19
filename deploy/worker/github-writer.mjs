@@ -1,8 +1,10 @@
 // Trusted controller only. Never expose this adapter to a worker.
 import {withinReplacementLimits} from "./edits.mjs";
 import {githubReader} from "./provider-adapters.mjs";
-import {apiRoot,isRepo,isTicketId,slug} from "./repo-policy.mjs";
+import {apiRoot,isTicketId,slug} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
+import {fileScopeHash} from "./scope-policy.mjs";
+import {blobId,treeId,commitId} from "./git-objects.mjs";
 const SHA=/^[0-9a-f]{40}$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
 // Every branch is <prefix>/<session>/<ticket>/<description> (the prefix is operator policy). The session is the ticket's Sesh session and
@@ -18,65 +20,146 @@ export const branchFor=(ticket,session,title)=>{
 };
 const BRANCH=/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
 const safe=p=>typeof p==="string"&&p.length<=512&&p.split("/").every(x=>x&&x!=="."&&x!==".."&&x.toLowerCase()!==".git")&&!/[%\\\x00-\x1f\x7f]/.test(p);
-export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],fetcher=fetch}){
- const ROOT=apiRoot(repoName); // throws unless the policy names this repository
+// The SQLite journal is supplied by the trusted controller, never by a worker. An exact
+// commit (including author/date) is durable BEFORE the first GitHub mutation. Git objects
+// and unique refs can be retried by identity; a PR POST cannot, so it has a durable CAS.
+export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],readMode,fetcher=fetch,now=Date.now}){
+ const ROOT=apiRoot(repoName);
  if(typeof token!=="string"||!token||typeof readToken!=="string"||!readToken||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||![...files,...newFiles].every(safe))throw Error("invalid writer scope");
- const allowed=new Set([...files,...newFiles]), additions=new Set(newFiles);
- const request=async(method,path,body,credential=token)=>{
-  const res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+credential,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
-  if(!res.ok||!res.body)throw Error("GitHub operation refused: "+res.status);
+ const scope={files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode})};
+ const scopeHash=fileScopeHash(scope),allowed=new Set([...files,...newFiles]),additions=new Set(newFiles);
+ const fail=(code,status)=>Object.assign(Error(code),{code,...(status===undefined?{}:{status})});
+ const request=async(method,path,body)=>{
+  let res;
+  try{res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+(method==="GET"?readToken:token),Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});}
+  catch{throw fail("delivery_github_unavailable");}
+  if(!res.ok||!res.body)throw fail("delivery_github_refused",res.status);
   const reader=res.body.getReader();let size=0;const chunks=[];
-  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144)throw Error("GitHub response too large");chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144)throw fail("delivery_response_large");chunks.push(Buffer.from(value));}}
+  finally{await reader.cancel().catch(()=>{});}
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
  };
- const get=path=>request("GET",path,undefined,readToken);
- const post=(path,body)=>request("POST",path,body);
- return async({repo,replacements,claim,run,title,session})=>{
-  if(repo?.name!==repoName||!SHA.test(repo.commit)||!isTicketId(claim?.id)||claim.service!==policy().service.id||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
-  const branch=branchFor(claim.id,session,title);
-  const headline=String(title).split("\n")[0].trim().slice(0,200);
+ const get=path=>request("GET",path),post=(path,body)=>request("POST",path,body);
+ const maybe=async path=>{try{return await get(path);}catch(e){if(e.status===404)return undefined;throw e;}};
+ const fresh=p=>{if(!Number.isSafeInteger(p.expiresAt)||now()>=p.expiresAt-30000)throw fail("delivery_claim_expired");};
+ const assertBase=async p=>{if((await get("/git/ref/heads/"+p.baseName)).object?.sha!==p.base)throw fail("delivery_base_changed");};
+ const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
+ const checkPlan=p=>{
+  if(!p||p.version!==1||p.repo!==repoName||!RUN.test(p.run)||!isTicketId(p.ticketId)||!Number.isSafeInteger(p.revision)||p.revision<1||
+    !Number.isSafeInteger(p.claimId)||p.claimId<1||!/^sha256:[0-9a-f]{64}$/.test(p.textHash??"")||!Number.isSafeInteger(p.expiresAt)||
+    !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==branchFor(p.ticketId,p.session,p.title)||
+    fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
+    p.commit.parents?.length!==1||p.commit.parents[0]!==p.base||commitId(p.commit)!==p.head||
+    typeof p.body!=="string"||!p.body.endsWith(marker(p)))throw fail("delivery_plan_invalid");
+  if(p.payload){
+   if(!Array.isArray(p.payload.blobs)||!Array.isArray(p.payload.trees)||p.payload.blobs.some(b=>typeof b.content!=="string"||blobId(b.content)!==b.sha)||
+     p.payload.trees.some(t=>treeId(t.tree)!==t.sha)||p.payload.trees.at(-1)?.sha!==p.tree)throw fail("delivery_plan_invalid");
+  }
+ };
+ const prepare=async({repo,replacements,claim,run,title,session})=>{
+  if(repo?.name!==repoName||!SHA.test(repo.commit)||!isTicketId(claim?.id)||claim.service!==policy().service.id||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||
+    !Number.isSafeInteger(claim.claim_id)||claim.claim_id<1||!/^sha256:[0-9a-f]{64}$/.test(claim.text_hash??"")||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
+  const branch=branchFor(claim.id,session,title),headline=title.split("\n")[0].trim().slice(0,200);
   const entries=Object.entries(replacements);
-  if(!entries.length||entries.length>allowed.size||!withinReplacementLimits(replacements)||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\x00")))throw Error("writer scope refused");
-  const fresh=()=>{if(!Number.isFinite(Date.parse(claim.expires_at))||Date.now()>=Date.parse(claim.expires_at)-30000)throw Error("claim expired");};
-  // The base is the repository's default branch (main, master, ...), read once and pinned for this write.
-  fresh(); // an expired claim makes no GitHub call at all
-  const baseName=(await get("")).default_branch;
-  if(typeof baseName!=="string"||!BRANCH.test(baseName)||baseName.includes(".."))throw Error("invalid default branch");
-  const assertBase=async()=>{const ref=await get("/git/ref/heads/"+baseName);if(ref.object?.sha!==repo.commit)throw Error("base changed");};
-  fresh();await assertBase();
+  if(!entries.length||entries.length>allowed.size||!withinReplacementLimits(replacements)||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\0")||!v.isWellFormed()))throw Error("writer scope refused");
+  const plan={version:1,run,repo:repoName,ticketId:claim.id,revision:claim.ready_revision,claimId:claim.claim_id,textHash:claim.text_hash,
+   expiresAt:Date.parse(claim.expires_at),branch,base:repo.commit,title,session,scope};
+  fresh(plan);
+  plan.baseName=(await get("")).default_branch;
+  if(typeof plan.baseName!=="string"||!BRANCH.test(plan.baseName)||plan.baseName.includes(".."))throw Error("invalid default branch");
+  await assertBase(plan);
   const base=await get("/git/commits/"+repo.commit);
   if(base.sha!==repo.commit||!SHA.test(base.tree?.sha))throw Error("invalid base");
-  const read=githubReader({token:readToken,repo:repo.name,commit:repo.commit,fetcher});
-  const tree=[];
+  const dirs=new Map();
+  const directory=async(path,sha)=>{
+   if(dirs.has(path))return dirs.get(path);
+   const t=await get("/git/trees/"+sha);
+   if(t.sha!==sha||t.truncated||!Array.isArray(t.tree)||treeId(t.tree)!==sha)throw Error("invalid tree");
+   const node={path,entries:t.tree.map(({path,mode,type,sha})=>({path,mode,type,sha}))};dirs.set(path,node);return node;
+  };
+  const read=githubReader({token:readToken,repo:repoName,commit:repo.commit,fetcher}),blobs=[];
+  await directory("",base.tree.sha);
   for(const [path,content] of entries){
-   const isNew=additions.has(path),parts=path.split("/");
-   let sha=base.tree.sha,entry;
-   for(let i=0;i<parts.length;i++){
-    const t=await get("/git/trees/"+sha);
-    if(t.sha!==sha||t.truncated||!Array.isArray(t.tree))throw Error("invalid tree");
-    entry=t.tree.find(e=>e.path===parts[i]);
-    if(i===parts.length-1&&isNew){if(entry)throw Error("new file already exists");break;}
-    if(!entry||!SHA.test(entry.sha))throw Error("invalid file");
-    if(i<parts.length-1&&(entry.type!=="tree"||entry.mode!=="040000"))throw Error("parent is not a directory");
-    sha=entry.sha;
+   const parts=path.split("/"),name=parts.pop();let parent=dirs.get(""),dir="";
+   for(const part of parts){
+    const e=parent.entries.find(e=>e.path===part);
+    if(e?.type!=="tree"||e.mode!=="040000")throw Error("parent is not a directory");
+    dir=dir?dir+"/"+part:part;parent=await directory(dir,e.sha);
    }
-   if(isNew){tree.push({path,mode:"100644",type:"blob",content});continue;}
-   if(entry.type!=="blob"||!["100644","100755"].includes(entry.mode))throw Error("not a regular file");
-   const original=await read({kind:"repo.read",repo:repo.name,commit:repo.commit,path});
-   if(original===content)throw Error("no-op replacement");
-   tree.push({path,mode:entry.mode,type:"blob",content});
+   const old=parent.entries.find(e=>e.path===name);
+   if(additions.has(path)){if(old)throw Error("new file already exists");}
+   else{
+    if(old?.type!=="blob"||!["100644","100755"].includes(old.mode))throw Error("not a regular file");
+    if(await read({kind:"repo.read",repo:repoName,commit:repo.commit,path})===content)throw Error("no-op replacement");
+   }
+   const sha=blobId(content);blobs.push({sha,content});
+   parent.entries=parent.entries.filter(e=>e.path!==name).concat({path:name,mode:old?.mode??"100644",type:"blob",sha});
   }
-  fresh();await assertBase();
-  const proposed=await post("/git/trees",{base_tree:base.tree.sha,tree});
-  if(!SHA.test(proposed.sha))throw Error("invalid proposed tree");
-  const commit=await post("/git/commits",{message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".",tree:proposed.sha,parents:[repo.commit]});
-  if(!SHA.test(commit.sha))throw Error("invalid proposed commit");
-  fresh();await assertBase();
-  const ref=await post("/git/refs",{ref:"refs/heads/"+branch,sha:commit.sha});
-  if(ref.ref!=="refs/heads/"+branch||ref.object?.sha!==commit.sha)throw Error("unconfirmed branch");
-  fresh();await assertBase();
-  const pr=await post("/pulls",{title:headline,head:branch,base:baseName,body:"Ticket #"+claim.id+" in "+session+"; symphony run "+run+"; approved revision "+claim.ready_revision+". Controller-validated proposal; human review required."});
-  if(!Number.isSafeInteger(pr.number)||pr.number<1||pr.html_url!==ROOT.replace("api.github.com/repos/","github.com/")+"/pull/"+pr.number||pr.head?.sha!==commit.sha||pr.base?.ref!==baseName)throw Error("unconfirmed PR");
-  return pr.html_url;
+  const trees=[];
+  for(const d of [...dirs.values()].sort((a,b)=>b.path.split("/").length-a.path.split("/").length||(a.path?0:1)-(b.path?0:1))){
+   const sha=treeId(d.entries);trees.push({sha,tree:d.entries});
+   if(d.path){const parts=d.path.split("/"),name=parts.pop(),parent=dirs.get(parts.join("/"));parent.entries.find(e=>e.path===name).sha=sha;}
+  }
+  plan.tree=trees.at(-1).sha;
+  const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z")};
+  plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[repo.commit],author:person,committer:person};
+  plan.head=commitId(plan.commit);
+  plan.body=`Ticket #${claim.id} in ${session}; symphony run ${run}; approved revision ${claim.ready_revision}. Controller-validated proposal; human review required.\n\n${marker(plan)}`;
+  plan.payload={blobs,trees};checkPlan(plan);return plan;
  };
+ const verifyPR=(p,pr)=>{
+  if(pr?.state!=="open"||!Number.isSafeInteger(pr.number)||pr.number<1||pr.html_url!==ROOT.replace("api.github.com/repos/","github.com/")+"/pull/"+pr.number||
+   pr.body!==p.body||pr.head?.repo?.full_name!==repoName||pr.base?.repo?.full_name!==repoName||pr.head.ref!==p.branch||pr.head.sha!==p.head||pr.base.ref!==p.baseName||pr.base.sha!==p.base)throw fail("delivery_pr_mismatch");
+  return pr;
+ };
+ const findPR=async p=>{
+  const query=new URLSearchParams({state:"all",head:repoName.split("/")[0]+":"+p.branch,base:p.baseName,per_page:"100"});
+  const list=await get("/pulls?"+query);
+  if(!Array.isArray(list)||list.length>1)throw fail("delivery_pr_ambiguous");
+  if(!list.length)return undefined;
+  if(!Number.isSafeInteger(list[0].number)||list[0].number<1)throw fail("delivery_pr_mismatch");
+  return verifyPR(p,await get("/pulls/"+list[0].number));
+ };
+ const deliver=async(p,journal,{allowCreate=false}={})=>{
+  checkPlan(p);if(typeof journal?.attempt!=="function")throw fail("delivery_journal_required");
+  await assertBase(p);
+  const path="/git/ref/heads/"+p.branch;
+  let ref=await maybe(path);
+  if(!ref){
+   if(!allowCreate||!p.payload||p.prAttempted)throw fail("delivery_branch_missing");
+   fresh(p);
+   for(const b of p.payload.blobs){fresh(p);if((await post("/git/blobs",{content:b.content,encoding:"utf-8"})).sha!==b.sha)throw fail("delivery_object_mismatch");}
+   for(const t of p.payload.trees){fresh(p);if((await post("/git/trees",{tree:t.tree})).sha!==t.sha)throw fail("delivery_object_mismatch");}
+   fresh(p);
+   if((await post("/git/commits",p.commit)).sha!==p.head)throw fail("delivery_object_mismatch");
+   fresh(p);await assertBase(p);
+   try{await post("/git/refs",{ref:"refs/heads/"+p.branch,sha:p.head});}
+   catch(e){ref=await maybe(path);if(!ref)throw e;}
+   ref=await get(path);
+  }
+  if(ref.ref!=="refs/heads/"+p.branch||ref.object?.sha!==p.head)throw fail("delivery_branch_mismatch");
+  const commit=await get("/git/commits/"+p.head);
+  if(commit.sha!==p.head||commit.tree?.sha!==p.tree||commit.parents?.length!==1||commit.parents[0].sha!==p.base)throw fail("delivery_commit_mismatch");
+  let pr=await findPR(p);
+  if(!pr){
+   if(!allowCreate)throw fail("delivery_pr_missing");
+   fresh(p);await assertBase(p);
+   // An empty read is not proof that an earlier POST cannot still commit. Keep the
+   // unknown attempt for owner review; never issue a second PR creation request.
+   if(p.prAttempted||await journal.attempt()!==true)throw fail("delivery_pr_unknown");
+   try{pr=await post("/pulls",{title:p.title.split("\n")[0].trim().slice(0,200),head:p.branch,base:p.baseName,body:p.body,draft:true});}
+   catch(e){pr=await findPR(p);if(!pr)throw e;}
+   pr=verifyPR(p,await get("/pulls/"+pr.number));
+  }
+  verifyPR(p,pr);
+  const final=await get(path);
+  if(final.ref!=="refs/heads/"+p.branch||final.object?.sha!==p.head)throw fail("delivery_branch_mismatch");
+  await assertBase(p);return pr.html_url;
+ };
+ const write=async args=>{
+  if(typeof args?.journal?.save!=="function"||typeof args.journal.attempt!=="function")throw fail("delivery_journal_required");
+  const p=await args.journal.save(await prepare(args));
+  return deliver(p,args.journal,{allowCreate:true});
+ };
+ write.recover=deliver;return write;
 }

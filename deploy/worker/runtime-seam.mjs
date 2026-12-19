@@ -46,12 +46,18 @@ const checkScope=s=>{
 };
 export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
  const c=parseRuntime(env); // env is snapshotted here; later mutation cannot change credentials or limits
+ const writer=scope=>githubWriter({token:c.write,readToken:c.read,repo:scope.repo.name,files:[...scope.files],newFiles:[...scope.newFiles],readMode:scope.readMode,...(fetcher?{fetcher}:{})});
  return Object.freeze({configured:true,
+  // Recovery has no sandbox SDK, launch, claim, validation or new admission side effect.
+  async recoverDelivery(plan,journal,options){
+   const scope={repo:{name:plan.repo,commit:plan.base},...plan.scope};checkScope(scope);
+   return writer(scope).recover(plan,journal,options);
+  },
   async build(scope){
    checkScope(scope);
    const Sandbox=await load();
    const worker=vercelWorker({Sandbox,token:c.token,teamId:c.teamId,projectId:c.projectId,snapshotId:c.snapshotId,broker:c.broker});
-   const write=githubWriter({token:c.write,readToken:c.read,repo:scope.repo.name,files:[...scope.files],newFiles:[...scope.newFiles],...(fetcher?{fetcher}:{})});
+   const write=writer(scope);
    const allowed=new Set([...scope.files,...scope.newFiles]);
    const sameList=(received,approved)=>Array.isArray(received)&&received.length===approved.length&&received.every((p,i)=>p===approved[i]);
    // The controller's own read of an admitted existing file at the pinned commit, to apply the worker's edits to.
