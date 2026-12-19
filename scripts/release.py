@@ -26,7 +26,7 @@ PASSED = {"success", "skipped", "neutral"}
 BUSY_QUERY = (
     "const {DatabaseSync}=require('node:sqlite');"
     "const d=new DatabaseSync('/identity/symphony-runs/runs.sqlite',{readOnly:true});"
-    "const open=d.prepare(\"select name,ticket_id,revision,state from runs where state='running'\").all();"
+    "const open=d.prepare(\"select name,ticket_id,revision,state from runs where state!='stopped'\").all();"
     "const lock=d.prepare('select ticket_id,revision from dispatch_lock').all();"
     "console.log(JSON.stringify({open,lock}))"
 )

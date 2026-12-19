@@ -34,6 +34,15 @@ jobs:
               to_string(:code.root_dir()), "releases",
               to_string(:erlang.system_info(:otp_release)), "OTP_VERSION"
             ])))
+            # PLT formats follow the installed libraries as well as the VM version.
+            # Rebuilt OTP packages can retain the version string but change Dialyzer.
+            otp = Path.join(to_string(:code.root_dir()), "lib/*/ebin/*.beam")
+            elixir = Path.join(Path.dirname(to_string(:code.lib_dir(:elixir))), "*/ebin/*.beam")
+            for file <- Enum.sort(Path.wildcard(otp) ++ Path.wildcard(elixir)) do
+              IO.puts(Path.basename(Path.dirname(Path.dirname(file))))
+              IO.puts(Path.basename(file))
+              IO.puts(Base.encode16(:crypto.hash(:sha256, File.read!(file))))
+            end
           ' | sha256sum | cut -d ' ' -f 1)
           echo "key=$runtime_key" >> "$GITHUB_OUTPUT"
 
@@ -43,9 +52,9 @@ jobs:
           path: |
             elixir/deps
             elixir/_build
-          key: ${{ runner.os }}-mix-v2-${{ steps.toolchain.outputs.key }}-${{ hashFiles('elixir/mix.lock') }}
+          key: ${{ runner.os }}-mix-v3-${{ steps.toolchain.outputs.key }}-${{ hashFiles('elixir/mix.lock') }}
           restore-keys: |
-            ${{ runner.os }}-mix-v2-${{ steps.toolchain.outputs.key }}-
+            ${{ runner.os }}-mix-v3-${{ steps.toolchain.outputs.key }}-
 
       - name: Verify make all
         run: make all
