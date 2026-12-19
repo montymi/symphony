@@ -24,15 +24,28 @@ jobs:
           cache: true
           working_directory: elixir
 
+      - name: Identify the exact BEAM toolchain
+        id: toolchain
+        run: |
+          runtime_key=$(elixir -e '
+            IO.puts(:erlang.system_info(:system_version))
+            IO.puts(System.version())
+            IO.puts(File.read!(Path.join([
+              to_string(:code.root_dir()), "releases",
+              to_string(:erlang.system_info(:otp_release)), "OTP_VERSION"
+            ])))
+          ' | sha256sum | cut -d ' ' -f 1)
+          echo "key=$runtime_key" >> "$GITHUB_OUTPUT"
+
       - name: Cache deps and build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             elixir/deps
             elixir/_build
-          key: ${{ runner.os }}-mix-${{ hashFiles('elixir/mix.lock') }}
+          key: ${{ runner.os }}-mix-v2-${{ steps.toolchain.outputs.key }}-${{ hashFiles('elixir/mix.lock') }}
           restore-keys: |
-            ${{ runner.os }}-mix-
+            ${{ runner.os }}-mix-v2-${{ steps.toolchain.outputs.key }}-
 
       - name: Verify make all
         run: make all
