@@ -28,11 +28,62 @@ PRELOAD_BUDGET = 786432
 # A model call may write a long reply (the broker waits up to 295 s); a run reads many files and makes many
 # edits, each a model step and a tool step. The broker's call count, not this, is the real bound.
 MODEL_TIMEOUT_SECONDS = 290
-# A model call is about a cent, so a dropped connection is worth trying again; a refusal (4xx) is not retried.
-MODEL_RETRIES = 2
+# Reconnection is owned by the durable-call transport. SDK retries would invent a new billable call id.
+MODEL_RETRIES = 0
 OPERATION_RETRIES = 2
 RECURSION_LIMIT = 220
 MODEL = "subconscious/deepseek-v4.1-flash-marathon"
+
+def resumable_transport(base, *, timeout=MODEL_TIMEOUT_SECONDS, clock=time.time, pause=time.sleep):
+    """One stable id per model invocation, including a lost initial acknowledgement. Polls contain no prompt.
+
+    The broker owns dispatch and settlement; a network reconnect only reads that same call. A terminal
+    refusal/unknown outcome is returned without retry. Neither SDK retries nor a disconnected socket may
+    create a second upstream request. The local ceiling and the broker's signed-run deadline both apply.
+    """
+    import httpx
+    import secrets
+
+    class ResumableTransport(httpx.BaseTransport):
+        def handle_request(self, request):
+            if not request.url.path.endswith("/chat/completions"):
+                return base.handle_request(request)
+            payload = json.loads(request.read())
+            ident = secrets.token_hex(16)
+            payload["symphony_call_id"] = ident
+            headers = [(k, v) for k, v in request.headers.multi_items() if k.lower() != "content-length"]
+            deadline, acknowledged = clock() + timeout, False
+            while clock() < deadline:
+                body = {"symphony_call_id": ident, "symphony_poll": True} if acknowledged else payload
+                extensions = dict(request.extensions)
+                remaining = max(0.01, min(20, deadline-clock()))
+                extensions["timeout"] = {k: remaining for k in ("connect", "read", "write", "pool")}
+                attempt = httpx.Request("POST", request.url, headers=headers, json=body, extensions=extensions)
+                try:
+                    response = base.handle_request(attempt)
+                    response.read()
+                except httpx.TransportError:
+                    pause(min(1, max(0, deadline-clock())))
+                    continue
+                if response.status_code == 202:
+                    status = response.json()
+                    response.close()
+                    if (status.get("symphony_call_id") != ident or status.get("state") not in ("queued", "dispatched")
+                            or type(status.get("deadline")) is not int):
+                        raise ValueError("invalid model call acknowledgement")
+                    deadline = min(deadline, status["deadline"]/1000)
+                    acknowledged = True
+                elif response.status_code >= 500:
+                    response.close()  # A proxy failure may have lost an acknowledgement or a completed poll.
+                else:
+                    return response
+                pause(min(1, max(0, deadline-clock())))
+            raise httpx.ReadTimeout("model call deadline reached", request=request)
+
+        def close(self):
+            base.close()
+
+    return ResumableTransport()
 
 # A model can spend a whole reply on hidden thought and answer nothing: no text, no tool call, finish "length".
 # One such reply used to end a run that was otherwise working (#30 revision 5, call 16: 32768 tokens, nothing said).
@@ -295,7 +346,8 @@ def run(config, token, *, transport=None, verify=True):
     guard = Guard()
     discovery = config.get("readMode") == "repository"
     context_cache = {}
-    with httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport, verify=verify) as client:
+    wire = resumable_transport(transport if transport is not None else httpx.HTTPTransport(verify=verify, trust_env=False))
+    with httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=wire, verify=verify) as client:
         def operation(kind, path):
             for attempt in range(OPERATION_RETRIES + 1):
                 try:
