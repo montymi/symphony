@@ -65,28 +65,37 @@ defmodule StyxBootstrap.Health do
   end
 
   @viewer_base "http://127.0.0.1:8090"
-  @preview_max 4_096
+  @sentence_max 4_096
 
-  # A signed-out, parse-only preview. Match before the general POST clause below.
-  # Do not relay cookies, authorization, query parameters or arbitrary viewer paths.
-  def call(%Plug.Conn{method: "POST", request_path: "/styx/check"} = conn, _opts) do
+  # Match the two language endpoints before the broker. The preview is anonymous.
+  # Only the fixed run endpoint receives a bearer. Neither accepts browser state.
+  def call(%Plug.Conn{method: "POST", request_path: path} = conn, _opts)
+      when path in ["/styx/check", "/styx/run"] do
     conn = put_resp_header(conn, "cache-control", "no-store")
+    {timeout, limit, statuses} =
+      case path do
+        "/styx/check" -> {5_000, 32_768, [200, 400, 413]}
+        "/styx/run" -> {15_000, 4_194_304, [200, 400, 401, 403, 404, 409, 413, 503]}
+      end
 
     with :enabled <- if(viewer_up?(), do: :enabled, else: :disabled),
          "" <- conn.query_string,
          ["application/json"] <- get_req_header(conn, "content-type"),
-         :ok <- declared_size_ok(conn, @preview_max),
-         {:ok, body, conn} <- read_body(conn, length: @preview_max, read_length: @preview_max + 1, read_timeout: 5_000),
-         true <- byte_size(body) <= @preview_max do
-      case Req.post(@viewer_base <> "/styx/check", body: body, headers: [{"content-type", "application/json"}],
-             retry: false, redirect: false, decode_body: false, receive_timeout: 5_000, connect_options: [timeout: 1_000]) do
-        {:ok, %{status: status, body: reply}} when status in [200, 400, 413] and is_binary(reply) and byte_size(reply) <= 32_768 ->
-          conn |> put_resp_content_type("application/json") |> send_resp(status, reply)
-
+         {:ok, headers} <- language_headers(path, conn),
+         :ok <- declared_size_ok(conn, @sentence_max),
+         {:ok, body, conn} <- read_body(conn, length: @sentence_max, read_length: @sentence_max + 1, read_timeout: 5_000),
+         true <- byte_size(body) <= @sentence_max do
+      with {:ok, %{status: status, body: reply}} <- Req.post(@viewer_base <> path, body: body, headers: headers,
+             retry: false, redirect: false, decode_body: false, receive_timeout: timeout, connect_options: [timeout: 1_000]),
+           true <- status in statuses and is_binary(reply) and byte_size(reply) <= limit do
+        conn = if status == 401, do: put_resp_header(conn, "www-authenticate", "Bearer"), else: conn
+        conn |> put_resp_content_type("application/json") |> send_resp(status, reply)
+      else
         _ -> send_resp(conn, 502, "Viewer unavailable")
       end
     else
       :disabled -> send_resp(conn, 404, "Not found")
+      :unauthorized -> conn |> put_resp_header("www-authenticate", "Bearer") |> send_resp(401, "Bearer required")
       false -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
       :too_large -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
       {:more, _, conn} -> conn |> put_resp_header("connection", "close") |> send_resp(413, "Too large")
@@ -160,6 +169,19 @@ defmodule StyxBootstrap.Health do
   def call(conn, _opts), do: send_resp(conn, 404, "Not found")
 
   defp viewer_up?, do: :persistent_term.get({__MODULE__, :viewer}, false)
+
+  defp language_headers("/styx/check", _conn), do: {:ok, [{"content-type", "application/json"}]}
+
+  # Only check the wire format here. AuthKit verifies the signature, audience,
+  # gateway client, token lifetime and player role before any controller read.
+  defp language_headers("/styx/run", conn) do
+    with [auth] <- get_req_header(conn, "authorization"),
+         true <- Regex.match?(~r/\ABearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/, auth) do
+      {:ok, [{"content-type", "application/json"}, {"authorization", auth}]}
+    else
+      _ -> :unauthorized
+    end
+  end
 
   # The public side takes bodies of megabytes, so the controller is asked first (token only, no body) whether this
   # token belongs to a live grant for this run; a stranger with any 64-hex string never gets a byte buffered.

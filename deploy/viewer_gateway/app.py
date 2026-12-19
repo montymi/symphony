@@ -23,14 +23,15 @@ import os
 import re
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
 import langkit
-from authkit import PLAYER, AppConfig, ConfigError, SignInFailed, discover, network
+from authkit import PLAYER, AppConfig, ConfigError, discover, network
 from authkit.fastapi import require_bearer
 from authkit.kits import router as kits_router
 from authkit.sessions import BrowserSessions, StoredSession
@@ -45,7 +46,7 @@ log = logging.getLogger("symphony.viewer")
 
 APP_ID = "symphony"
 RETRY_S = 60
-REFRESH_S = 10 * 60
+REFRESH_S = 60
 AUTH_PATH = "/api/auth"
 UI_DIR = Path(__file__).parent / "ui"
 RUN = r"sesh-[0-9a-f]{64}"
@@ -62,8 +63,6 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 
-# The one Styx gateway whose access tokens this app trusts for the language. An id, never a secret.
-GATEWAY_CLIENT = "404399031482113977"
 EXAMPLE_RUN = "sesh-" + "0" * 64
 BY_RUN = {"run": "One run: its ticket, revision, state and when it expires.",
           "events": "One run's trace, step by step, oldest first.",
@@ -82,7 +81,7 @@ GRAMMAR = grammar(
 )
 
 
-def card(public_url: str) -> dict[str, Any]:
+def card(public_url: str, *, can_run: bool = False) -> dict[str, Any]:
     return {
         "id": APP_ID,
         "project": APP_ID,
@@ -96,6 +95,7 @@ def card(public_url: str) -> dict[str, Any]:
             "name": GRAMMAR["name"],
             "check": f"{public_url}/styx/check?q={{query}}",
             "grammar": f"{public_url}/styx/grammar",
+            **({"run": f"{public_url}/styx/run"} if can_run else {}),
         },
         "montymi": 2,
     }
@@ -123,16 +123,15 @@ def check_sentence(query: str) -> dict[str, Any]:
 
 
 class ConfigSource:
-    """The sign-in configuration, read from Charon (signed, against the pinned network key). Closed until it
-    arrives; then cached, refreshed in the background, and retried a minute after any failure."""
+    """Refresh on demand. A failed or expired registration never authorizes a request."""
 
     def __init__(self, public_url: str, network_key: str, state_secret: bytes, load=None, values: dict | None = None) -> None:
         self.public_url, self.network_key, self.state_secret = public_url, network_key, state_secret
         self.values = values
-        self._load = load or (self._from_values if values else self._from_charon)
+        self._load = load or (self._from_values if values and not network_key else self._from_charon)
         self._cfg: AppConfig | None = None
-        self._tried = 0.0
-        self._loaded = 0.0
+        self._deadline = self._expires = self._retry_at = 0.0
+        self._lock = threading.Lock()
 
     def _from_values(self) -> AppConfig:
         """The sign-in registration the owner made in Styx by hand (a PKCE public client): ids, never a secret."""
@@ -149,7 +148,7 @@ class ConfigSource:
             state_secret=self.state_secret,
         )
 
-    def _from_charon(self) -> AppConfig:
+    def _from_charon(self) -> tuple[AppConfig, int]:
         found = network.signin(APP_ID, self.public_url, self.network_key)
         return AppConfig(
             app=APP_ID,
@@ -161,18 +160,32 @@ class ConfigSource:
             project_id=found.project_id,
             org_id=found.org_id,
             state_secret=self.state_secret,
-        )
+        ), found.expires_at
 
     def get(self, now: float | None = None) -> AppConfig | None:
-        now = time.time() if now is None else now
-        stale = self._cfg is None or now - self._loaded > REFRESH_S
-        if stale and now - self._tried >= RETRY_S:
-            self._tried = now
+        # Serialize discovery so concurrent requests cannot use the previous
+        # registration while one caller is checking whether it is still valid.
+        with self._lock:
+            started = time.monotonic() if now is None else now
+            if self._cfg is not None and started < self._deadline and time.time() < self._expires:
+                return self._cfg
+            self._cfg = None
+            if started < self._retry_at:
+                return None
             try:
-                self._cfg, self._loaded = self._load(), now
-            except (ConfigError, SignInFailed, httpx.HTTPError, ValueError, KeyError) as error:
+                loaded = self._load()
+                cfg, expires = loaded if isinstance(loaded, tuple) else (loaded, float("inf"))
+                # Network and discovery time count against the minute.
+                deadline = started + REFRESH_S
+                finished = time.monotonic() if now is None else now
+                if not isinstance(cfg, AppConfig) or finished >= deadline or not time.time() < expires:
+                    raise ConfigError("Registration expired during discovery")
+            except Exception as error:
+                self._retry_at = (time.monotonic() if now is None else now) + RETRY_S
                 log.info("viewer_sign_in_unavailable reason=%s", type(error).__name__)
-        return self._cfg
+                return None
+            self._cfg, self._deadline, self._expires = cfg, deadline, expires
+            return cfg
 
 
 @dataclass
@@ -183,25 +196,50 @@ class _Session:
     session_id: str | None
     refresh_token: str | None
     renewed_at: float
+    registration: AppConfig
 
 
 class MemorySessions:
     """Browser sessions kept in this process: only the hash of a cookie token, never the token. A restart signs the
     viewer out, which costs one click; nothing durable holds a refresh token."""
 
-    def __init__(self) -> None:
+    def __init__(self, config: Callable[[], AppConfig | None]) -> None:
+        self._config = config
+        self.registration: ContextVar[AppConfig | None] = ContextVar("viewer_registration", default=None)
         self._rows: dict[str, _Session] = {}
         self._lock = threading.Lock()
 
+    def session_config(self) -> AppConfig | None:
+        # Remember the exact registration AuthKit uses before its callback
+        # exchanges the code. Another request may refresh it during that I/O.
+        cfg = self._config()
+        self.registration.set(cfg)
+        return cfg
+
     def web_session(self, token_hash: str) -> StoredSession | None:
         with self._lock:
-            return self._rows.get(token_hash)  # type: ignore[return-value]
+            row = self._rows.get(token_hash)
+        if row is None:
+            return None
+        # Registration discovery can overlap logout. Check the row again after I/O.
+        cfg = self._config()
+        with self._lock:
+            if self._rows.get(token_hash) is not row:
+                return None
+            if row.registration != cfg:
+                del self._rows[token_hash]
+                return None
+            return row
 
     def start_web_session(self, token_hash, subject, roles, session_id, refresh_token) -> None:
+        cfg = self.registration.get()
+        self.registration.set(None)
+        if cfg is None or cfg != self._config():
+            raise HTTPException(503, "Sign-in settings changed. Please sign in again.")
         with self._lock:
             if len(self._rows) >= 64:
                 self._rows.pop(next(iter(self._rows)))
-            self._rows[token_hash] = _Session(token_hash, subject, roles, session_id, refresh_token, time.time())
+            self._rows[token_hash] = _Session(token_hash, subject, roles, session_id, refresh_token, time.time(), cfg)
 
     def renew_web_session(self, token_hash, roles, refresh_token) -> None:
         with self._lock:
@@ -228,20 +266,21 @@ def create_app(
     controller_url: str = "http://127.0.0.1:8081",
     transport: httpx.AsyncBaseTransport | None = None,
     sync_transport: httpx.BaseTransport | None = None,
-    gateway_clients: Collection[str] = (GATEWAY_CLIENT,),
+    gateway_clients: Collection[str] = (),
     keys: KeySource | None = None,
     secure: bool = True,
 ) -> FastAPI:
     if not re.fullmatch(r"[0-9a-f]{64}", ui_token):
         raise ValueError("invalid viewer configuration")
-    store = MemorySessions()
+    store = MemorySessions(source.get)
     sessions = BrowserSessions(
         app=APP_ID,
-        config=source.get,
+        config=store.session_config,
         store=lambda: store,
         secure_cookies=secure,
         failed_url="/ui?signin={kind}",
         app_name="Symphony",
+        role_age_s=REFRESH_S,
     )
 
     def who(request: Request) -> bool:
@@ -252,11 +291,27 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
-    client = httpx.AsyncClient(base_url=controller_url, transport=transport, timeout=10, follow_redirects=False)
+    client = httpx.AsyncClient(base_url=controller_url, transport=transport, timeout=10, follow_redirects=False, trust_env=False)
+
+    # The card and execution use the same decision. AuthKit rejects a wildcard, a
+    # malformed entry or the browser's own client ID. Never salvage a partial list.
+    clients = () if isinstance(gateway_clients, (str, bytes)) else tuple(gateway_clients)
+
+    def run_guard(cfg: AppConfig | None):
+        if cfg is None:
+            return None
+        try:
+            return require_bearer(PLAYER, cfg, clients=clients, keys=keys)
+        except ValueError:
+            return None
 
     @app.middleware("http")
     async def secure_headers(request: Request, call_next):
-        response = await call_next(request)
+        token = store.registration.set(None)
+        try:
+            response = await call_next(request)
+        finally:
+            store.registration.reset(token)
         for key, value in HEADERS.items():
             response.headers.setdefault(key, value)
         if request.url.path.startswith("/ui") and not request.url.path.startswith("/ui/api"):
@@ -276,7 +331,7 @@ def create_app(
 
     @app.get("/.well-known/montymi.json")
     def the_card() -> dict[str, Any]:
-        return card(public_url)
+        return card(public_url, can_run=bool(clients) and run_guard(source.get()) is not None)
 
     @app.get("/styx/grammar")
     def the_grammar() -> dict[str, Any]:
@@ -304,15 +359,7 @@ def create_app(
         return JSONResponse(check_sentence(body["q"]), headers=headers)
 
     # ---- the language, run: a gateway's access token with the player role, never a browser cookie ----
-    reader = httpx.Client(base_url=controller_url, transport=sync_transport, timeout=10, follow_redirects=False)
-    guards: dict[int, Any] = {}
-
-    def bearer(request: Request, cfg: AppConfig):
-        guard = guards.get(id(cfg))
-        if guard is None:
-            guards.clear()
-            guard = guards[id(cfg)] = require_bearer(PLAYER, cfg, clients=tuple(gateway_clients), keys=keys)
-        return guard(request)
+    reader = httpx.Client(base_url=controller_url, transport=sync_transport, timeout=10, follow_redirects=False, trust_env=False)
 
     def controller_read(path: str) -> Any:
         try:
@@ -325,7 +372,10 @@ def create_app(
             raise langkit.Refused(502, refused("Symphony's controller is not answering. Try again in a minute.", 0))
         return upstream.json()
 
-    def read_answer(canonical: str) -> Any:
+    def read_answer(canonical: str, cfg: AppConfig) -> Any:
+        # Key lookup may have crossed a registration boundary.
+        if source.get() != cfg:
+            raise langkit.Refused(503, refused("Gateway reads are unavailable.", 0))
         verb, _, run_id = canonical.partition(" ")
         if verb == "runs":
             return controller_read("runs")
@@ -333,25 +383,31 @@ def create_app(
 
     @app.post("/styx/run")
     def the_run(body: Annotated[Any, Body()], request: Request):
-        cfg = source.get()
-        if cfg is None:
-            return JSONResponse({"error": "sign-in is not available yet"}, 503)
+        cfg = source.get() if clients else None
+        guard = run_guard(cfg)
+        if guard is None:
+            return JSONResponse({"error": "Gateway reads are unavailable."}, 503)
+        if len(request.headers.getlist("authorization")) != 1:
+            return JSONResponse({"error": "Not signed in."}, 401, headers={"WWW-Authenticate": "Bearer"})
         try:
-            who_is = bearer(request, cfg)
+            guard(request)
         except HTTPException as error:
             return JSONResponse({"error": error.detail}, error.status_code, headers=error.headers)
-        if not isinstance(body, dict):
-            return JSONResponse(refused("Send a JSON object with q.", 0), 400)
+        if (request.query_params or not isinstance(body, dict) or set(body) - {"q", "expect", "canonical", "dry"}
+                or not isinstance(body.get("q"), str) or not isinstance(body.get("expect"), str)):
+            return JSONResponse(refused("Send one checked sentence with q and expect.", 0), 400)
+        if len(body["q"]) > 200:
+            return JSONResponse(refused("Sentence too long.", 0), 413)
         try:
             status, result = langkit.run_request(
                 body, GRAMMAR, APP_ID,
                 read=check_sentence,
                 dry=lambda answer: (GRAMMAR["verbs"][0]["about"], []),
-                execute=lambda answer: read_answer(answer["canonical"]),
+                execute=lambda answer: read_answer(answer["canonical"], cfg),
             )
         except langkit.Refused as error:
             status, result = error.status, error.answer
-        log.info("styx_run subject=%s status=%s", who_is.subject, status)
+        log.info("styx_run status=%s", status)
         return JSONResponse(jsonable_encoder(result), status_code=status)
 
     # ---- the page: no data in it, so no credential to fetch it ----
@@ -412,11 +468,11 @@ def from_env(env: dict[str, str] | None = None) -> FastAPI:
     if not re.fullmatch(r"[0-9a-f]{64}", secret):
         raise ValueError("AUTH_STATE_SECRET must be 64 hex characters")
     source = ConfigSource(public_url, env.get("AUTH_NETWORK_KEY", ""), bytes.fromhex(secret), values=sign_in_values(env))
-    extra = tuple(c.strip() for c in env.get("GATEWAY_CLIENTS", "").split(",") if c.strip())
+    raw_clients = env.get("GATEWAY_CLIENTS", "").strip()
     return create_app(
         public_url=public_url,
         ui_token=env.get("SYMPHONY_UI_TOKEN", ""),
         source=source,
         controller_url=env.get("SYMPHONY_CONTROLLER_URL", "http://127.0.0.1:8081"),
-        gateway_clients=extra or (GATEWAY_CLIENT,),
+        gateway_clients=tuple(c.strip() for c in raw_clients.split(",")) if raw_clients else (),
     )
