@@ -1,6 +1,6 @@
 # The viewer gateway's own packages, installed into a venv in the control-plane image from requirements.lock only,
 # with hashes. authkit and langkit are montymi releases, installed by URL.
-montymi-authkit[fastapi] @ https://github.com/montymi/kits/releases/download/authkit-v0.4.0/montymi_authkit-0.4.0-py3-none-any.whl
+montymi-authkit[fastapi] @ https://github.com/montymi/kits/releases/download/authkit-v0.4.1/montymi_authkit-0.4.1-py3-none-any.whl
 montymi-langkit[fastapi] @ https://github.com/montymi/kits/releases/download/langkit-v0.5.1/montymi_langkit-0.5.1-py3-none-any.whl
 fastapi
 uvicorn

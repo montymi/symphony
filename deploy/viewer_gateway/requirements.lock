@@ -223,8 +223,8 @@ idna==3.22 \
     # via
     #   anyio
     #   httpx
-montymi-authkit @ https://github.com/montymi/kits/releases/download/authkit-v0.4.0/montymi_authkit-0.4.0-py3-none-any.whl \
-    --hash=sha256:908689b211e47a4bc324ddfdbacc565bb4d1e739d3da73165ac4da2c12c6046a
+montymi-authkit @ https://github.com/montymi/kits/releases/download/authkit-v0.4.1/montymi_authkit-0.4.1-py3-none-any.whl \
+    --hash=sha256:fb3f85eab5b361c9c3d92816a73a04eedfc6beb2881432be846ea24b4384ce99
     # via
     #   -r requirements.in
     #   montymi-langkit

@@ -86,7 +86,7 @@ Three parts, so that no browser ever holds a credential that reads runs:
 
 | Part | Does |
 |---|---|
-| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), lets in anyone Styx gives the player role on this app (no person is named in the settings; a role taken away ends the session), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, `kits.json` and a four-verb read-only grammar (`runs`, `run <id>`, `events <id>`, `usage <id>`). `POST /styx/run` answers them for a Styx gateway's access token holding the player role (the gateway client is `GATEWAY_CLIENTS`, comma-separated, default the montymi gateway), by reading the same controller API the page does. Nothing can change a run through Connect. |
+| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), lets in anyone Styx gives the player role on this app (no person is named in the settings; a role taken away ends the session), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, `kits.json` and a four-verb read-only grammar (`runs`, `run <id>`, `events <id>`, `usage <id>`). `POST /styx/run` answers them for a Styx gateway's access token holding the player role (the trusted gateway clients are listed explicitly in `GATEWAY_CLIENTS`), by reading the same controller API the page does. Nothing can change a run through Connect. |
 | `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
 | `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
 
@@ -94,6 +94,31 @@ Connect previews use `POST /styx/check` with `Content-Type: application/json` an
 text field `q` of at most 200 characters. The public relay accepts up to 4096 bytes,
 omits credentials and rejects query parameters. The parser returns a non-cacheable
 reading and never contacts the controller. Existing GET clients remain compatible.
+
+**Registration freshness.** AuthKit 0.4.1 rechecks the viewer's player role after
+60 seconds, including on GET requests. The registration is valid for at most
+60 seconds from the start of discovery or until its signed expiry, whichever
+comes first. A failed refresh stops browser and Connect reads immediately.
+The next attempt is allowed after one minute. A changed registration requires
+a new browser sign-in. When `AUTH_NETWORK_KEY` is set, the signed registration
+takes precedence over manual IDs.
+
+**Enabling Connect reads.** Set `GATEWAY_CLIENTS` to this deployment's comma-separated
+gateway client IDs. There is no default. A missing or invalid list (including the
+viewer's own client ID) leaves the viewer and previews available, omits
+`language.run` from the card, and disables gateway reads. Only `POST /styx/run`
+forwards a single bearer and up to 4096 bytes of JSON to the loopback viewer.
+It drops cookies and rejects query parameters. AuthKit verifies the token and
+the player role before LangKit binds the checked sentence to a read.
+
+After a normal idle release, verify the private card and four unchanged read
+verbs. Use the owner's Charon `/admit` page to update the existing private catalog
+entry. Review that only `language.run` is added, keeping the project and grants
+unchanged. The daily verb check skips URL-only changes. After Connect loads the
+new catalog, verify `ask runs` with an already authorized account.
+
+Run the isolated relay tests from `elixir/` with
+`MIX_ENV=test mix run --no-start ../deploy/viewer_relay_test.exs`.
 
 The page writes every value with `textContent`, under a CSP of `default-src 'none'; script-src 'self'`.
 
