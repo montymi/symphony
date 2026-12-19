@@ -18,6 +18,11 @@ const transitions = {
   stopping: ["stopped"],
   stopped: []
 };
+const identity = value => value && typeof value === "object" && !Array.isArray(value) &&
+  typeof value.issuer === "string" && /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/.test(value.issuer) &&
+  typeof value.subject === "string" && value.subject.length > 0 && value.subject.length <= 200 &&
+  !/[\x00-\x1f\x7f]/.test(value.subject) && value.subject.isWellFormed();
+const viewerIdentity = value => identity(value) && typeof value.admin === "boolean";
 // What a run's trace may hold: events and bytes per run, and how long events are kept.
 // A call settled to a reported cost below this share of its reservation is charged this share: a guard against OUR
 // parsing mistakes (a unit mix-up would otherwise refund nearly everything). It is not a defence against a provider
@@ -56,6 +61,12 @@ export function openRunStore(path) {
       PRIMARY KEY(run_name,request_id)
     ) STRICT;`);
   db.exec("PRAGMA foreign_keys=ON");
+  // Attribution is immutable and created atomically with a new run. Historical runs deliberately have no
+  // row: neither today's configured owner nor old, unsigned metadata silently assigns their ownership.
+  db.exec(`CREATE TABLE IF NOT EXISTS run_owners (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), issuer TEXT NOT NULL, subject TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS run_owners_identity ON run_owners(issuer,subject,run_name);`);
   db.exec(`CREATE TABLE IF NOT EXISTS preclaims (
     ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL, text_hash TEXT NOT NULL,
     repo TEXT NOT NULL, commit_sha TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
@@ -199,7 +210,7 @@ export function openRunStore(path) {
         return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=?").run(run.ticket_id,run.revision).changes===1;
       });
     },
-    reserve(plan,claim,now=Date.now()) {
+    reserve(plan,claim,now=Date.now(),owner) {
       if (!plan || !/^sesh-[0-9a-f]{64}$/.test(plan.name) ||
           !claim || !Number.isSafeInteger(claim.id) || claim.id<1 ||
           !Number.isSafeInteger(claim.ready_revision) || claim.ready_revision<1 ||
@@ -207,12 +218,13 @@ export function openRunStore(path) {
           !isRepo(plan.repo?.name) ||
           !/^[0-9a-f]{40}$/.test(plan.repo?.commit??"") ||
           !Number.isSafeInteger(plan.expiresAt) || !Number.isSafeInteger(now) ||
-          plan.expiresAt-now<40_000) throw Error("invalid reservation");
+          plan.expiresAt-now<40_000 || (owner !== undefined && !identity(owner))) throw Error("invalid reservation");
       const canonical = planRun(claim,plan.repo,now);
       if (canonical.name !== plan.name || canonical.expiresAt !== plan.expiresAt) throw Error("reservation binding mismatch");
       return transaction(()=>{
         db.prepare("INSERT INTO runs VALUES(?,?,?,?,?,?,?,'reserved',?)")
           .run(plan.name,claim.id,claim.ready_revision,claim.claim_id,plan.repo.name,plan.repo.commit,plan.expiresAt,now);
+        if(owner !== undefined)db.prepare("INSERT INTO run_owners VALUES(?,?,?)").run(plan.name,owner.issuer,owner.subject);
         return get(plan.name);
       });
     },
@@ -472,8 +484,9 @@ export function openRunStore(path) {
         .map(r=>({seq:r.seq,at:r.at,kind:r.kind,data:JSON.parse(r.data)}));
     },
     // The runs the viewer lists, newest first, with what the broker counted for each.
-    listRuns(limit=30) {
-      if(!Number.isSafeInteger(limit)||limit<1||limit>100)return [];
+    listRuns(limit=30,viewer) {
+      if(!Number.isSafeInteger(limit)||limit<1||limit>100 || (viewer !== undefined && !viewerIdentity(viewer)))return [];
+      const scoped=viewer !== undefined && !viewer.admin;
       return db.prepare(`SELECT r.name,r.ticket_id,r.revision,r.state,r.updated_at,r.expires_at,
           (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind='model.infer') AS model_calls,
           (SELECT count(*) FROM broker_requests b WHERE b.run_name=r.name AND b.kind IN ('repo.read','repo.list')) AS reads,
@@ -483,8 +496,16 @@ export function openRunStore(path) {
           (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr,
           (SELECT s.remaining_microdollars FROM spend_limits s WHERE s.run_name=r.name) AS remaining_microdollars,
           (SELECT coalesce(sum(u.charged_microdollars),0) FROM model_usage u WHERE u.run_name=r.name) AS charged_microdollars
-        FROM runs r ORDER BY r.updated_at DESC LIMIT ?`).all(limit);
+        FROM runs r ${scoped?"WHERE EXISTS (SELECT 1 FROM run_owners o WHERE o.run_name=r.name AND o.issuer=? AND o.subject=?)":""}
+        ORDER BY r.updated_at DESC LIMIT ?`).all(...(scoped?[viewer.issuer,viewer.subject,limit]:[limit]));
     },
+    canViewRun(name,viewer) {
+      if(!viewerIdentity(viewer))return false;
+      if(viewer.admin)return get(name)!==undefined;
+      return db.prepare("SELECT 1 FROM run_owners WHERE run_name=? AND issuer=? AND subject=?").get(name,viewer.issuer,viewer.subject)!==undefined;
+    },
+    runOwner(name) {return db.prepare("SELECT issuer,subject FROM run_owners WHERE run_name=?").get(name);},
+    unassignedRunCount() {return db.prepare("SELECT count(*) AS n FROM runs r WHERE NOT EXISTS (SELECT 1 FROM run_owners o WHERE o.run_name=r.name)").get().n;},
     getRun(name) {return get(name);},
     unresolved() {return db.prepare("SELECT * FROM runs WHERE state!='stopped' ORDER BY updated_at").all();},
     close(){db.close();}

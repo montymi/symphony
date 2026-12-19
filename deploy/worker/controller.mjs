@@ -3,6 +3,7 @@ import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {githubReader,githubDiscovery,subconsciousInference} from "./provider-adapters.mjs";
 import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
+import {policy} from "./policy.mjs";
 export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,writePR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
@@ -10,7 +11,10 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
     (architecture!==undefined&&(!["available","unavailable"].includes(architecture?.status)||
       (architecture.status==="available"&&(typeof architecture.context!=="string"||!architecture.context||Buffer.byteLength(architecture.context)>12000))))||
     typeof broker!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/.test(broker))throw Error("invalid approved scope");
- const plan=planRun(claim,repo),reservation=store.reserve(plan,claim);
+ // The subject came from dispatchOnce's verified admission, never the worker or ticket text. Bind it to
+ // the operator-pinned token authority so a future issuer change cannot reuse another issuer's subject.
+ const owner=architecture===undefined?undefined:{issuer:policy().connect.issuer,subject:architecture.subject};
+ const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
  const result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
    const token=store.grantBroker(plan.name,{...limits,files,...(readMode===undefined?{}:{readMode})});
    try{

@@ -86,8 +86,8 @@ Three parts, so that no browser ever holds a credential that reads runs:
 
 | Part | Does |
 |---|---|
-| `deploy/viewer_gateway` (Python, authkit) | Signs the owner in through Styx (`BrowserSessions`, PKCE, no secret), lets in anyone Styx gives the player role on this app (no person is named in the settings; a role taken away ends the session), serves the page, and proxies three read shapes (`runs`, `runs/<run>/events`, `runs/<run>/usage`) to the controller with the internal token. It also answers for the app to Charon: the card, `kits.json` and a four-verb read-only grammar (`runs`, `run <id>`, `events <id>`, `usage <id>`). `POST /styx/run` answers them for a Styx gateway's access token holding the player role (the trusted gateway clients are listed explicitly in `GATEWAY_CLIENTS`), by reading the same controller API the page does. Nothing can change a run through Connect. |
-| `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. A 404 when the token is unset. |
+| `deploy/viewer_gateway` (Python, authkit) | Signs viewers in through Styx (`BrowserSessions`, PKCE, no secret), requires this app's player or admin role, serves the page, and projects the verified subject, issuer and app admin role to the controller with the internal token. It also answers for the app to Charon: the card, `kits.json` and a four-verb read-only grammar (`runs`, `run <id>`, `events <id>`, `usage <id>`). `POST /styx/run` verifies the gateway access token (the trusted gateway clients are listed explicitly in `GATEWAY_CLIENTS`) and projects that identity to the same controller API. Nothing can change a run through Connect. |
+| `deploy/worker/ui-server.mjs` (Node) | The controller's `/ui/api/*`, GET only, each request needing `SYMPHONY_UI_TOKEN`. The gateway also sends the matching visibility mode and authenticated principal; private mode requires both. Applies the visibility policy before listing or opening run data. A 404 when the token is unset. |
 | `deploy/bootstrap_health.exs` (Elixir) | Passes the gateway's own routes through from the public port, nothing else. |
 
 Connect previews use `POST /styx/check` with `Content-Type: application/json` and one
@@ -102,6 +102,44 @@ comes first. A failed refresh stops browser and Connect reads immediately.
 The next attempt is allowed after one minute. A changed registration requires
 a new browser sign-in. When `AUTH_NETWORK_KEY` is set, the signed registration
 takes precedence over manual IDs.
+
+**Run visibility.** `SYMPHONY_RUN_VISIBILITY` is `shared` (the default, preserving
+the existing policy) or `per-initiator`. Any other value, including an empty value,
+is a startup error. The gateway and controller use the same setting; a mismatch
+refuses reads. The shelf states the current mode, and `/health` reports it as
+`run_visibility`.
+
+In `shared` mode, all viewers with this app's player or admin role see the same
+run history. In `per-initiator` mode, a player sees only runs whose recorded
+initiating subject and identity issuer match their verified identity. This applies
+to lists, run details, events and usage through both the browser and Connect.
+A foreign run and an unknown run return the same 404. Symphony app admins can
+review all runs, including legacy runs without assigned owners. Admin review
+comes from the verified `admin` app role; it never comes from a configured
+personal account ID, a browser header, or a project's organization ID.
+
+New admitted runs record their verified admission subject with the identity
+issuer from the controller's operator policy, even while visibility is shared.
+The gateway's signed registration must use that same issuer for private reads.
+The admission contract does not carry the initiating organization; the app role's
+organization is not treated as ownership.
+
+**Existing history and a private cutover.** No existing run is deleted, reassigned,
+or automatically attributed when the store opens. An unassigned run remains
+visible in shared mode and to app admins in per-initiator mode. Before switching
+an existing service to `per-initiator`, verify an app admin can sign in, back up
+the controller database, and inventory unassigned runs from an offline copy.
+After the cutover, the admin shelf reports that count and marks an unassigned run
+when opened. Switching the setting alone does not grant admin access or migrate data.
+
+If legacy runs need attribution, use a separately reviewed migration with an
+explicit manifest binding each run name, ticket revision, repository and commit
+to its verified archived admission evidence and issuer/subject. Existing
+`preclaims.evidence` can help investigate, but it omits the original signed proof
+and does not establish a historical issuer by itself. Leave unknown cases
+unassigned for admin review. Never assign history from the current
+`SYMPHONY_ADMISSION_OWNER_SUBJECT` or guess from ticket text. No automatic legacy
+backfill is included.
 
 **Enabling Connect reads.** Set `GATEWAY_CLIENTS` to this deployment's comma-separated
 gateway client IDs. There is no default. A missing or invalid list (including the

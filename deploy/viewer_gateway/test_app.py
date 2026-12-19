@@ -1,4 +1,9 @@
 """The gateway's contract, with no network: a fake sign-in source, a fake controller."""
+import base64
+import json
+from pathlib import Path
+import select
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -225,10 +230,10 @@ class Keys:
         return KEY.public_key()
 
 
-def access(client_id=GATEWAY, roles=("player",), project="p", lifetime=300):
+def access(client_id=GATEWAY, roles=("player",), project="p", lifetime=300, subject=OWNER):
     now = int(time.time())
     claim = f"urn:zitadel:iam:org:project:{project}:roles"
-    return jwt.encode({"iss": "https://styx.example", "aud": [project], "sub": OWNER, "client_id": client_id,
+    return jwt.encode({"iss": "https://styx.example", "aud": [project], "sub": subject, "client_id": client_id,
                        "iat": now, "exp": now + lifetime, claim: {r: {"o": "x"} for r in roles}}, KEY, algorithm="RS256")
 
 
@@ -555,3 +560,131 @@ def test_viewer_reads_revalidate_the_player_role_at_sixty_seconds(clock, monkeyp
     clock.elapsed = 60
     assert client.get("/ui/api/runs").status_code == 401
     assert calls == [60] and len(seen) == 1
+
+
+# ---- configurable visibility and the gateway/controller identity boundary ----
+
+def visibility_gateway(mode, handler):
+    app = gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN, source=Source(True),
+                             transport=controller(handler), sync_transport=controller(handler), secure=False,
+                             gateway_clients=(GATEWAY,), keys=Keys(), visibility=mode)
+    return TestClient(app)
+
+
+def projected(request):
+    wire = request.headers[gateway.VIEWER_HEADER]
+    return json.loads(base64.urlsafe_b64decode(wire + "=" * (-len(wire) % 4)))
+
+
+@pytest.mark.parametrize("mode", ["shared", "per-initiator"])
+@pytest.mark.parametrize("roles,admin", [(('player',), False), (('admin',), True)])
+def test_both_read_surfaces_project_only_the_verified_identity(mode, roles, admin):
+    seen = []
+
+    def read(request):
+        assert request.headers[gateway.VISIBILITY_HEADER] == mode
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+        assert "cookie" not in request.headers
+        seen.append(projected(request))
+        return httpx.Response(200, json={"ok": True}, headers={gateway.VISIBILITY_HEADER: mode})
+
+    client = visibility_gateway(mode, read)
+    sign_in(client, subject="alice", roles=roles)
+    # Headers from the browser or gateway caller never select another owner or grant admin review.
+    spoof = {gateway.VIEWER_HEADER: "forged-admin", gateway.VISIBILITY_HEADER: "shared"}
+    for path in ("runs", f"runs/{RUN}", f"runs/{RUN}/events", f"runs/{RUN}/usage"):
+        assert client.get("/ui/api/" + path, headers=spoof).status_code == 200
+    token = access(subject="alice", roles=roles)
+    for sentence in ("runs", f"run {RUN}", f"events {RUN}", f"usage {RUN}"):
+        response = client.post("/styx/run", json={"q": sentence, "expect": "read"},
+                               headers={**spoof, "Authorization": f"Bearer {token}"})
+        assert response.status_code == 200
+    assert seen == [{"issuer": "https://styx.example", "subject": "alice", "admin": admin}] * 8
+    assert client.get("/health").json()["run_visibility"] == mode
+
+
+@pytest.mark.parametrize("controller_mode", [None, "shared"])
+def test_private_gateway_rejects_a_controller_without_matching_enforcement(controller_mode):
+    def read(request):
+        headers = {} if controller_mode is None else {gateway.VISIBILITY_HEADER: controller_mode}
+        return httpx.Response(200, json={"private": "must-not-escape"}, headers=headers)
+
+    client = visibility_gateway("per-initiator", read)
+    sign_in(client)
+    browser = client.get("/ui/api/runs")
+    language = say(client, "runs", access())
+    assert browser.status_code == language.status_code == 502
+    assert "must-not-escape" not in browser.text + language.text
+
+
+def test_shared_gateway_rejects_an_explicit_controller_mode_mismatch():
+    client = visibility_gateway("shared", lambda _: httpx.Response(200, json={},
+                                headers={gateway.VISIBILITY_HEADER: "per-initiator"}))
+    sign_in(client)
+    assert client.get("/ui/api/runs").status_code == say(client, "runs", access()).status_code == 502
+
+
+def test_private_admin_review_uses_the_renewed_role(clock, monkeypatch):
+    seen = []
+
+    def read(request):
+        seen.append(projected(request))
+        return httpx.Response(200, json={}, headers={gateway.VISIBILITY_HEADER: "per-initiator"})
+
+    client = visibility_gateway("per-initiator", read)
+    sign_in(client, roles=("admin",))
+    assert client.get("/ui/api/runs").status_code == 200
+    monkeypatch.setattr(sessions, "renew", lambda *a, **kw: Identity(OWNER, frozenset({"player"}), "sid", "refresh"))
+    clock.elapsed = 60
+    assert client.get("/ui/api/runs").status_code == 200
+    assert [p["admin"] for p in seen] == [True, False]
+
+
+@pytest.mark.parametrize("mode", ["", "private", "SHARED", " shared", "per-initiator ", None])
+def test_invalid_visibility_is_a_startup_error(mode):
+    with pytest.raises(ValueError, match="SYMPHONY_RUN_VISIBILITY"):
+        gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN, source=Source(True), visibility=mode)
+    with pytest.raises(ValueError, match="SYMPHONY_RUN_VISIBILITY"):
+        gateway.from_env({"AUTH_STATE_SECRET": "a" * 64, "SYMPHONY_UI_TOKEN": TOKEN, "SYMPHONY_RUN_VISIBILITY": mode})
+
+
+def test_an_omitted_visibility_preserves_the_shared_policy():
+    app = gateway.from_env({"AUTH_STATE_SECRET": "a" * 64, "SYMPHONY_UI_TOKEN": TOKEN})
+    assert app.state.visibility == "shared"
+
+
+@pytest.mark.parametrize("mode", ["shared", "per-initiator"])
+def test_browser_and_connect_enforce_the_same_policy_with_the_real_controller(tmp_path, mode):
+    """Exercise the complete identity boundary against real controller SQL using only loopback."""
+    fixture = Path(__file__).with_name("controller_fixture.mjs")
+    process = subprocess.Popen(["node", str(fixture), str(tmp_path / "runs.sqlite"), mode],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert select.select([process.stdout], [], [], 10)[0], "controller fixture did not start"
+        first = process.stdout.readline()
+        assert first, process.stderr.read()
+        started = json.loads(first)
+        names = started["names"]
+        app = gateway.create_app(public_url="https://symphony.example", ui_token=TOKEN, source=Source(True),
+                                 controller_url=f"http://127.0.0.1:{started['port']}", secure=False,
+                                 gateway_clients=(GATEWAY,), keys=Keys(), visibility=mode)
+        # Keep one application event loop for the gateway's pooled AsyncClient.
+        with TestClient(app) as client:
+            for subject, roles in (("alice", ("player",)), ("bob", ("player",)), ("reviewer", ("admin",))):
+                sign_in(client, subject=subject, roles=roles)
+                token = access(subject=subject, roles=roles)
+                expected = names if mode == "shared" or roles == ("admin",) else [names[0 if subject == "alice" else 1]]
+                browser_list = client.get("/ui/api/runs").json()
+                connect_list = say(client, "runs", token).json()["result"]
+                assert {r["name"] for r in browser_list["runs"]} == {r["name"] for r in connect_list["runs"]} == set(expected)
+                assert browser_list["visibility"] == connect_list["visibility"] == mode
+                for name in names:
+                    status = 200 if name in expected else 404
+                    for verb, tail in (("run", ""), ("events", "/events"), ("usage", "/usage")):
+                        assert client.get(f"/ui/api/runs/{name}{tail}").status_code == status
+                        assert say(client, f"{verb} {name}", token).status_code == status
+                if mode == "per-initiator" and roles == ("admin",):
+                    assert browser_list["legacy_unassigned"] == connect_list["legacy_unassigned"] == 1
+    finally:
+        process.terminate()
+        process.communicate(timeout=10)
