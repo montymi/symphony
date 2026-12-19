@@ -228,7 +228,7 @@ A call with no usage report, an odd one (negative or fractional counts, a total 
 
 ## Releasing
 
-The Symphony service deploys from the branch `release`, never from `main`: a restart ends the run in flight, and its claim then waits out the 30-minute lease. A merge deploys nothing. `make release` fast-forwards `release` to `main` once every check on that commit passed, and only if the run store shows no open run and a free dispatch lock; Railway then deploys it. `make release ARGS=--force-busy` goes past a busy store, for a run that is already lost.
+The Symphony service deploys from the branch `release`, never from `main`: a restart ends the run in flight, and its claim then waits out the 30-minute lease. A merge deploys nothing. `make release` fast-forwards `release` to `main` once every check on that commit passed, and only if the run store shows no unresolved run (`reserved`, `starting`, `running` or `stopping`) and a free dispatch lock; Railway then deploys it. Controller Docker and pinned Python checks run again on the exact main commit. `make release ARGS=--force-busy` goes past a busy store, for a run that is already lost.
 
 A manual Railway redeploy or a crash still ends a run in flight. Recovery then takes the lease (30 minutes), then `recover`, then a new `ready` and a new admission.
 
