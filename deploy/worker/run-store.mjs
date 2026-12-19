@@ -31,6 +31,7 @@ const viewerIdentity = value => identity(value) && typeof value.admin === "boole
 // the floor is a tenth of one percent, which still catches a thousandfold mistake and no longer decides the charge.
 export const SETTLE_FLOOR_PERCENT = 0.1;
 export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_KEEP_MS = 14 * 24 * 3600 * 1000;
+export const MODEL_CALL_MAX_BYTES=16*1024*1024;
 export function openRunStore(path) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
@@ -135,13 +136,128 @@ export function openRunStore(path) {
     data TEXT NOT NULL, PRIMARY KEY(run_name,seq)
   ) STRICT;`);
   db.prepare("DELETE FROM run_events WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
+  // Requests contain the same sensitive source/conversation as a run. Drop their bodies once settled;
+  // keep identity tombstones so a retry can never become a second billable dispatch.
+  db.exec(`CREATE TABLE IF NOT EXISTS model_calls (
+    run_name TEXT NOT NULL REFERENCES runs(name), request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('queued','dispatched','succeeded','failed','unknown','expired')),
+    request TEXT, result TEXT, error TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(run_name,request_id)
+  ) STRICT;`);
+  db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='call_expired' WHERE deadline<=?").run(Date.now());
   const get = name => db.prepare("SELECT * FROM runs WHERE name=?").get(name);
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
     try { const r=fn(); db.exec("COMMIT"); return r; }
     catch(e) { db.exec("ROLLBACK"); throw e; }
   };
+  const authorize=(token,request,now)=>{
+    if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
+       typeof request.runId!=="string"||typeof request.requestId!=="string"||
+       !/^[0-9a-f]{32}$/.test(request.requestId)||!Number.isSafeInteger(now)) throw Error("broker denied");
+    const digest=createHash("sha256").update(token).digest();
+    const run=get(request.runId);
+    const grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(request.runId);
+    const readMode=db.prepare("SELECT mode FROM broker_discovery_scope WHERE run_name=?").get(request.runId)?.mode;
+    if(!run||!grant||grant.revoked||now<run.updated_at||
+       !timingSafeEqual(digest,Buffer.from(grant.digest,"hex"))||
+       !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
+         repo:run.repo,commit:run.commit_sha,readMode,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
+      throw Error("broker denied");
+    let units=0,reads=0,calls=0,chat;
+    if(request.kind==="repo.read"||request.kind==="repo.list") {
+      const count=db.prepare("SELECT COUNT(*) AS n FROM broker_file_scope WHERE run_name=?").get(run.name).n;
+      if(readMode!==DISCOVERY_MODE&&count&&!db.prepare("SELECT 1 FROM broker_file_scope WHERE run_name=? AND path=?").get(run.name,request.path))throw Error("file scope denied");
+      reads=1;
+    }
+    else {
+      // Input bytes plus output ceiling are conservative work units, not billing tokens.
+      if(request.chat!==undefined){
+        if(request.input!==undefined)throw Error("ambiguous inference");
+        chat=normalizeChat(request.chat);
+        units=chatBytes(chat)+request.maxOutputTokens;
+      }else{
+        if(typeof request.input!=="string"||Buffer.byteLength(request.input)>65536) throw Error("broker denied");
+        units=Buffer.byteLength(request.input)+request.maxOutputTokens;
+      }
+      calls=1;
+    }
+    if(grant.remaining_units<units||grant.remaining_reads<reads||grant.remaining_calls<calls) throw Error("broker budget exhausted");
+    db.prepare("INSERT INTO broker_requests VALUES(?,?,?,?,?)").run(run.name,request.requestId,request.kind,units,now);
+    db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
+      .run(units,reads,calls,run.name);
+    return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
+      ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path,...(readMode===undefined?{}:{readMode})}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
+  };
+  const callRow=(run,id)=>db.prepare("SELECT * FROM model_calls WHERE run_name=? AND request_id=?").get(run,id);
+  const callBytes=run=>db.prepare("SELECT coalesce(sum(coalesce(length(cast(request AS BLOB)),0)+coalesce(length(cast(result AS BLOB)),0)),0) AS n FROM model_calls WHERE run_name=?").get(run).n;
+  const modelGrant=(token,runName,now)=>{
+    if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!Number.isSafeInteger(now))throw Error("broker denied");
+    const run=get(runName),grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(runName);
+    if(!run||!grant||grant.revoked||run.state!=="running"||now<run.updated_at||now>=run.expires_at-30000||
+       !timingSafeEqual(createHash("sha256").update(token).digest(),Buffer.from(grant.digest,"hex")))throw Error("broker denied");
+    return {run,grant};
+  };
   return {
+    registerModelCall(token,request,now=Date.now()) {
+      return transaction(()=>{
+        const {run,grant}=modelGrant(token,request?.runId,now);
+        db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='call_expired' WHERE deadline<=? AND (request IS NOT NULL OR result IS NOT NULL)").run(now);
+        if(request?.kind!=="model.infer"||!/^[0-9a-f]{32}$/.test(request.requestId??"")||
+           !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
+             models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))throw Error("broker denied");
+        const payload=JSON.stringify({runId:run.name,requestId:request.requestId,kind:request.kind,model:request.model,
+          chat:normalizeChat(request.chat),maxOutputTokens:request.maxOutputTokens});
+        const fingerprint=createHash("sha256").update(payload).digest("hex");
+        const old=callRow(run.name,request.requestId);
+        if(old){
+          if(old.fingerprint!==fingerprint)throw Object.assign(Error("call id conflict"),{code:"call_conflict"});
+          return old;
+        }
+        if(callBytes(run.name)+Buffer.byteLength(payload)>MODEL_CALL_MAX_BYTES)throw Object.assign(Error("call store full"),{code:"call_store_full"});
+        // The budget debit and registration commit together, before provider dispatch. Only queued
+        // calls can be picked up after a restart; 'dispatched' is an intent, never permission to resend.
+        const op=authorize(token,request,now);
+        const stored=JSON.stringify(op);
+        if(callBytes(run.name)+Buffer.byteLength(stored)>MODEL_CALL_MAX_BYTES)throw Object.assign(Error("call store full"),{code:"call_store_full"});
+        db.prepare("INSERT INTO model_calls VALUES(?,?,?,'queued',?,NULL,'',?,?,?)")
+          .run(run.name,request.requestId,fingerprint,stored,run.expires_at-30000,now,now);
+        return callRow(run.name,request.requestId);
+      });
+    },
+    readModelCall(token,runName,id,now=Date.now()) {
+      modelGrant(token,runName,now);
+      if(typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))throw Error("broker denied");
+      return callRow(runName,id);
+    },
+    startModelCall(runName,id,now=Date.now()) {
+      return transaction(()=>{
+        const changed=db.prepare("UPDATE model_calls SET state='dispatched',updated_at=? WHERE run_name=? AND request_id=? AND state='queued' AND deadline>?")
+          .run(now,runName,id,now);
+        return changed.changes===1?JSON.parse(callRow(runName,id).request):undefined;
+      });
+    },
+    finishModelCall(runName,id,{result=null,error="",unknown=false}={},now=Date.now()) {
+      return transaction(()=>{
+        const row=callRow(runName,id);
+        if(!row||row.state!=="dispatched")return false;
+        if(result!==null&&(typeof result!=="string"||Buffer.byteLength(result)>1048576))throw Error("invalid model result");
+        if(typeof error!=="string"||!/^[a-z_]{0,40}$/.test(error))throw Error("invalid model error");
+        let state=result!==null?"succeeded":unknown?"unknown":"failed";
+        if(now>=row.deadline){state="expired";result=null;error="call_expired";}
+        else if(result!==null&&callBytes(runName)-Buffer.byteLength(row.request??"")+Buffer.byteLength(result)>MODEL_CALL_MAX_BYTES){
+          state="failed";result=null;error="call_store_full";
+        }
+        db.prepare("UPDATE model_calls SET state=?,request=NULL,result=?,error=?,updated_at=? WHERE run_name=? AND request_id=? AND state='dispatched'")
+          .run(state,result,error,now,runName,id);
+        return true;
+      });
+    },
+    // Call before the broker starts accepting requests. A lost upstream answer cannot safely be resent;
+    // leave its spend reservation charged and surface uncertainty. Queued calls had no dispatch intent.
+    recoverModelCalls(now=Date.now()) {
+      return transaction(()=>db.prepare("UPDATE model_calls SET state='unknown',request=NULL,error='upstream_outcome_unknown',updated_at=? WHERE state='dispatched'").run(now).changes);
+    },
     // Persist the nonce before making the remote claim. Retries must never invent
     // a different identity after an uncertain network outcome.
     prepareClaim({ticketId,revision,textHash,repo,commit,admissionDigest,evidence},now=Date.now()) {
@@ -261,6 +377,10 @@ export function openRunStore(path) {
         const result=db.prepare("UPDATE runs SET state=?,updated_at=? WHERE name=? AND state=?")
           .run(next,now,name,row.state);
         if(result.changes!==1) throw Error("run transition conflict");
+        // A stopped/fenced worker can no longer read calls. Keep identity tombstones, not its full source
+        // and replies, so many short runs cannot fill the persistent volume with inaccessible payloads.
+        if(next==="stopping"||next==="stopped")db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='run_stopped',updated_at=? WHERE run_name=?")
+          .run(now,name);
         return get(name);
       });
     },
@@ -325,44 +445,7 @@ export function openRunStore(path) {
       return row!==undefined;
     },
     authorizeBroker(token,request,now=Date.now()) {
-      if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
-         typeof request.runId!=="string"||typeof request.requestId!=="string"||
-         !/^[0-9a-f]{32}$/.test(request.requestId)||!Number.isSafeInteger(now)) throw Error("broker denied");
-      const digest=createHash("sha256").update(token).digest();
-      return transaction(()=>{
-        const run=get(request.runId);
-        const grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(request.runId);
-        const readMode=db.prepare("SELECT mode FROM broker_discovery_scope WHERE run_name=?").get(request.runId)?.mode;
-        if(!run||!grant||grant.revoked||now<run.updated_at||
-           !timingSafeEqual(digest,Buffer.from(grant.digest,"hex"))||
-           !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
-             repo:run.repo,commit:run.commit_sha,readMode,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
-          throw Error("broker denied");
-        let units=0,reads=0,calls=0,chat;
-        if(request.kind==="repo.read"||request.kind==="repo.list") {
-          const count=db.prepare("SELECT COUNT(*) AS n FROM broker_file_scope WHERE run_name=?").get(run.name).n;
-          if(readMode!==DISCOVERY_MODE&&count&&!db.prepare("SELECT 1 FROM broker_file_scope WHERE run_name=? AND path=?").get(run.name,request.path))throw Error("file scope denied");
-          reads=1;
-        }
-        else {
-          // Input bytes plus output ceiling are conservative work units, not billing tokens.
-          if(request.chat!==undefined){
-            if(request.input!==undefined)throw Error("ambiguous inference");
-            chat=normalizeChat(request.chat);
-            units=chatBytes(chat)+request.maxOutputTokens;
-          }else{
-            if(typeof request.input!=="string"||Buffer.byteLength(request.input)>65536) throw Error("broker denied");
-            units=Buffer.byteLength(request.input)+request.maxOutputTokens;
-          }
-          calls=1;
-        }
-        if(grant.remaining_units<units||grant.remaining_reads<reads||grant.remaining_calls<calls) throw Error("broker budget exhausted");
-        db.prepare("INSERT INTO broker_requests VALUES(?,?,?,?,?)").run(run.name,request.requestId,request.kind,units,now);
-        db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
-          .run(units,reads,calls,run.name);
-        return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
-          ...(reads?{repo:run.repo,commit:run.commit_sha,path:request.path,...(readMode===undefined?{}:{readMode})}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
-      });
+      return transaction(()=>authorize(token,request,now));
     },
     // Set once by the trusted controller, never by a worker.
     grantSpend(name,microdollars,now=Date.now()) {

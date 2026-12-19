@@ -4,6 +4,7 @@ import {randomBytes} from "node:crypto";
 import {normalizeChat} from "./chat-contract.mjs";
 import {createTracer} from "./trace.mjs";
 import {isUiPath} from "./ui-server.mjs";
+import {createModelCalls} from "./model-calls.mjs";
 // A request carries the whole conversation (see chat-contract.mjs); a reply carries up to the granted output tokens.
 export const MAX_BODY=10485760,MAX_REPLY=1048576;
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
@@ -11,6 +12,7 @@ const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application
 // No raw URL, arbitrary HTTP headers, shell commands or credentials are accepted.
 export function brokerHandler({store,readFile,infer,ui}){
   const tracer=createTracer(store);
+  const modelCalls=createModelCalls({store,infer,tracer});
   return async(req,res)=>{
     try{
       if(isUiPath(req.url))return ui?ui(req,res):send(res,404,{error:"not found"});
@@ -34,7 +36,13 @@ export function brokerHandler({store,readFile,infer,ui}){
       const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
       let request=body;
       if(match){
-        if(!body||typeof body!=="object"||Array.isArray(body)||!Object.keys(body).every(k=>["model","messages","tools","tool_choice","max_tokens","max_completion_tokens","stream","n"].includes(k))||
+        // Polls carry no prompt and can never create a call. The existing public proxy forwards this
+        // exact authenticated POST route, so no new ingress endpoint or arbitrary forwarded header is needed.
+        if(body&&typeof body==="object"&&!Array.isArray(body)&&body.symphony_poll===true&&
+           Object.keys(body).sort().join() === "symphony_call_id,symphony_poll"){
+          const r=modelCalls.poll(auth.slice(7),match[1],body.symphony_call_id);return send(res,r.status,r.body);
+        }
+        if(!body||typeof body!=="object"||Array.isArray(body)||!Object.keys(body).every(k=>["model","messages","tools","tool_choice","max_tokens","max_completion_tokens","stream","n","symphony_call_id"].includes(k))||
            (body.stream!==undefined&&body.stream!==false)||(body.n!==undefined&&body.n!==1)||
            (body.max_tokens!==undefined&&body.max_completion_tokens!==undefined)||
            !Number.isSafeInteger(body.max_tokens??body.max_completion_tokens)||(body.max_tokens??body.max_completion_tokens)<1)throw Error("unsupported chat request");
@@ -42,6 +50,12 @@ export function brokerHandler({store,readFile,infer,ui}){
         const max_tokens=body.max_tokens??body.max_completion_tokens;
         const chat=normalizeChat({messages,...(tools===undefined?{}:{tools}),...(tool_choice===undefined?{}:{tool_choice})});
         request={kind:"model.infer",runId:match[1],requestId:randomBytes(16).toString("hex"),model,chat,maxOutputTokens:max_tokens};
+        if(body.symphony_call_id!==undefined){
+          if(typeof body.symphony_call_id!=="string"||!/^[0-9a-f]{32}$/.test(body.symphony_call_id))throw Error("invalid call id");
+          request.requestId=body.symphony_call_id;
+          try{const r=modelCalls.submit(auth.slice(7),request);return send(res,r.status,r.body);}
+          catch(e){if(e?.code==="call_conflict")return send(res,409,{error:"call_conflict"});throw e;}
+        }
       }
       const op=store.authorizeBroker(auth.slice(7),request);
       const run=op.runId??request.runId;

@@ -22,6 +22,7 @@ class AgentLoopTest(unittest.TestCase):
                 return httpx.Response(200,json={"result":"answer = 1\n"})
             self.assertEqual(req.url.path,"/runs/"+cfg["run"]+"/v1/chat/completions")
             self.assertEqual(body["model"],MODEL)
+            self.assertRegex(body["symphony_call_id"], r"^[0-9a-f]{32}$")
             self.assertFalse(body.get("stream",False))
             names={t["function"]["name"] for t in body["tools"]}
             self.assertIn("read_source",names)
