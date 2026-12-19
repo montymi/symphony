@@ -5,6 +5,7 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {createRuntimeSeam,parseRuntime,hasRuntimeEnv,RUNTIME_ENV_KEYS} from "./runtime-seam.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 
+import {passingReceipt} from "./test-support/validation.mjs";
 import {gitMock,memoryJournal,commit} from "./test-support/github.mjs";
 const run="sesh-"+"a".repeat(64),broker="https://symphony.montymi.com";
 const good={SYMPHONY_RUNTIME_VERCEL_TOKEN:"vercel-secret-token",SYMPHONY_RUNTIME_VERCEL_TEAM_ID:"team_1",SYMPHONY_RUNTIME_VERCEL_PROJECT_ID:"prj_1",SYMPHONY_RUNTIME_SNAPSHOT_ID:"snap_abc",
@@ -46,7 +47,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
  const rt=await seam.build(scope);
  assert.equal(rt.broker,broker);assert.equal(rt.spend,500000);assert.deepEqual(rt.limits.models,["subconscious/deepseek-v4.1-flash-marathon"]);
- assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","readSource","spend","writePR"]);
+ assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","preparePR","readSource","spend","verifyPR","writePR"]);
  assert.equal(await rt.create({name:run,timeout:60000}),vm);
  assert.equal(created.source.snapshotId,"snap_abc");assert.deepEqual(created.networkPolicy,{allow:["symphony.montymi.com"]});assert.equal(created.token,"vercel-secret-token");
  const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"],newFiles:["n.py"]};
@@ -60,6 +61,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
   await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
  await assert.rejects(rt.launch(vm),/outside admitted scope/);
  const args={repo:scope.repo,claim,run,journal:memoryJournal(),title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
+ args.prepared=await rt.preparePR(args);args.validation=passingReceipt(args.prepared);
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
  assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
@@ -78,7 +80,9 @@ test("readSource reads only an admitted existing file at the pinned commit, with
 test("delivery recovery verifies the saved PR without loading or creating a sandbox",async()=>{
  const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher});
  const rt=await seam.build(scope),journal=memoryJournal();
- const pr=await rt.writePR({repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"},journal});
+ const args={repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"},journal};
+ args.prepared=await rt.preparePR(args);args.validation=passingReceipt(args.prepared);
+ const pr=await rt.writePR(args);
  const recovery=createRuntimeSeam({env:good,fetcher:git.fetcher,loadSandbox:async()=>assert.fail("recovery loaded sandbox SDK")});
  const before=git.calls.length;
  assert.equal(await recovery.recoverDelivery({...journal.plan,payload:null},journal,{allowCreate:false}),pr);

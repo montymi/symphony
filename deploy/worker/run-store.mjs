@@ -8,6 +8,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { authorizeOperation } from "./broker-policy.mjs";
 import {DISCOVERY_MODE,fileScopeHash} from "./scope-policy.mjs";
 import {commitId} from "./git-objects.mjs";
+import {validateReceipt,receiptId} from "./validation-receipt.mjs";
 import { normalizeChat, chatBytes } from "./chat-contract.mjs";
 import { dirname, isAbsolute } from "node:path";
 import { isPrUrl, isRepo } from "./repo-policy.mjs";
@@ -100,6 +101,10 @@ export function openRunStore(path) {
     payload TEXT, pr_attempted INTEGER NOT NULL DEFAULT 0 CHECK(pr_attempted IN (0,1)),
     updated_at INTEGER NOT NULL
   ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS validation_receipts (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), digest TEXT NOT NULL, receipt TEXT NOT NULL,
+    pr TEXT, updated_at INTEGER NOT NULL
+  ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
@@ -145,6 +150,17 @@ export function openRunStore(path) {
   const intent = name => {
     const r=db.prepare("SELECT * FROM delivery_intents WHERE run_name=?").get(name);
     return r?{...JSON.parse(r.metadata),payload:r.payload===null?null:JSON.parse(r.payload),prAttempted:r.pr_attempted===1}:undefined;
+  };
+  const validation = name => {
+    const r=db.prepare("SELECT * FROM validation_receipts WHERE run_name=?").get(name);
+    return r?{id:r.digest,receipt:JSON.parse(r.receipt),pr:r.pr,url:r.pr?r.pr+"#validation-receipt":null}:undefined;
+  };
+  const requireValidation=(name,plan)=>{
+    const v=validation(name);
+    if(!v)throw Object.assign(Error("validation_receipt_missing"),{code:"validation_receipt_missing"});
+    validateReceipt(v.receipt,plan);
+    if(v.id!==receiptId(v.receipt)||JSON.stringify(plan.validation)!==JSON.stringify(v.receipt))throw Error("validation receipt conflict");
+    return v;
   };
   const transaction = fn => {
     db.exec("BEGIN IMMEDIATE");
@@ -283,6 +299,20 @@ export function openRunStore(path) {
         db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
       });
     },
+    saveValidationReceipt(name,plan,receipt,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name);
+        if(run?.state!=="stopped"||plan?.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||plan.ticketId!==run.ticket_id||plan.revision!==run.revision||
+          !Number.isSafeInteger(now)||now<run.updated_at)throw Error("validation receipt denied");
+        validateReceipt(receipt,plan,{requirePassed:false});
+        const text=JSON.stringify(receipt),id=receiptId(receipt),old=validation(name);
+        if(old){if(old.id!==id)throw Error("validation receipt conflict");}
+        else db.prepare("INSERT INTO validation_receipts VALUES(?,?,?,NULL,?)").run(name,id,text,now);
+        return validation(name);
+      });
+    },
+    getValidationReceipt(name) { return validation(name); },
+    requireValidationReceipt(name,plan) { return requireValidation(name,plan); },
     // Only the controller-validated proposal for the original admitted scope can acquire a
     // delivery identity. No remote mutations precede this FULL-synchronous SQLite commit.
     saveDeliveryIntent(name,plan,now=Date.now()) {
@@ -295,6 +325,7 @@ export function openRunStore(path) {
           JSON.parse(pre.evidence).fileScopeHash!==fileScopeHash(plan.scope)||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||
           plan.commit.parents[0]!==run.commit_sha||!plan.payload)throw Error("delivery intent denied");
         const {payload,prAttempted,...metadata}=plan;
+        requireValidation(name,plan);
         const m=JSON.stringify(metadata),p=JSON.stringify(payload);
         if(Buffer.byteLength(m)+Buffer.byteLength(p)>4*1024*1024)throw Error("delivery intent too large");
         const old=db.prepare("SELECT * FROM delivery_intents WHERE run_name=?").get(name);
@@ -323,6 +354,10 @@ export function openRunStore(path) {
         if(changed.changes!==1)throw Error("delivery conflict");
         // Keep immutable identities for verification, discard source content after a receipt.
         db.prepare("UPDATE delivery_intents SET payload=NULL,updated_at=? WHERE run_name=?").run(now,name);
+        if(intent(name)){
+          requireValidation(name,intent(name));
+          db.prepare("UPDATE validation_receipts SET pr=?,updated_at=? WHERE run_name=?").run(pr,now,name);
+        }
       });
     },
     getDelivery(name) { return db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name); },

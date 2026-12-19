@@ -1,6 +1,6 @@
 // VALIDATION seam: runs the repository's operator-defined checks in a TRUSTED sandbox (outside the worker)
-// against the pinned commit plus the proposed replacements. Resolves exactly `true` only if every check
-// exited 0 within its timeout with bounded output; everything else throws. Nothing here names a language,
+// on the exact base and planned candidate commit. Returns bounded content-free evidence after stopping
+// the sandbox; successful delivery requires every configured check on both commits. Nothing here names a language,
 // a tool or a repository: the checks, their hosts and the sandbox image come from the repository's profile
 // in the operator's policy (policy.mjs). A repository with no profile is refused. Ticket text, worker
 // output and replacements can never choose, add, alter or skip a check.
@@ -13,6 +13,8 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo,isTicketId,repoUrl} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
+import {commitId} from "./git-objects.mjs";
+import {checkConfigHash,validateReceipt} from "./validation-receipt.mjs";
 export const VALIDATION_ENV_KEYS=Object.freeze(["SYMPHONY_VALIDATION_VERCEL_TOKEN","SYMPHONY_VALIDATION_VERCEL_TEAM_ID","SYMPHONY_VALIDATION_VERCEL_PROJECT_ID","SYMPHONY_VALIDATION_GIT_READ_TOKEN"]);
 const RETIRED=Object.freeze(["SYMPHONY_VALIDATION_ALLOWED_HOSTS","SYMPHONY_VALIDATION_CHECKS"]);
 const REQUIRED=VALIDATION_ENV_KEYS.slice(0,3);
@@ -43,17 +45,21 @@ async function run(vm,spec,ms){
  if(r.exitCode!==0)throw refused("check_failed");
  return out;
 }
-export function createValidationSeam({env,loadSandbox:load=loadSandbox}){
+export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.now}){
  const c=parseValidation(env);
  return Object.freeze({configured:true,
-  async validate({repo,replacements,claim}={}){
+  async validate({repo,replacements,claim,plan}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
    if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
       entries.some(([p,v])=>!safeWrite(p)||typeof v!=="string"||v.includes("\x00")))throw refused("proposal");
    // The repository's profile, from the operator's policy. isRepo() already guarantees one exists.
    const profile=policy().profileFor(repo.name);
-   const sandboxTimeout=Math.min(profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,3600000);
+   if(!plan||plan.repo!==repo.name||plan.base!==repo.commit||plan.ticketId!==claim.id||!SHA.test(plan.baseTree??"")||!SHA.test(plan.tree??"")||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||plan.commit.parents[0]!==repo.commit)throw refused("plan_mismatch");
+   const receipt={version:1,run:plan.run,repo:plan.repo,ticketId:plan.ticketId,revision:plan.revision,base:plan.base,baseTree:plan.baseTree,tree:plan.tree,head:plan.head,
+    configHash:checkConfigHash(repo.name),startedAt:now(),finishedAt:now(),cleanup:"unconfirmed",
+    checks:["base","candidate"].flatMap(on=>profile.checks.map(c=>({name:c.name,on,outcome:"not_run",durationMs:0,commit:null,tree:null})))};
+   const sandboxTimeout=Math.min(2*profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,3600000);
    const Sandbox=await load();
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
    let vm,passed=false,failure;
@@ -62,16 +68,46 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox}){
      ...(profile.image?{image:profile.image}:{}),
      source:{type:"git",url:repoUrl(repo.name),revision:repo.commit,depth:1,...(c.gitToken?{username:"x-access-token",password:c.gitToken}:{})},
      persistent:false,timeout:sandboxTimeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}});
-    // The checkout must be exactly the pinned commit before anything proposed is applied.
-    const head=await run(vm,{cmd:"git",args:["rev-parse","HEAD"],timeoutMs:30000},30000);
-    if(head.trim()!==repo.commit)throw refused("commit_mismatch");
+    const git=async args=>run(vm,{cmd:"git",args},30000);
+    const exact=async(head,tree)=>{
+     if((await git(["rev-parse","HEAD"])).trim()!==head||(await git(["rev-parse","HEAD^{tree}"])).trim()!==tree)throw refused("commit_mismatch");
+     await git(["diff","--exit-code","HEAD","--"]);
+    };
+    const checks=async(on,head,tree)=>{
+     for(const [i,check] of profile.checks.entries()){
+      await exact(head,tree);
+      const r=receipt.checks[(on==="base"?0:profile.checks.length)+i],start=now();
+      Object.assign(r,{commit:head,tree});
+      try{await run(vm,check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
+      catch(e){r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";throw e;}
+      finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
+     }
+    };
+    await exact(repo.commit,plan.baseTree);
+    await checks("base",repo.commit,plan.baseTree);
+    // Candidate checks start without generated base artifacts (including ignored bytecode
+    // and dependencies). Otherwise a cache can accidentally test base code under a new HEAD.
+    await git(["clean","-ffdqx"]);
     await vm.writeFiles(entries.map(([path,v])=>({path,content:Buffer.from(v)})));
-    for(const check of profile.checks)await run(vm,check,check.timeoutMs);
+    await git(["add","--",...entries.map(([path])=>path)]);
+    if((await git(["write-tree"])).trim()!==plan.tree)throw refused("tree_mismatch");
+    const message="/tmp/symphony-validation-commit-message";
+    await vm.writeFiles([{path:message,content:Buffer.from(plan.commit.message)}]);
+    const a=plan.commit.author,committer=plan.commit.committer;
+    const head=await run(vm,{cmd:"env",args:[`GIT_AUTHOR_NAME=${a.name}`,`GIT_AUTHOR_EMAIL=${a.email}`,`GIT_AUTHOR_DATE=${a.date}`,
+     `GIT_COMMITTER_NAME=${committer.name}`,`GIT_COMMITTER_EMAIL=${committer.email}`,`GIT_COMMITTER_DATE=${committer.date}`,
+     "git","-c","commit.gpgsign=false","commit-tree",plan.tree,"-p",plan.base,"-F",message]},30000);
+    if(head.trim()!==plan.head)throw refused("commit_mismatch");
+    await git(["checkout","--detach",plan.head]);
+    await checks("candidate",plan.head,plan.tree);
     passed=true;
    }catch(e){failure=e;}
    // The sandbox is always stopped; a failed stop is itself a refusal.
-   if(vm){try{await vm.stop();}catch{passed=false;failure??=refused("cleanup_failed");}}
-   if(!passed)throw failure instanceof SeamError?failure:refused("failed");
-   return true;
+   if(vm){try{await vm.stop();receipt.cleanup="stopped";}catch{passed=false;failure??=refused("cleanup_failed");}}
+   receipt.finishedAt=now();validateReceipt(receipt,plan,{requirePassed:false});
+   // No output, exception text or credentials enter the evidence. A failed check returns
+   // a bounded failed/not_run receipt; setup/integrity failures throw and cannot certify a SHA.
+   if(!passed&&receipt.checks.every(c=>["passed","not_run"].includes(c.outcome)))throw failure instanceof SeamError?failure:refused("failed");
+   return receipt;
   }});
 }

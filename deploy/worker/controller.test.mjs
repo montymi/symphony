@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {executeApproved} from "./controller.mjs";
+import {passingReceipt,prepareFake,fakeWrite} from "./test-support/validation.mjs";
 import {policy} from "./policy.mjs";
 function setup(t){
  const dir=mkdtempSync(join(tmpdir(),"controller-")),store=openRunStore(join(dir,"runs.sqlite"));
@@ -14,8 +15,9 @@ function setup(t){
  const args={store,repo,claim,task:"Change a.py",files:["a.py"],broker:"https://symphony.montymi.com",limits:{models:["test"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
  create:async()=>({stop:async()=>events.push("stop")}),
  launch:async(vm,{config,token})=>{events.push("launch");const read={runId:config.run,kind:"repo.read",repo:repo.name,commit:repo.commit,requestId:"1".repeat(32),path:"other.py"};assert.throws(()=>store.authorizeBroker(token,read));assert.equal(store.authorizeBroker(token,{...read,path:"a.py"}).path,"a.py");return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"answer=2\n"}};},
- validate:async()=>{events.push("validate");return true},
- writePR:async()=>{events.push("pr");return "https://github.com/montymi/sesh/pull/1"},
+ preparePR:async a=>prepareFake(store,a),verifyPR:async()=>true,
+ validate:async({plan})=>{events.push("validate");return passingReceipt(plan)},
+ writePR:async a=>{events.push("pr");return fakeWrite(a,"https://github.com/montymi/sesh/pull/1")},
  submit:async()=>{events.push("submit");return true}};
  return {args,events};
 }
@@ -47,7 +49,7 @@ test("controller accepts only explicitly approved new paths without granting rea
   assert.throws(()=>args.store.authorizeBroker(token,{runId:config.run,kind:"repo.read",repo:config.repo,commit:config.commit,requestId:"1".repeat(32),path:"migration.py"}));
   return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"migration.py":"x=2\n"}};
  };
- args.validate=async({replacements})=>Object.keys(replacements).join()==="migration.py";
+ args.validate=async({replacements,plan})=>{assert.equal(Object.keys(replacements).join(),"migration.py");return passingReceipt(plan);};
  assert.equal((await executeApproved(args)).pr,"https://github.com/montymi/sesh/pull/1");
 });
 
@@ -69,8 +71,8 @@ test("edits to a large file are applied by the controller and reach validation a
  const read=[];args.readSource=async p=>{read.push(p);return big;};
  proposeEdits(args,{edits:[{path:"a.py",old:"target = 1",new:"target = 2"}]});
  let validated,written;
- args.validate=async({replacements})=>{validated=replacements;events.push("validate");return true;};
- args.writePR=async({replacements})=>{written=replacements;events.push("pr");return "https://github.com/montymi/sesh/pull/1";};
+ args.validate=async({replacements,plan})=>{validated=replacements;events.push("validate");return passingReceipt(plan);};
+ args.writePR=async a=>{written=a.replacements;events.push("pr");return fakeWrite(a,"https://github.com/montymi/sesh/pull/1");};
  assert.equal((await executeApproved(args)).pr,"https://github.com/montymi/sesh/pull/1");
  assert.deepEqual(read,["a.py"]);
  assert.equal(validated["a.py"],big.replace("target = 1","target = 2"));
@@ -80,7 +82,7 @@ test("edits to a large file are applied by the controller and reach validation a
 test("edits and approved new files together; a new file outside the approval is refused",async t=>{
  const {args}=setup(t);args.newFiles=["migration.py"];args.readSource=async()=>"x=1\n";
  proposeEdits(args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{"migration.py":"y=1\n"}});
- let got;args.validate=async({replacements})=>{got=replacements;return true;};
+ let got;args.validate=async({replacements,plan})=>{got=replacements;return passingReceipt(plan);};
  await executeApproved(args);
  assert.deepEqual(got,{"a.py":"x=2\n","migration.py":"y=1\n"});
  const second=setup(t);second.args.newFiles=["migration.py"];second.args.readSource=async()=>"x=1\n";

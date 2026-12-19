@@ -12,6 +12,7 @@ import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {TEST_POLICY_DOC,useTestPolicy} from "./test-policy.mjs";
 import {WORKER_EXIT} from "./vercel-launcher.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
+import {passingReceipt,prepareFake,fakeWrite} from "./test-support/validation.mjs";
 import {planRun} from "./lifecycle.mjs";
 
 const repo={name:"montymi/sesh",commit:"a".repeat(40)};
@@ -46,11 +47,12 @@ function setup(t,over={}){
   admission:{configured:true,admit:async(b,r,sc)=>{events.push("admit");return {...b,repo:r.name,commit:r.commit,fileScopeHash:sc.fileScopeHash,subject:"owner-1",userAuthorized:true,serviceAuthorized:true,
    ariadne:{status:"unavailable",reason:"user_not_entitled",sourceVerified:true}}}},
   scope:{configured:true,resolve:async()=>({repo,files:["a.py"],newFiles:[]})},
-  validation:{configured:true,validate:async()=>{events.push("validate");return true}},
+  validation:{configured:true,validate:async({plan})=>{events.push("validate");return passingReceipt(plan)}},
   runtime:{configured:true,build:async()=>({broker:"https://symphony.montymi.com",limits:{models:["m"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
+   preparePR:async a=>prepareFake(store,a),verifyPR:async()=>true,
    create:async()=>({stop:async()=>events.push("stop")}),
    launch:async(vm,{config})=>{events.push("launch");return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"answer=2\n"}}},
-   writePR:async()=>{events.push("pr");return PR}})},
+   writePR:async a=>{events.push("pr");return fakeWrite(a,PR)}})},
   ...over
  };
  const make=(extra={})=>createDispatcher({store,client:eng.client,seams,log:m=>logs.push(m),...extra});
@@ -220,7 +222,7 @@ test("recovery without a durable preclaim or after a run row exists is refused",
 test("trusted validation refusal after the claim keeps the lock and writes no PR",async t=>{
  const k=setup(t,{validation:{configured:true,validate:async()=>false}});
  const r=await finish(await k.make().handle(payload));
- assert.deepEqual(r,{outcome:"failed",code:"dispatch_failed",retained:true});
+ assert.deepEqual(r,{outcome:"failed",code:"validation_receipt_mismatch",retained:true});
  assert.equal(k.events.includes("pr"),false);assert.equal(k.eng.submits.length,0);
 });
 

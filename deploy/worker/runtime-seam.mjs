@@ -69,6 +69,11 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
      if(!existing.has(path))throw Error("read outside admitted scope");
      return reader({kind:"repo.read",repo:scope.repo.name,commit:scope.repo.commit,path});
     },
+    preparePR:async args=>{
+     if(args?.repo?.name!==scope.repo.name||args.repo.commit!==scope.repo.commit)throw Error("write outside admitted scope");
+     return write.prepare(args);
+    },
+    verifyPR:async(plan,pr)=>(await write.recover(plan,{attempt:()=>false},{allowCreate:false}))===pr,
     // Only the fixed run envelope keys can reach the sandbox, and only for this admitted scope.
     launch:async(vm,{config,token}={})=>{
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
