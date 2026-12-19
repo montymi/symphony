@@ -33,6 +33,7 @@ async function finish(started,{retries=POLL_RETRIES,backoff=POLL_BACKOFF_MS,wait
  }
 }
 export {finish as waitForWorker};
+const TRANSPORT_LABELS=new Set(["ConnectError","ReadTimeout","ConnectTimeout","APIConnectionError","APITimeoutError","TransportError","RemoteProtocolError","WriteTimeout","PoolTimeout","ReadError","WriteError","CloseError","NetworkError","ProxyError"]);
 export const workerWrapper=String.raw`
 import os, resource, subprocess, sys, tempfile
 from pathlib import Path
@@ -46,9 +47,12 @@ with tempfile.TemporaryFile() as out:
     r=subprocess.run([sys.executable,"symphony-worker.py"],input=data,stdout=out,stderr=subprocess.DEVNULL,preexec_fn=limit)
     if r.returncode == -25: sys.exit(11)  # SIGXFSZ: the result outgrew the file size limit
     if r.returncode:
-        if 2 <= r.returncode <= 10:
+        if r.returncode == 7:
             out.seek(0)
-            sys.stdout.write("".join(c for c in out.read(96).decode("ascii", "ignore") if c.isalpha() or c == "_")[:48])
+            raw=out.read(97)
+            if raw.endswith(b"\n"): raw=raw[:-1]
+            if raw in {b"ConnectError", b"ReadTimeout", b"ConnectTimeout", b"APIConnectionError", b"APITimeoutError", b"TransportError", b"RemoteProtocolError", b"WriteTimeout", b"PoolTimeout", b"ReadError", b"WriteError", b"CloseError", b"NetworkError", b"ProxyError"}:
+                sys.stdout.buffer.write(raw)
         sys.exit(r.returncode if 2 <= r.returncode <= 10 else 1)
     out.seek(0)
     result=out.read(65537)
@@ -85,8 +89,8 @@ export function vercelWorker({Sandbox,token,teamId,projectId,snapshotId,broker,w
    catch(e){const err=Error("worker transport failed");err.code="worker_failed";err.detail=transportDetail(e);throw err;}
    if(r.exitCode!==0){
     const e=Error("worker failed");e.code=WORKER_EXIT[r.exitCode]??"worker_failed";
-    // The worker names the class of the error that ended it (letters only; never a message). Anything else is dropped.
-    try{const name=String(await r.stdout()).trim();if(/^[A-Za-z_]{1,48}$/.test(name))e.detail=name.toLowerCase().slice(0,24);}catch{}
+    // Only exact, fixed transport labels on exit 7 are admitted.
+    if(r.exitCode===7)try{const name=String(await r.stdout());if(TRANSPORT_LABELS.has(name))e.detail=name.toLowerCase();}catch{}
     throw e;
    }
    const output=await r.stdout();

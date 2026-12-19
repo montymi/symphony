@@ -359,3 +359,11 @@ class FailureNameTest(unittest.TestCase):
         class ConnectError(Exception):
             pass
         self.assertNotIn("password", failure_name(ConnectError("password=hunter2")))
+
+    def test_status_and_arbitrary_class_names_are_not_transport_labels(self):
+        class ArbitraryAlphabeticCanary(Exception):
+            pass
+        class Status(Exception):
+            status_code = 503
+        self.assertEqual(failure_name(ArbitraryAlphabeticCanary()), "")
+        self.assertEqual(failure_name(Status()), "")

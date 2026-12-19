@@ -152,25 +152,28 @@ test("the worker is started detached, and a transport failure is a fixed code an
  assert.ok(!String(e.message).includes("secret"));
 });
 
-test("the wrapper passes on the worker's error class, letters only, and nothing else",()=>{
+test("wrapper emits only exact allowlisted transport labels on exit 7",()=>{
  const dir=mkdtempSync(join(tmpdir(),"wrap-"));
  try{
+  for(const [value,code,expected] of [["RemoteProtocolError",7,"RemoteProtocolError"],["ArbitraryAlphabeticCanary",7,""],["RemoteProtocolError: extra",7,""],["RemoteProtocolError\nextra",7,""],["RemoteProtocolError",8,""],["RemoteProtocolError ",7,""]]){
+   writeFileSync(join(dir,"symphony-envelope.json"),"{}");
+   writeFileSync(join(dir,"symphony-worker.py"),"import sys\nprint("+JSON.stringify(value)+")\nsys.exit("+code+")\n");
+   const r=spawnSync("python3",["-I","-c",workerWrapper],{cwd:dir,encoding:"utf8"});
+   assert.deepEqual([r.status,r.stdout],[code,expected]);
+  }
   writeFileSync(join(dir,"symphony-envelope.json"),"{}");
-  writeFileSync(join(dir,"symphony-worker.py"),"import sys\nprint('RemoteProtocolError: secret=1 text')\nsys.exit(7)\n");
-  const r=spawnSync("python3",["-I","-c",workerWrapper],{cwd:dir,encoding:"utf8"});
-  assert.equal(r.status,7);
-  assert.equal(r.stdout,"RemoteProtocolErrorsecrettext");     // letters and underscores only: no space, colon, digit or equals
-  writeFileSync(join(dir,"symphony-envelope.json"),"{}");
-  writeFileSync(join(dir,"symphony-worker.py"),"import sys\nprint('{\"ok\":1}')\n");
+  writeFileSync(join(dir,"symphony-worker.py"),"print('{\"ok\":1}')\n");
   const ok=spawnSync("python3",["-I","-c",workerWrapper],{cwd:dir,encoding:"utf8"});
   assert.deepEqual([ok.status,ok.stdout.trim()],[0,'{"ok":1}']);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
-test("a failed worker's class name becomes the detail, and a message-looking stdout does not",async()=>{
+test("controller rejects arbitrary stdout and non-transport exits",async()=>{
  const adapter=vercelWorker({Sandbox:{create:async()=>{}},token:"t",teamId:"t",projectId:"p",snapshotId:"snap_test",broker:"https://symphony.montymi.com",workerSource:"x"});
- const run7=out=>({writeFiles:async()=>{},runCommand:async()=>({exitCode:7,stdout:async()=>out,stderr:async()=>"nope"})});
- const e=await adapter.launch(run7("RemoteProtocolError"),{config,token:"f".repeat(64)}).catch(x=>x);
+ const vm=(exitCode,out)=>({writeFiles:async()=>{},runCommand:async()=>({exitCode,stdout:async()=>out,stderr:async()=>""})});
+ const e=await adapter.launch(vm(7,"RemoteProtocolError"),{config,token:"f".repeat(64)}).catch(x=>x);
  assert.deepEqual([e.code,e.detail],["worker_broker_unreachable","remoteprotocolerror"]);
- const leak=await adapter.launch(run7("secret-looking output"),{config,token:"f".repeat(64)}).catch(x=>x);
- assert.equal(leak.detail,undefined);
+ for(const [exit,out] of [[7,"ArbitraryAlphabeticCanary"],[7,"RemoteProtocolError\n"],[7,"RemoteProtocolError: extra"],[8,"RemoteProtocolError"]]){
+  const bad=await adapter.launch(vm(exit,out),{config,token:"f".repeat(64)}).catch(x=>x);
+  assert.equal(bad.detail,undefined);
+ }
 });
