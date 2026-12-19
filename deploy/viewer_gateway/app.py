@@ -2,8 +2,7 @@
 
 Four jobs, all read-only:
 
-1. Sign the owner in through authkit (BrowserSessions): the flow every montymi app uses, with the `player` role
-   on this app's Styx project. Only the one configured viewer subject gets past it.
+1. Sign viewers in through authkit (BrowserSessions), with the `player` or `admin` role on this app's Styx project.
 2. Answer for the app to Charon: the card (`/.well-known/montymi.json`) and the grammar, so the owner can admit it
    (private) and Charon creates its Styx project and its PKCE sign-in client.
 3. Answer the language through Connect: `runs`, `run`, `events` and `usage` read the same controller API the page
@@ -11,13 +10,14 @@ Four jobs, all read-only:
 4. Serve the page and proxy `/ui/api/*` to the controller's token-gated read API, adding the internal token the
    browser never sees. Only GETs of three exact shapes pass.
 
-It decides nothing about runs and holds no run data. Until the sign-in configuration is available it refuses
+The controller applies the configured shared or per-initiator visibility. Until sign-in configuration is available it refuses
 everyone: it keeps asking Charon for it (a minute apart) and opens by itself when it arrives.
 """
 
 from __future__ import annotations
 
-import hmac
+import base64
+import json
 import logging
 import os
 import re
@@ -31,10 +31,10 @@ from typing import Annotated, Any
 
 import httpx
 import langkit
-from authkit import PLAYER, AppConfig, ConfigError, discover, network
+from authkit import ADMIN, PLAYER, AppConfig, ConfigError, discover, network
 from authkit.fastapi import require_bearer
 from authkit.kits import router as kits_router
-from authkit.sessions import BrowserSessions, StoredSession
+from authkit.sessions import BrowserSessions, StoredSession, hash_token
 from authkit.tokens import KeySource
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -62,6 +62,15 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+VISIBILITY_HEADER = "X-Symphony-Run-Visibility"
+VIEWER_HEADER = "X-Symphony-Viewer"
+
+
+def run_visibility(value: str = "shared") -> str:
+    """An omitted setting preserves the existing shared shelf; a typo never chooses a policy."""
+    if value not in ("shared", "per-initiator"):
+        raise ValueError("SYMPHONY_RUN_VISIBILITY must be shared or per-initiator")
+    return value
 
 EXAMPLE_RUN = "sesh-" + "0" * 64
 BY_RUN = {"run": "One run: its ticket, revision, state and when it expires.",
@@ -269,7 +278,9 @@ def create_app(
     gateway_clients: Collection[str] = (),
     keys: KeySource | None = None,
     secure: bool = True,
+    visibility: str = "shared",
 ) -> FastAPI:
+    visibility = run_visibility(visibility)
     if not re.fullmatch(r"[0-9a-f]{64}", ui_token):
         raise ValueError("invalid viewer configuration")
     store = MemorySessions(source.get)
@@ -283,14 +294,31 @@ def create_app(
         role_age_s=REFRESH_S,
     )
 
-    def who(request: Request) -> bool:
-        """Signed in through authkit, which holds the role here: anyone Styx gives the player role on this app may look, and
-        losing the role ends the session at the next renewal. No person is named in this service's settings. Blocking (it
-        may fetch the sign-in configuration or renew roles), so it never runs on the event loop."""
-        return sessions.signed_in(request) is not None
+    def controller_headers(cfg: AppConfig, subject: str, roles: Collection[str]) -> dict[str, str]:
+        # Only AuthKit's verified identity reaches the controller. Never forward a caller's headers,
+        # cookie, token or claimed owner. The internal bearer authenticates this gateway's projection.
+        principal = {"issuer": cfg.provider.issuer, "subject": subject, "admin": ADMIN in roles}
+        encoded = base64.urlsafe_b64encode(json.dumps(principal, separators=(",", ":")).encode()).decode().rstrip("=")
+        return {"Authorization": f"Bearer {ui_token}", VISIBILITY_HEADER: visibility, VIEWER_HEADER: encoded}
+
+    def who(request: Request) -> dict[str, str] | None:
+        """Renew the session and read its current app roles before projecting the authenticated identity."""
+        subject = sessions.signed_in(request)
+        if subject is None:
+            return None
+        row = store.web_session(hash_token(request.cookies.get(sessions.session_cookie, "")))
+        if row is None or row.subject != subject or source.get() != row.registration:
+            return None
+        return controller_headers(row.registration, subject, row.roles)
+
+    def matching_visibility(upstream: httpx.Response) -> bool:
+        found = upstream.headers.get(VISIBILITY_HEADER)
+        # Private mode requires an enforcing controller, including during an uneven rollout.
+        return found == visibility or (visibility == "shared" and found is None)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
+    app.state.visibility = visibility
     client = httpx.AsyncClient(base_url=controller_url, transport=transport, timeout=10, follow_redirects=False, trust_env=False)
 
     # The card and execution use the same decision. AuthKit rejects a wildcard, a
@@ -327,7 +355,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "sign_in": source.get() is not None}
+        return {"status": "ok", "sign_in": source.get() is not None, "run_visibility": visibility}
 
     @app.get("/.well-known/montymi.json")
     def the_card() -> dict[str, Any]:
@@ -361,25 +389,25 @@ def create_app(
     # ---- the language, run: a gateway's access token with the player role, never a browser cookie ----
     reader = httpx.Client(base_url=controller_url, transport=sync_transport, timeout=10, follow_redirects=False, trust_env=False)
 
-    def controller_read(path: str) -> Any:
+    def controller_read(path: str, headers: dict[str, str]) -> Any:
         try:
-            upstream = reader.get(f"/ui/api/{path}", headers={"Authorization": f"Bearer {ui_token}"})
+            upstream = reader.get(f"/ui/api/{path}", headers=headers)
         except httpx.HTTPError:
             raise langkit.Refused(502, refused("Symphony's controller is not answering. Try again in a minute.", 0)) from None
         if upstream.status_code == 404:
             raise langkit.Refused(404, refused("There is no such run. runs lists them.", 0, [], ["runs"]))
-        if upstream.status_code != 200 or len(upstream.content) > 4_194_304:
+        if upstream.status_code != 200 or len(upstream.content) > 4_194_304 or not matching_visibility(upstream):
             raise langkit.Refused(502, refused("Symphony's controller is not answering. Try again in a minute.", 0))
         return upstream.json()
 
-    def read_answer(canonical: str, cfg: AppConfig) -> Any:
+    def read_answer(canonical: str, cfg: AppConfig, headers: dict[str, str]) -> Any:
         # Key lookup may have crossed a registration boundary.
         if source.get() != cfg:
             raise langkit.Refused(503, refused("Gateway reads are unavailable.", 0))
         verb, _, run_id = canonical.partition(" ")
         if verb == "runs":
-            return controller_read("runs")
-        return controller_read(f"runs/{run_id}" + {"run": "", "events": "/events", "usage": "/usage"}[verb])
+            return controller_read("runs", headers)
+        return controller_read(f"runs/{run_id}" + {"run": "", "events": "/events", "usage": "/usage"}[verb], headers)
 
     @app.post("/styx/run")
     def the_run(body: Annotated[Any, Body()], request: Request):
@@ -390,7 +418,7 @@ def create_app(
         if len(request.headers.getlist("authorization")) != 1:
             return JSONResponse({"error": "Not signed in."}, 401, headers={"WWW-Authenticate": "Bearer"})
         try:
-            guard(request)
+            bearer = guard(request)
         except HTTPException as error:
             return JSONResponse({"error": error.detail}, error.status_code, headers=error.headers)
         if (request.query_params or not isinstance(body, dict) or set(body) - {"q", "expect", "canonical", "dry"}
@@ -403,7 +431,7 @@ def create_app(
                 body, GRAMMAR, APP_ID,
                 read=check_sentence,
                 dry=lambda answer: (GRAMMAR["verbs"][0]["about"], []),
-                execute=lambda answer: read_answer(answer["canonical"], cfg),
+                execute=lambda answer: read_answer(answer["canonical"], cfg, controller_headers(cfg, bearer.subject, bearer.roles)),
             )
         except langkit.Refused as error:
             status, result = error.status, error.answer
@@ -425,18 +453,20 @@ def create_app(
     # ---- the data: the viewer only, through the internal token ----
     @app.get("/ui/api/{path:path}")
     async def api(path: str, request: Request) -> Response:
-        if not await run_in_threadpool(who, request):
+        headers = await run_in_threadpool(who, request)
+        if headers is None:
             return JSONResponse({"error": "sign in first"}, 401)
         if not API_PATH.fullmatch(path) or not API_QUERY.fullmatch(request.url.query):
             return JSONResponse({"error": "not found"}, 404)
         try:
             upstream = await client.get(
                 f"/ui/api/{path}" + (f"?{request.url.query}" if request.url.query else ""),
-                headers={"Authorization": f"Bearer {ui_token}"},
+                headers=headers,
             )
         except httpx.HTTPError:
             return JSONResponse({"error": "controller unavailable"}, 502)
-        if upstream.status_code not in (200, 400, 404) or len(upstream.content) > 4_194_304:
+        if (upstream.status_code not in (200, 400, 404) or len(upstream.content) > 4_194_304
+                or (upstream.status_code == 200 and not matching_visibility(upstream))):
             return JSONResponse({"error": "controller unavailable"}, 502)
         return Response(upstream.content, upstream.status_code, media_type="application/json")
 
@@ -475,4 +505,5 @@ def from_env(env: dict[str, str] | None = None) -> FastAPI:
         source=source,
         controller_url=env.get("SYMPHONY_CONTROLLER_URL", "http://127.0.0.1:8081"),
         gateway_clients=tuple(c.strip() for c in raw_clients.split(",")) if raw_clients else (),
+        visibility=run_visibility(env.get("SYMPHONY_RUN_VISIBILITY", "shared")),
     )

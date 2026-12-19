@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {executeApproved} from "./controller.mjs";
+import {policy} from "./policy.mjs";
 function setup(t){
  const dir=mkdtempSync(join(tmpdir(),"controller-")),store=openRunStore(join(dir,"runs.sqlite"));
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
@@ -19,6 +20,22 @@ function setup(t){
  return {args,events};
 }
 test("approved scope enforced and ordered stop, validation, PR, submit",async t=>{const {args,events}=setup(t);const result=await executeApproved(args);assert.equal(result.pr,"https://github.com/montymi/sesh/pull/1");assert.deepEqual(events,["launch","stop","validate","pr","submit"]);assert.equal(args.store.get(result.run).state,"stopped");assert.equal(args.store.getDelivery(result.run).state,"submitted");});
+test("verified admission attribution is stored before the worker starts and never sent as worker authority",async t=>{
+ const {args}=setup(t),launch=args.launch;
+ args.architecture={subject:"initiating-user",status:"unavailable",reason:"repo_not_indexed",sourceVerified:true};
+ args.launch=async(vm,a)=>{
+  assert.deepEqual({...args.store.runOwner(a.config.run)},{issuer:policy().connect.issuer,subject:"initiating-user"});
+  assert.equal("subject" in a.config,false);assert.equal("issuer" in a.config,false);
+  return launch(vm,a);
+ };
+ await executeApproved(args);
+});
+test("an admission without a usable subject fails before any worker operation",async t=>{
+ const {args,events}=setup(t);
+ args.architecture={status:"unavailable",reason:"repo_not_indexed",sourceVerified:true};
+ await assert.rejects(executeApproved(args),/invalid reservation/);
+ assert.deepEqual(events,[]);assert.equal(args.store.listRuns().length,0);
+});
 test("failed validation prevents PR and submit",async t=>{const {args,events}=setup(t);args.validate=async()=>false;await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});
 test("unconfirmed submit fails closed",async t=>{const {args,events}=setup(t);args.submit=async({claim,pr})=>{const {planRun}=await import("./lifecycle.mjs");const run=planRun(claim,args.repo).name;assert.equal(args.store.getDelivery(run).pr,pr);assert.equal(args.store.getDelivery(run).state,"pr_recorded");return false};await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop","validate","pr"]);});
 test("out-of-scope proposal never reaches validation",async t=>{const {args,events}=setup(t);const launch=args.launch;args.launch=async(...a)=>({...await launch(...a),replacements:{"other.py":"x"}});await assert.rejects(executeApproved(args));assert.deepEqual(events,["launch","stop"]);});

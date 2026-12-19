@@ -8,9 +8,30 @@ const common={"x-content-type-options":"nosniff","referrer-policy":"no-referrer"
 const json=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json; charset=utf-8",...common});res.end(JSON.stringify(body));};
 const digest=v=>createHash("sha256").update(v).digest();
 export const isUiPath=url=>typeof url==="string"&&(url==="/ui/api"||url.startsWith("/ui/api/"));
+const ISSUER=/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
+export function parseRunVisibility(value){
+ if(value===undefined)return "shared";
+ if(value!=="shared"&&value!=="per-initiator")throw Error("invalid run visibility: use shared or per-initiator");
+ return value;
+}
+function viewerFromHeader(value,issuer){
+ if(typeof value!=="string"||value.length>2048||!/^[A-Za-z0-9_-]+$/.test(value))return undefined;
+ try{
+  const raw=Buffer.from(value,"base64url");
+  if(raw.toString("base64url")!==value)return undefined;
+  const text=new TextDecoder("utf-8",{fatal:true}).decode(raw),viewer=JSON.parse(text);
+  if(!viewer||typeof viewer!=="object"||Array.isArray(viewer)||Object.keys(viewer).sort().join()!=="admin,issuer,subject"||
+     viewer.issuer!==issuer||typeof viewer.subject!=="string"||!viewer.subject||viewer.subject.length>200||
+     /[\x00-\x1f\x7f]/.test(viewer.subject)||!viewer.subject.isWellFormed()||typeof viewer.admin!=="boolean")return undefined;
+  return viewer;
+ }catch{return undefined;}
+}
 
-export function createUi({store,token}){
+export function createUi({store,token,visibility="shared",issuer}){
+ visibility=parseRunVisibility(visibility);
  if(typeof token!=="string"||!UI_TOKEN_RE.test(token)||typeof store?.listRuns!=="function")throw Error("invalid run viewer configuration");
+ if(visibility==="per-initiator"&&(typeof issuer!=="string"||!ISSUER.test(issuer)||
+    typeof store.canViewRun!=="function"||typeof store.unassignedRunCount!=="function"||typeof store.runOwner!=="function"))throw Error("invalid private run viewer configuration");
  const want=digest(token);
  const authorized=req=>{
   const h=req.headers.authorization;
@@ -18,16 +39,25 @@ export function createUi({store,token}){
  };
  return function ui(req,res){
   try{
+   res.setHeader?.("x-symphony-run-visibility",visibility);
    const url=new URL(req.url,"http://localhost");
    const path=url.pathname;
    if(req.method!=="GET")return json(res,405,{error:"method not allowed"});
    if(!authorized(req))return json(res,401,{error:"unauthorized"});
-   if(path==="/ui/api/runs"&&url.search==="")return json(res,200,{now:Date.now(),runs:store.listRuns(30)});
+   const requestedVisibility=req.headers["x-symphony-run-visibility"];
+   if((visibility==="per-initiator"&&requestedVisibility===undefined)||
+      (requestedVisibility!==undefined&&requestedVisibility!==visibility))return json(res,503,{error:"run visibility configuration mismatch"});
+   const viewer=visibility==="per-initiator"?viewerFromHeader(req.headers["x-symphony-viewer"],issuer):undefined;
+   if(visibility==="per-initiator"&&viewer===undefined)return json(res,401,{error:"unauthorized"});
+   const review=viewer?.admin===true;
+   if(path==="/ui/api/runs"&&url.search==="")return json(res,200,{now:Date.now(),visibility,review,
+    ...(review?{legacy_unassigned:store.unassignedRunCount()}:{}),runs:store.listRuns(30,viewer)});
    const m=/^\/ui\/api\/runs\/(sesh-[0-9a-f]{64})(?:\/(events|usage))?$/.exec(path);
    if(!m)return json(res,404,{error:"not found"});
    const run=store.getRun(m[1]);
-   if(run===undefined)return json(res,404,{error:"not found"});
-   if(m[2]===undefined&&url.search==="")return json(res,200,{run:{name:run.name,ticket:run.ticket_id,revision:run.revision,state:run.state,updated_at:run.updated_at,expires_at:run.expires_at}});
+   if(run===undefined||(viewer!==undefined&&!store.canViewRun(run.name,viewer)))return json(res,404,{error:"not found"});
+   if(m[2]===undefined&&url.search==="")return json(res,200,{run:{name:run.name,ticket:run.ticket_id,revision:run.revision,state:run.state,updated_at:run.updated_at,expires_at:run.expires_at,
+    ...(review?{ownership:store.runOwner(run.name)===undefined?"legacy-unassigned":"assigned"}:{})}});
    if(m[2]==="usage"&&url.search==="")return json(res,200,store.usageForRun(run.name));
    if(m[2]==="events"){
     const after=url.searchParams.get("after"),limit=url.searchParams.get("limit");

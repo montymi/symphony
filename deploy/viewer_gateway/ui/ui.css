@@ -121,3 +121,4 @@ button.replay:disabled{opacity:.55;cursor:default}
 .cfg-out{color:var(--dim);font-size:13px;min-width:3rem;text-align:right}
 .cfg-actions{display:flex;gap:8px}
 @media (min-width:900px){.shelf{overflow-y:auto;border-right:1px solid var(--line)}.cfg{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.visibility { margin: 0; padding: .7rem 1.2rem; font-size: .85rem; opacity: .8; }

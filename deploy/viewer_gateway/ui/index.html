@@ -15,6 +15,7 @@
   <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><button id="theme-btn" type="button" aria-expanded="false" aria-controls="cfg">Theme</button><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
 </header>
 <section id="cfg" class="cfg" aria-label="Theme" hidden></section>
+<p id="visibility" class="visibility" role="status" hidden></p>
 <main id="app">
   <div id="gate" class="gate"><p id="gate-note" role="status">Checking sign-in…</p><a id="signin" class="btn" href="/api/auth/start?return_to=/ui" hidden>Sign in</a></div>
   <div id="viewer" class="viewer" hidden>

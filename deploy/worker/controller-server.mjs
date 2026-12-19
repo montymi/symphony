@@ -4,10 +4,11 @@ import {createLoopbackBroker} from "./broker-http.mjs";
 import {configuredProviders} from "./broker-config.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {startAdmissionIntake} from "./admission-intake.mjs";
-import {loadPolicy,configurePolicy} from "./policy.mjs";
-import {createUi,UI_TOKEN_RE} from "./ui-server.mjs";
+import {loadPolicy,configurePolicy,hasPolicy,policy} from "./policy.mjs";
+import {createUi,UI_TOKEN_RE,parseRunVisibility} from "./ui-server.mjs";
 import {reconcileOnBoot} from "./reconcile.mjs";
 // The operator policy names everything this service may act on. Unset or invalid: every run refuses.
+const visibility=parseRunVisibility(process.env.SYMPHONY_RUN_VISIBILITY);
 let policyStatus="not_configured";
 try{const p=loadPolicy();if(p){configurePolicy(p);policyStatus="loaded v"+p.version+" "+p.digest.slice(0,12);}}
 catch{policyStatus="refused invalid_policy";}
@@ -17,7 +18,7 @@ const orphans=store.unresolved().filter(r=>["starting","running","stopping"].inc
 const {mode,readFile,infer}=configuredProviders(store);
 // The run viewer's read API exists only when the operator sets SYMPHONY_UI_TOKEN; the gateway holds it.
 const uiToken=process.env.SYMPHONY_UI_TOKEN;
-const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken}):undefined;
+const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken,visibility,issuer:hasPolicy()?policy().connect.issuer:undefined}):undefined;
 const server=createLoopbackBroker({store,readFile,infer,ui});
 // Off unless SYMPHONY_SESH_DISPATCH=enabled. Admission is real but verifies Charon-signed
 // statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still
@@ -29,6 +30,7 @@ const dispatch=startSeshDispatch({store,seams:{}});
 const intake=startAdmissionIntake({store,log:console.log});
 server.listen(8081,"127.0.0.1",()=>{
  console.log("BROKER_LISTENING "+mode);
+ console.log("SESH_RUN_VISIBILITY "+visibility.replace("-","_"));
  console.log("SESH_POLICY "+policyStatus);
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));

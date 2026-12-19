@@ -16,6 +16,7 @@
   function link(text, ok) { const s = $("link"); s.textContent = text; s.className = "link " + (ok ? "ok" : "bad"); }
   function showGate(message) {
     $("viewer").hidden = true; $("gate").hidden = false; $("signout-form").hidden = true;
+    $("visibility").hidden = true;
     $("gate-note").textContent = message || "Sign in to see Symphony's runs.";
     $("signin").hidden = message !== null && message !== undefined;
     clearTimeout(timer); clearTimeout(runsTimer); link("signed out", false);
@@ -27,8 +28,13 @@
   let expanded = null;
   async function loadRuns() {
     try {
-      const { runs } = await get("/ui/api/runs");
+      const { runs, visibility, review, legacy_unassigned } = await get("/ui/api/runs");
       showViewer(); link("connected", true);
+      $("visibility").hidden = false;
+      $("visibility").textContent = visibility === "per-initiator"
+        ? (review ? "Admin review: all runs. " + num(legacy_unassigned ?? 0) + " legacy runs have no assigned initiator."
+          : "Your runs. Symphony admins can review all run history.")
+        : "Shared runs. All admitted viewers can see this history.";
       const nav = $("runs"); nav.replaceChildren();
       if (!runs.length) nav.append(el("p", "empty", "No runs yet."));
       const albums = new Map();
@@ -79,7 +85,10 @@
       const [meta, usage, ev] = await Promise.all([get(`/ui/api/runs/${name}`), get(`/ui/api/runs/${name}/usage`), get(`/ui/api/runs/${name}/events?after=${first ? 0 : last}&limit=200`)]);
       if (name !== current) return;
       const pane = $("run");
-      if (first) { pane.replaceChildren(el("h2", "", "#" + meta.run.ticket + " revision " + meta.run.revision), el("p", "state", meta.run.state), replayButton(name), el("div", "", ""), el("h3", "", "Events"), el("ol", "events")); pane.children[3].id = "usage"; }
+      if (first) {
+        pane.replaceChildren(el("h2", "", "#" + meta.run.ticket + " revision " + meta.run.revision), el("p", "state", meta.run.state), replayButton(name), el("div", "", ""), el("h3", "", "Events"), el("ol", "events")); pane.children[3].id = "usage";
+        if (meta.run.ownership === "legacy-unassigned") pane.append(el("p", "empty", "Legacy run: no initiator has been assigned. Available to admins for review."));
+      }
       drawUsage($("usage"), usage);
       const list = pane.querySelector("ol.events");
       pane.querySelector(".state").textContent = meta.run.state;
