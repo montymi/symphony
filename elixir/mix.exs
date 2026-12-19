@@ -108,6 +108,7 @@ defmodule SymphonyElixir.MixProject do
       symphony: [
         steps: [:assemble, &Burrito.wrap/1],
         burrito: [
+          extra_steps: [build: [pre: [SymphonyElixir.OTPLauncher]]],
           targets: [
             macos_arm64: [os: :darwin, cpu: :aarch64],
             macos_x86_64: [os: :darwin, cpu: :x86_64],
@@ -117,5 +118,36 @@ defmodule SymphonyElixir.MixProject do
         ]
       ]
     ]
+  end
+end
+
+defmodule SymphonyElixir.OTPLauncher do
+  @moduledoc false
+
+  # Burrito 1.6.0 starts a second CLI that consumes our arguments and can
+  # halt before SymphonyElixir.Application runs its acknowledgement check.
+  # Patch a private build copy only. Reassess this step on a Burrito upgrade.
+  @launcher_sha256 "22ad426844e788dada6f8e4be250af1dba98e7c43363a71c461971bed5770f01"
+  @cli ~s(        "-s",\n        "elixir",\n        "start_cli",\n)
+
+  def execute(context) do
+    source = File.read!(Path.join(context.self_dir, "src/erlang_launcher.zig"))
+
+    unless Base.encode16(:crypto.hash(:sha256, source), case: :lower) == @launcher_sha256 and
+             length(:binary.matches(source, @cli)) == 1 do
+      raise "Unexpected Burrito launcher. Review the Symphony CLI entrypoint before building."
+    end
+
+    # Keep the wrapper outside the release payload and the shared dependency.
+    dir = context.work_dir <> "-otp-launcher"
+    File.mkdir!(dir)
+    System.at_exit(fn _ -> File.rm_rf(dir) end)
+
+    for name <- ~w(build.zig _dummy_plugin.zig src) do
+      File.cp_r!(Path.join(context.self_dir, name), Path.join(dir, name))
+    end
+
+    File.write!(Path.join(dir, "src/erlang_launcher.zig"), String.replace(source, @cli, ""))
+    %{context | self_dir: dir}
   end
 end
