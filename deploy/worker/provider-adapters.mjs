@@ -8,7 +8,8 @@ const MAX=131072;
 const MODEL_MAX=1048576,MODEL_TIMEOUT_MS=280000;
 async function jsonResponse(fetcher,url,options,{max=MAX,timeoutMs=15000}={}){
  const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
- if(!response.ok||!response.body)throw Error("upstream refused");
+ if(!response.ok||!response.body)throw Object.assign(Error("upstream refused"),
+  {code:response.status>=400&&response.status<500?"upstream_refused":"upstream_outcome_unknown"});
  const reader=response.body.getReader();let size=0;const chunks=[];
  try{
   for(;;){const {done,value}=await reader.read();if(done)break;
@@ -176,7 +177,8 @@ export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,s
   const chat=normalizeChat(op.chat??{messages:[{role:"user",content:op.input}]});
   const cost=(BigInt(chatBytes(chat)+tariff.overheadTokens)*BigInt(tariff.inputPerMillion)+BigInt(op.maxOutputTokens)*BigInt(tariff.outputPerMillion)+999999n)/1000000n;
   if(cost<=0n||cost>BigInt(Number.MAX_SAFE_INTEGER))throw Error("invalid reservation");
-  await reserveSpend(op,Number(cost));
+  try{await reserveSpend(op,Number(cost));}
+  catch{throw Object.assign(Error("spend reservation refused"),{code:"spend_denied"});}
   const started=Date.now();
   const data=await jsonResponse(fetcher,baseURL+"/chat/completions",{
    method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
