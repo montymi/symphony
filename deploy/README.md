@@ -38,9 +38,56 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_result_too_large` | the result outgrew the size limit |
 | `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
 
-The lock stays held after a failure (`lock_retained`) and the claim keeps its lease; the owner recovers it with `recover ticket #<id> revision <n>` once it expires.
+The lock stays held after an unresolved failure (`lock_retained`). If the claim cannot be given back, the owner
+recovers it with `recover ticket #<id> revision <n>` once its lease expires. Recovering a Sesh claim alone does not
+prove that its sandbox stopped or that a PR write did not happen; controller recovery checks those separately.
 
 **Giving a claim back.** When the policy's `service.grants` lists `sesh.release@1` (docs/contracts/claim-release.md), a run that fails after its claim, with nothing outside the sandbox having happened (no run, or a stopped run and no PR write begun), gives the claim back to Sesh and frees the lock; the log then reads `SESH_DISPATCH failed <code> claim_released`, and the owner can approve a new revision at once instead of waiting out the lease. A release Sesh does not confirm, a recovered run, or a run that began a PR write keeps the lock as above. Without that grant in the policy nothing changes. The grant set is compared for equality by Hades and by Symphony, so adding it is a coordinated change on both sides (see the contract's rollout order).
+
+### Reconciling a retained dispatch lock
+
+On boot, the controller snapshots orphaned runs before accepting work and asks the provider to stop runs left
+`starting`, `running` or `stopping`. Dispatch waits for this stop sweep. It then reconciles the exact retained
+ticket/revision, including runs already marked `stopped`. A failed Sesh read during startup is retried on the next
+valid dispatch notification. Finished failures can also be reconciled without restarting; an active dispatch,
+including its validation and PR work after sandbox stop, cannot be recovered by its own controller.
+
+The controller requires all of the following before freeing the slot:
+
+- The durable preclaim matches the run's repository and commit. No run, or a `reserved` run before any provider
+  request, proves no sandbox was started; any other run must be `stopped` after provider confirmation.
+- No delivery row exists. `writing`, `pr_recorded` and `submitted` all retain the slot for delivery reconciliation.
+- A fresh authoritative Sesh read proves the old revision is fenced: the ticket is `open` at that revision or a
+  later one, or its ready revision has advanced. A `ready` ticket at the same revision is insufficient: an
+  interrupted claim request might still commit. Same-revision `review` or `done` also needs manual investigation.
+- Alternatively, for a same-revision `doing` ticket with the same text hash, the configured `sesh.release@1` grant
+  and the stored claim id/hash/nonce allow the controller to give back that exact claim. Only a confirmed reply
+  permits lock release. A missing receipt, refused release or lost response keeps the slot for another attempt.
+
+The final SQLite transaction rechecks the complete lock identity, run state and delivery ledger. It retires a
+never-started `reserved` run and deletes only that lock. A late response cannot clear a replacement or unrelated
+lock. Preclaims, claim ids, run history and delivery receipts remain intact. Recovery is idempotent and never
+claims, submits, creates a worker or writes a PR. The next ticket still needs its own current approval and signed
+admission. No public recovery endpoint or automatic approval is added.
+
+Recovery logs `SESH_LOCK released|retained t<id> r<revision> <code>`. These fixed codes survive the service log filter;
+ticket text, nonces, credentials and provider error messages are never logged.
+
+| Retained code | Evidence still needed |
+|---|---|
+| `sandbox_stop_unconfirmed` | Provider-confirmed stop; repair provider access and restart to retry the stop sweep |
+| `delivery_writing`, `delivery_pr_recorded`, `delivery_submitted` | Reconcile the possible GitHub/Sesh write and its receipt |
+| `preclaim_missing`, `run_binding_mismatch` | Investigate the missing or inconsistent durable claim binding |
+| `sesh_unavailable`, `sesh_binding_mismatch` | A successful, correctly bound live Sesh read |
+| `claim_unresolved`, `claim_receipt_missing` | Owner recovery of the old claim, or its exact durable receipt |
+| `claim_release_not_granted` | Owner recovery, or the separately approved claim-release contract rollout |
+| `claim_release_unconfirmed` | Confirmation of the exact claim release; retry is safe after a lost response |
+| `local_evidence_changed` | A fresh reconciliation; the lock or local safety evidence changed during the read |
+
+For an isolated recovery check, run `node deploy/worker/reconcile.test.mjs` and
+`node deploy/worker/dispatch-bridge.test.mjs`. These use temporary SQLite stores and fake provider/Sesh adapters to
+interrupt after claim and sandbox stop, reopen the store, and prove the next independently approved ticket can
+run while uncertain writes and unrelated locks stay protected. They do not recover any production ticket.
 
 ## What the worker returns: edits, not files
 

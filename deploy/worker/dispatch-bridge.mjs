@@ -9,6 +9,7 @@ import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
 import {isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
+import {reconcileDispatchLock} from "./reconcile.mjs";
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const sha=v=>createHash("sha256").update(v).digest();
 // The reasons a claim may be given back for: the contract's fixed list (the Elixir side enforces it too).
@@ -28,8 +29,13 @@ export function validatePayload(p){
  return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
-export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{}}){
+export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve()}){
  const resolved=resolveSeams(seams);
+ let checking=false,active=false;
+ const reconcile=async()=>{
+  await bootRecovery;
+  return reconcileDispatchLock({store,client,owner:active?owner:undefined,log});
+ };
  const run=async(p,recovered)=>{
   const lock={ticketId:p.id,revision:p.ready_revision,owner};
   let claimState="none",receipt;
@@ -74,19 +80,27 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
   }
  };
  return Object.freeze({
+  reconcile,
   async handle(payload){
    let p;
    try{p=validatePayload(payload);}catch{return {status:"refused",code:"invalid_payload"};}
    const missing=firstUnconfigured(resolved);
    if(missing)return {status:"refused",code:missing};
+   if(active)return {status:"busy",code:"in_flight"};
+   if(checking)return {status:"busy",code:"recovery_in_flight"};
+   checking=true;
+   try{await reconcile();}
+   catch{return {status:"refused",code:"recovery_unavailable"};}
+   finally{checking=false;}
    let lock;
    try{lock=store.acquireDispatchLock({ticketId:p.id,revision:p.ready_revision,owner});}
    catch{return {status:"refused",code:"lock_unavailable"};}
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
+   active=true;
    const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
     // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
     try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),retained:r.retained===true,released:r.released===true});}catch{}
-    return r;});
+    return r;}).finally(()=>{active=false;});
    return {status:"accepted",done};
   }
  });

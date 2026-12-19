@@ -357,3 +357,55 @@ test("the dispatch outcome is recorded in the run's trace as well as the log",as
  const outcome=k.store.traceEvents(run.name,0,20).filter(e=>e.kind==="run.outcome");
  assert.deepEqual(outcome.map(e=>e.data),[{outcome:"failed",code:"worker_patch_budget",retained:true,released:false}]);
 });
+
+for(const restart of [false,true]){
+ test(`a stopped failed run cannot block the next independently approved ticket (restart=${restart})`,async t=>{
+  const k=setup(t),build=k.seams.runtime.build;
+  let launches=0;
+  k.seams.runtime.build=async s=>{
+   const rt=await build(s);
+   return {...rt,launch:async(...args)=>{
+    if(++launches===1)throw Object.assign(Error("worker failure"),{code:"worker_failed"});
+    return rt.launch(...args);
+   }};
+  };
+  const d=k.make();
+  assert.equal((await finish(await d.handle(payload))).retained,true);
+  assert.equal(k.store.unresolved().length,0);
+  assert.equal(k.store.dispatchRecovery().lock.ticket_id,30);
+  assert.equal(k.eng.claims.length,1);
+  // The owner recovered the old Sesh claim. Ticket 31 is separately readied/admitted; recovery is not approval.
+  const read=k.eng.client.readTicket,claim=k.eng.client.claimTicket;
+  k.eng.claimedNonce=null;
+  k.eng.client.readTicket=async id=>({...await read(),id,status:id===30?"open":"ready"});
+  k.eng.client.claimTicket=async b=>({...await claim(b),id:b.ticketId,claim_id:9});
+  const next={...payload,id:31};
+  if(restart)k.reopen();
+  const dispatcher=restart?k.make():d;
+  const blocked=k.make({seams:{...k.seams,admission:undefined}});
+  assert.deepEqual(await blocked.handle(next),{status:"refused",code:"admission_not_configured"});
+  assert.equal(k.store.dispatchRecovery().lock.ticket_id,30);
+  const result=await dispatcher.handle(next);
+  assert.equal(result.status,"accepted");
+  assert.deepEqual(await result.done,{outcome:"submitted"});
+  assert.equal(launches,2);
+  assert.deepEqual(k.eng.claims.map(c=>c.ticketId),[30,31]);
+  assert.equal(k.events.filter(e=>e==="admit").length,2);
+  assert.equal(k.eng.submits.length,1);
+  assert.equal(k.store.dispatchRecovery(),undefined);
+  assert.ok(k.logs.includes("SESH_LOCK released t30 r1 claim_fenced"));
+ });
+}
+
+test("dispatch waits for boot recovery and overlapping wake-ups cannot race the Sesh read",async t=>{
+ const k=setup(t);let resume,reads=0;
+ const bootRecovery=new Promise(r=>resume=r);
+ const read=k.eng.client.readTicket;
+ k.eng.client.readTicket=async(...args)=>{reads++;return read(...args);};
+ const d=k.make({bootRecovery});
+ const pending=d.handle(payload);
+ assert.deepEqual(await d.handle(payload),{status:"busy",code:"recovery_in_flight"});
+ assert.equal(reads,0);assert.equal(k.eng.claims.length,0);
+ resume();
+ assert.deepEqual(await finish(await pending),{outcome:"submitted"});
+});
