@@ -89,6 +89,49 @@ For an isolated recovery check, run `node deploy/worker/reconcile.test.mjs` and
 interrupt after claim and sandbox stop, reopen the store, and prove the next independently approved ticket can
 run while uncertain writes and unrelated locks stay protected. They do not recover any production ticket.
 
+## Resuming a model call
+
+The worker assigns each model invocation a random 32-hex `symphony_call_id`. Its first authenticated POST to
+the existing run-bound chat endpoint includes that id with the normal chat request. The broker commits the
+normalized request fingerprint, queued call and call/unit reservation together, then promptly answers 202 with
+the id, state and the run's deadline (the existing 30-second lease reserve applies). No upstream credential,
+new public endpoint or new grant is involved.
+
+The worker reconnects with the same id after a lost acknowledgement. Once acknowledged, it polls that same
+POST endpoint with only `{"symphony_call_id":"<id>","symphony_poll":true}`. Polling cannot create a call or
+consume more budget. A duplicate submission with the same normalized request returns the existing state or
+completion; reuse with another request returns `call_conflict` (409). Results are committed before being returned
+to any poll. A compare-and-set dispatch intent and the existing spend/settlement ledger ensure one upstream
+dispatch and one settlement for that call, even when several connections submit or poll it.
+
+The worker transport owns reconnects; model SDK retries are disabled so they cannot invent a fresh call id.
+It retries lost connections and proxy failures using the existing id, with a local time ceiling and the broker's
+run deadline. Hard refusals, revoked grants, fenced/stopped runs and expired deadlines stop access. Existing
+clients that omit the call id retain the synchronous API; their calls are not resumable. Empty model replies that
+are explicitly asked again remain separate, metered invocations with different conversations and ids.
+
+On broker startup, calls left after dispatch intent become `unknown`; they are never automatically resent.
+Queued calls can be dispatched on a valid reconnect because they have no prior dispatch intent. Completed
+results survive a broker-store reopen while the same run remains authorized. The full controller's orphan-stop
+sweep still fences old workers on restart; it does not resume an agent or override claim/approval policy.
+
+An upstream transport error, lost result during a controller crash, or ambiguous provider response returns
+`upstream_outcome_unknown` (409). Its outstanding reservation is held conservatively. The current provider has
+no verified request-status/idempotency contract, so Symphony cannot promise to recover an upstream result that
+the controller itself lost; the safe outcome is no resend and explicit uncertainty. An explicit upstream 4xx or
+local spend refusal is stored as a terminal refusal (422). No inference request changes the repository write scope.
+
+Call payloads and results use the private controller store, capped at 16 MiB per run and 1 MiB per result.
+Requests are removed on completion, refusal or uncertainty. Stopping/fencing a run purges prompt/result
+contents; store open and new registrations also purge expired payloads. The fingerprint and terminal identity remain, preventing a stale retry from becoming
+another dispatch. This does not expose call content through the run viewer.
+
+Checks: `node --test deploy/worker/model-calls.test.mjs` covers socket loss, duplicate/conflicting submissions,
+restart, budget settlement, refusal, deadline, scope and storage limits. In the pinned worker environment,
+`python -m unittest test_resumable_transport test_https_loop` also exercises the real Python agent over TLS,
+deliberately drops a call acknowledgement, and checks exactly three upstream calls and three settlements for
+three distinct model invocations. These checks use scripted upstream responses and never re-run production #30.
+
 ## What the worker returns: edits, not files
 
 The worker never returns a whole existing file. It reads files in its approved scope, then proposes **edits** (`path`, exact `old` text, `new` text) and, for approved new paths only, the complete text of a new file. Its result is `{run, repo, commit, edits, newFiles}`, at most 60 KB of content (the sandbox wrapper refuses more than 64 KiB).

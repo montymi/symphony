@@ -15,8 +15,10 @@ store.grantSpend(plan.name,1000000,now);
 let n=0,reads=0;
 const infer=subconsciousInference({token:"fixture",baseURL:"https://api.subconscious.dev/v1",model,
  tariff:{inputPerMillion:300000,outputPerMillion:1200000,overheadTokens:128},reserveSpend:(op,cost)=>store.reserveSpend(op,cost),
+ settleSpend:(op,usage)=>store.settleSpend(op,usage),
  fetcher:async(_url,opts)=>{
  const body=JSON.parse(opts.body),i=n++;
+ if(i===0)await new Promise(r=>setTimeout(r,50)); // The worker loses the acknowledgement while this is in flight.
  if(body.model!==model||!body.tools.some(t=>t.function.name==="read_source")||body.stream!==false)throw Error("wire mismatch");
  if(i===1&&!body.messages.some(m=>m.role==="tool"&&m.content.includes("answer = 1")))throw Error("missing read result");
  if(i===2&&!body.messages.some(m=>m.role==="tool"&&m.content.includes("Recorded for controller review")))throw Error("missing proposal result");
