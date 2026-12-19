@@ -7,6 +7,7 @@ import {parseRuntime,hasRuntimeEnv} from "./runtime-seam.mjs";
 import {vercelWorker} from "./vercel-launcher.mjs";
 import {loadSandbox as defaultLoad} from "./sandbox-loader.mjs";
 import {policy} from "./policy.mjs";
+import {fileScopeHash} from "./scope-policy.mjs";
 
 const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,40}$/.test(e.code)?e.code:"stop_unconfirmed";
 
@@ -72,6 +73,50 @@ export async function reconcileDispatchLock({store,client,owner,log=console.log}
   if(!fenced)return result(false,"claim_release_unconfirmed");
  }
  return store.releaseReconciledDispatchLock(lock)?result(true,"claim_fenced"):result(false,"local_evidence_changed");
+}
+
+// A delivery is never handled by ordinary lock/claim release. Verify the journal against
+// its original preclaim, then GitHub, then the idempotent Sesh submit. No new worker or claim.
+export async function reconcileDelivery({store,client,runtime,owner,log=console.log,now=Date.now}){
+ const evidence=store.dispatchRecovery();
+ if(!evidence?.delivery)return undefined;
+ const {lock,preclaim,run,delivery}=evidence;
+ const result=(released,code)=>{
+  log("SESH_DELIVERY "+(released?"released":"retained")+" t"+lock.ticket_id+" r"+lock.revision+" "+code);
+  return {released,code};
+ };
+ if(lock.owner===owner)return {released:false,code:"in_flight"};
+ if(run?.state!=="stopped"||store.unresolved().length)return result(false,"sandbox_stop_unconfirmed");
+ if(typeof runtime?.recoverDelivery!=="function")return result(false,"delivery_recovery_unconfigured");
+ const p=store.getDeliveryIntent(run.name);
+ if(!p)return result(false,"delivery_intent_missing");
+ try{
+  if(!preclaim||preclaim.repo!==run.repo||preclaim.commit_sha!==run.commit_sha||p.run!==run.name||p.repo!==run.repo||p.base!==run.commit_sha||
+    p.ticketId!==lock.ticket_id||p.revision!==lock.revision||p.claimId!==run.claim_id||p.textHash!==preclaim.text_hash||p.expiresAt!==run.expires_at||
+    fileScopeHash(p.scope)!==JSON.parse(preclaim.evidence).fileScopeHash)return result(false,"delivery_binding_mismatch");
+ }catch{return result(false,"delivery_binding_mismatch");}
+ let ticket;
+ try{ticket=await client.readTicket(lock.ticket_id);}catch{return result(false,"sesh_unavailable");}
+ if(ticket?.id!==lock.ticket_id||ticket.ready_revision!==lock.revision||ticket.text_hash!==preclaim.text_hash||!["doing","review"].includes(ticket.status))
+  return result(false,"delivery_sesh_mismatch");
+ if(ticket.status==="doing"&&now()>=run.expires_at-30000)return result(false,"delivery_claim_expired");
+ const claim={service:policy().service.id,id:lock.ticket_id,claim_id:run.claim_id,ready_revision:lock.revision,
+  text_hash:preclaim.text_hash,nonce:preclaim.nonce,expires_at:new Date(run.expires_at).toISOString()};
+ try{
+  // A review ticket can only confirm an existing PR/submit. It never authorizes creation.
+  const pr=await runtime.recoverDelivery(p,{attempt:()=>store.beginPRAttempt(run.name)},
+   {allowCreate:ticket.status==="doing"&&delivery.state==="writing"});
+  if(delivery.state==="writing")store.recordPR(run.name,pr);
+  else if(delivery.pr!==pr)return result(false,"delivery_receipt_mismatch");
+  // Sesh validates the original id/revision/hash/nonce and PR, including an exact replay
+  // after a lost response. Seeing 'review' alone is never treated as submission proof.
+  if(await client.submit({claim,pr})!==true)return result(false,"delivery_submit_unconfirmed");
+  if(delivery.state!=="submitted")store.markSubmitted(run.name,pr);
+  return store.releaseSubmittedDispatchLock(lock,run.name,pr)?result(true,"delivery_submitted"):result(false,"local_evidence_changed");
+ }catch(e){
+  const code=typeof e?.code==="string"&&/^delivery_[a-z_]{1,32}$/.test(e.code)?e.code:"delivery_unconfirmed";
+  return result(false,code);
+ }
 }
 
 // `runs` is read once, by the caller, before dispatch can start a run of its own; only those are touched.

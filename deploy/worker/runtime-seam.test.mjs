@@ -5,7 +5,8 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {createRuntimeSeam,parseRuntime,hasRuntimeEnv,RUNTIME_ENV_KEYS} from "./runtime-seam.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 
-const commit="b".repeat(40),tree="c".repeat(40),blob="d".repeat(40),run="sesh-"+"a".repeat(64),broker="https://symphony.montymi.com";
+import {gitMock,memoryJournal,commit} from "./test-support/github.mjs";
+const run="sesh-"+"a".repeat(64),broker="https://symphony.montymi.com";
 const good={SYMPHONY_RUNTIME_VERCEL_TOKEN:"vercel-secret-token",SYMPHONY_RUNTIME_VERCEL_TEAM_ID:"team_1",SYMPHONY_RUNTIME_VERCEL_PROJECT_ID:"prj_1",SYMPHONY_RUNTIME_SNAPSHOT_ID:"snap_abc",
  SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN:"github-write-token",SYMPHONY_RUNTIME_GITHUB_READ_TOKEN:"github-read-token",
  SYMPHONY_RUNTIME_BROKER_MODELS:"subconscious/deepseek-v4.1-flash-marathon",SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS:"2048",SYMPHONY_RUNTIME_TOTAL_UNITS:"200000",SYMPHONY_RUNTIME_READS:"40",SYMPHONY_RUNTIME_CALLS:"20",SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"500000"};
@@ -33,26 +34,8 @@ test("strict all-or-none parsing: every key required, no defaults",()=>{
  assert.equal(hasRuntimeEnv({}),false);assert.equal(hasRuntimeEnv(undefined),false);assert.equal(hasRuntimeEnv({SYMPHONY_RUNTIME_SPEND_MICRODOLLARS:"1"}),true);
 });
 
-function fakeGit(){
- const calls=[],root="https://api.github.com/repos/montymi/sesh";
- const fetcher=async(url,opts)=>{
-  const path=url.slice(root.length),method=opts.method??"GET";calls.push({path,method,auth:opts.headers.Authorization});
-  const body=opts.body?JSON.parse(opts.body):undefined;let d;
-  if(path==="")d={default_branch:"main"};
-  else if(path==="/git/ref/heads/main")d={object:{sha:commit}};
-  else if(path==="/git/commits/"+commit)d={sha:commit,tree:{sha:tree}};
-  else if(path==="/git/trees/"+tree)d={sha:tree,truncated:false,tree:[{path:"a.py",mode:"100644",type:"blob",sha:blob,size:4}]};
-  else if(path==="/git/blobs/"+blob)d={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
-  else if(path==="/git/trees")d={sha:"e".repeat(40)};
-  else if(path==="/git/commits")d={sha:"f".repeat(40)};
-  else if(path==="/git/refs")d={ref:body.ref,object:{sha:"f".repeat(40)}};
-  else if(path==="/pulls")d={number:7,html_url:"https://github.com/montymi/sesh/pull/7",head:{sha:"f".repeat(40)},base:{ref:"main"}};
-  else throw Error("unexpected "+path);
-  return new Response(JSON.stringify(d));
- };
- return {calls,fetcher};
-}
-const claim={service:"symphony",id:30,ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()};
+const fakeGit=()=>gitMock({read:"github-read-token",write:"github-write-token"});
+const claim={service:"symphony",id:30,claim_id:5,text_hash:"sha256:"+"a".repeat(64),ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()};
 
 test("build composes vercel launcher, scoped writer, broker, limits and spend; secrets stay out of the sandbox",async()=>{
  let created,files;
@@ -76,7 +59,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  for(const bad of [{...config,readMode:"repository"},{...config,files:["n.py"]},{...config,newFiles:[]},{...config,newFiles:["other.py"]},{...config,newFiles:["a.py"]},{...config,extra:1},{...config,repo:"x/y"},{...config,commit:"1".repeat(40)},{...config,files:["other.py"]},{...config,files:"a.py"},null])
   await assert.rejects(rt.launch(vm,{config:bad,token:"f".repeat(64)}),/outside admitted scope/);
  await assert.rejects(rt.launch(vm),/outside admitted scope/);
- const args={repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
+ const args={repo:scope.repo,claim,run,journal:memoryJournal(),title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
  assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
@@ -91,6 +74,15 @@ test("readSource reads only an admitted existing file at the pinned commit, with
  // an admitted NEW file is not something to read: there is nothing at the pinned commit
  const withNew=await seam.build({...scope,newFiles:["n.py"]});
  await assert.rejects(withNew.readSource("n.py"),/outside admitted scope/);
+});
+test("delivery recovery verifies the saved PR without loading or creating a sandbox",async()=>{
+ const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher});
+ const rt=await seam.build(scope),journal=memoryJournal();
+ const pr=await rt.writePR({repo:scope.repo,claim,run,title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"},journal});
+ const recovery=createRuntimeSeam({env:good,fetcher:git.fetcher,loadSandbox:async()=>assert.fail("recovery loaded sandbox SDK")});
+ const before=git.calls.length;
+ assert.equal(await recovery.recoverDelivery({...journal.plan,payload:null},journal,{allowCreate:false}),pr);
+ assert.ok(git.calls.slice(before).every(c=>c.method==="GET"));
 });
 test("writePR rejects writes outside the admitted scope before any GitHub call",async()=>{
  const git=fakeGit(),seam=createRuntimeSeam({env:good,loadSandbox:async()=>({create(){}}),fetcher:git.fetcher}),rt=await seam.build(scope);

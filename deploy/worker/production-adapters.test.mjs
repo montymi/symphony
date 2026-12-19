@@ -7,12 +7,15 @@ import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
-import {githubWriter,branchFor} from "./github-writer.mjs";
+import {githubWriter as makeWriter,branchFor} from "./github-writer.mjs";
 
-const run="sesh-"+"a".repeat(64), commit="b".repeat(40), tree="c".repeat(40), blob="d".repeat(40);
+import {gitMock as mockGit,commit,memoryJournal} from "./test-support/github.mjs";
+const gitMock=(_new=false,repo="montymi/sesh",base="main")=>mockGit({repo,base});
+const githubWriter=opts=>{const write=makeWriter(opts);return args=>write({...args,journal:args.journal??memoryJournal()});};
+const run="sesh-"+"a".repeat(64);
 const broker="https://symphony.montymi.com";
 const config={broker,run,repo:"montymi/sesh",commit,task:"Edit a.py",files:["a.py"]};
-const args={repo:{name:config.repo,commit},claim:{service:"symphony",id:30,ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()},run,title:"Expose authorized ticket editing!",session:"Sesh",replacements:{"a.py":"x=2\n"}};
+const args={repo:{name:config.repo,commit},claim:{service:"symphony",id:30,claim_id:5,text_hash:"sha256:"+"a".repeat(64),ready_revision:1,expires_at:new Date(Date.now()+120000).toISOString()},run,title:"Expose authorized ticket editing!",session:"Sesh",replacements:{"a.py":"x=2\n"}};
 
 test("launcher supplies only the run credential to the worker, and restricts egress",async()=>{
  let createOptions, files, command;
@@ -55,31 +58,10 @@ test("a failed worker says why by a fixed code and nothing else",async()=>{
   assert.equal(e.code,"worker_failed");
  }
 });
-function gitMock(newFile=false,repoName="montymi/sesh",base="main"){
- const calls=[], root="https://api.github.com/repos/"+repoName, proposed="e".repeat(40), head="f".repeat(40);
- const fetcher=async(url,opts)=>{
-  assert.ok(url.startsWith(root)); const path=url.slice(root.length),method=opts.method??"GET";
-  assert.equal(opts.headers.Authorization,method==="GET"?"Bearer read":"Bearer write");
-  const body=opts.body?JSON.parse(opts.body):undefined;calls.push({path,method,body});
-  let data;
-  if(path==="")data={default_branch:base};
-  else if(path==="/git/ref/heads/"+base)data={object:{sha:commit}};
-  else if(path==="/git/commits/"+commit)data={sha:commit,tree:{sha:tree}};
-  else if(path==="/git/trees/"+tree)data={sha:tree,truncated:false,tree:[{path:"a.py",mode:"100644",type:"blob",sha:blob,size:4}]};
-  else if(path==="/git/blobs/"+blob)data={sha:blob,size:4,encoding:"base64",content:Buffer.from("x=1\n").toString("base64")};
-  else if(path==="/git/trees"&&method==="POST"){assert.deepEqual(body,{base_tree:tree,tree:[{path:newFile?"migration.py":"a.py",mode:"100644",type:"blob",content:"x=2\n"}]});data={sha:proposed};}
-  else if(path==="/git/commits"&&method==="POST"){assert.deepEqual(body.parents,[commit]);data={sha:head};}
-  else if(path==="/git/refs"&&method==="POST"){assert.match(body.ref,/^refs\/heads\/montymi\/[a-z0-9-]+\/[1-9][0-9]*\/[a-z0-9-]+$/);data={ref:body.ref,object:{sha:head}};}
-  else if(path==="/pulls"&&method==="POST")data={number:7,html_url:"https://github.com/"+repoName+"/pull/7",head:{sha:head},base:{ref:base}};
-  else throw Error("unexpected "+path);
-  return new Response(JSON.stringify(data));
- };
- return {calls,fetcher};
-}
 test("writer creates branch and PR with separate controller credentials",async()=>{
  const {calls,fetcher}=gitMock(),write=githubWriter({token:"write",readToken:"read",repo:"montymi/sesh",files:["a.py"],fetcher});
  assert.equal(await write(args),"https://github.com/montymi/sesh/pull/7");
- assert.deepEqual(calls.filter(c=>c.method==="POST").map(c=>c.path),["/git/trees","/git/commits","/git/refs","/pulls"]);
+ assert.deepEqual(calls.filter(c=>c.method==="POST").map(c=>c.path),["/git/blobs","/git/trees","/git/commits","/git/refs","/pulls"]);
  assert.equal(calls.find(c=>c.path==="/git/refs").body.ref,"refs/heads/montymi/sesh/30/expose-authorized-ticket-editing");
 });
 test("branch is montymi/sesh/<ticket>/<slug> from the approved title, or refused",()=>{

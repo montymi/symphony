@@ -9,7 +9,7 @@ import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
 import {isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
-import {reconcileDispatchLock} from "./reconcile.mjs";
+import {reconcileDispatchLock,reconcileDelivery} from "./reconcile.mjs";
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const sha=v=>createHash("sha256").update(v).digest();
 // The reasons a claim may be given back for: the contract's fixed list (the Elixir side enforces it too).
@@ -31,10 +31,15 @@ export function validatePayload(p){
 
 export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve()}){
  const resolved=resolveSeams(seams);
- let checking=false,active=false;
- const reconcile=async()=>{
-  await bootRecovery;
-  return reconcileDispatchLock({store,client,owner:active?owner:undefined,log});
+ let checking=false,active=false,recovery;
+ const reconcile=()=>{
+  // Operator polling and wake-ups share one recovery, including remote delivery writes.
+  if(!recovery)recovery=(async()=>{
+   await bootRecovery;
+   const args={store,client,owner:active?owner:undefined,log};
+   return await reconcileDelivery({...args,runtime:resolved.runtime})??await reconcileDispatchLock(args);
+  })().finally(()=>{recovery=undefined;});
+  return recovery;
  };
  const run=async(p,recovered)=>{
   const lock={ticketId:p.id,revision:p.ready_revision,owner};
