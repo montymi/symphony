@@ -153,6 +153,29 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
         self.assertTrue(any(r.startswith("Refused: patch budget exhausted (") for r in seen["replies"]))
 
+    def test_the_agent_is_offered_only_the_workers_tools_and_grep_source_searches_what_was_read(self):
+        cfg, token, broker, seen = self._scripted(
+            [("grep_source", {"pattern": "answer"}),
+             ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"}),
+             ("grep_source", {"pattern": "answer = 2"}),
+             ("grep_source", {"pattern": "answer", "path": "zzz/"}),
+             ("grep", {"pattern": "answer"})])         # the framework's own grep is not offered; a call to it cannot be served
+        tools = []
+        inner = broker
+        def spy(req):
+            if req.url.path != "/v1/operation":
+                tools.append(sorted(t["function"]["name"] for t in json.loads(req.content)["tools"]))
+            return inner(req)
+        try:
+            run(cfg, token, transport=httpx.MockTransport(spy))
+        except Exception:
+            pass                                          # the unserved grep call may end the run; the earlier replies are what is checked
+        self.assertEqual(tools[0], ["grep_source", "propose_edit", "propose_new_file", "read_source"])
+        replies = seen["replies"]
+        self.assertTrue(any(r == "a.py:1: answer = 1" for r in replies), replies)               # the preloaded file, searched
+        self.assertTrue(any(r == "a.py:1: answer = 2" for r in replies), replies)               # and as the agent's edit left it
+        self.assertTrue(any(r.startswith("No matches in the 0 files") for r in replies), replies)
+
 
 if __name__=="__main__":
     unittest.main()

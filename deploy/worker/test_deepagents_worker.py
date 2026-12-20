@@ -1,6 +1,6 @@
 import unittest
 import json
-from deepagents_worker import (EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
+from deepagents_worker import (EXCLUDED_BUILTIN_TOOLS, GREP_LINE_CLIP, GREP_MAX_MATCHES, grep_cached, EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
                                ConfigError, Guard, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
@@ -235,6 +235,44 @@ class GuardTest(unittest.TestCase):
             p.new_file("n%d.py" % i, "q" * MAX_NEW_FILE)
         reply = Guard().call(lambda: p.new_file("n3.py", "q" * MAX_NEW_FILE))
         self.assertIn("patch budget", reply)
+
+class GrepCachedTest(unittest.TestCase):
+    """grep_source searches what the worker has read, as the agent's edits left it; the framework's own grep searched nothing."""
+    FILES = {"b/two.py": "alpha\nbeta Beta\nalpha again\n", "a/one.py": "x = 1\nalpha = 2\n", "a/long.py": "z" * 1000 + " needle\n"}
+
+    def test_matches_are_path_line_text_in_path_order(self):
+        self.assertEqual(grep_cached(self.FILES, "alpha"), "a/one.py:2: alpha = 2\nb/two.py:1: alpha\nb/two.py:3: alpha again")
+
+    def test_a_path_prefix_narrows_it(self):
+        self.assertEqual(grep_cached(self.FILES, "alpha", "b/"), "b/two.py:1: alpha\nb/two.py:3: alpha again")
+
+    def test_no_match_says_how_many_files_were_searched(self):
+        reply = grep_cached(self.FILES, "nothing-here")
+        self.assertTrue(reply.startswith("No matches in the 3 files read so far"))
+        self.assertTrue(grep_cached(self.FILES, "alpha", "zzz/").startswith("No matches in the 0 files"))
+
+    def test_the_result_is_bounded_and_says_so(self):
+        many = {"f.py": "hit\n" * (GREP_MAX_MATCHES + 25)}
+        reply = grep_cached(many, "hit")
+        self.assertEqual(reply.count("f.py:"), GREP_MAX_MATCHES)
+        self.assertIn("25 more matches not shown", reply)
+        self.assertLessEqual(max(len(l) for l in grep_cached(self.FILES, "needle").splitlines()), GREP_LINE_CLIP + 20)
+
+    def test_a_bad_pattern_is_a_refusal_the_agent_can_fix(self):
+        for bad in ["", "(", "[a-", "x" * 501, None, 5]:
+            with self.subTest(bad=str(bad)[:10]):
+                with self.assertRaises(ToolError):
+                    grep_cached(self.FILES, bad)
+
+    def test_non_text_entries_are_ignored(self):
+        self.assertEqual(grep_cached({("directory", "."): "alpha", "a.py": "alpha", "b.py": None}, "alpha"), "a.py:1: alpha")
+
+    def test_the_framework_tools_that_searched_an_empty_filesystem_are_withheld(self):
+        for name in ("ls", "glob", "grep", "read_file", "write_file", "edit_file", "delete", "execute", "task", "write_todos"):
+            self.assertIn(name, EXCLUDED_BUILTIN_TOOLS)
+        self.assertNotIn("read_source", EXCLUDED_BUILTIN_TOOLS)
+        self.assertNotIn("grep_source", EXCLUDED_BUILTIN_TOOLS)
+
 
 if __name__ == "__main__":
     unittest.main()
