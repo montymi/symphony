@@ -154,6 +154,7 @@ class ProposalTest(unittest.TestCase):
         self.assertLess(MODEL_TIMEOUT_SECONDS, 295)      # the broker proxy waits 295 s; the worker gives up first
         self.assertGreaterEqual(MODEL_TIMEOUT_SECONDS, 120)
         self.assertGreaterEqual(RECURSION_LIMIT, 200)    # each call is a model step and a tool step
+        self.assertGreaterEqual(RECURSION_LIMIT, 2 * 320 + 20)    # the broker's 320-call budget ends a run, not this
 
     def test_budget_errors_map_to_their_own_exit_code(self):
         p = Proposal([], ["n%d.py" % i for i in range(5)])
