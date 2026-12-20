@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
 import {setTimeout as wait} from "node:timers/promises";
 import {openRunStore} from "./run-store.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
@@ -21,7 +22,8 @@ const graph={repo:"sesh",commit,snapshot:"s1",focus:"a.py",results:{query:{rows:
  neighbors:{rows:[]},connections:{rows:[]},decisions:{rows:[]},repos:{rows:[{repo:"sesh",as_of:commit}]}}};
 async function fixture(t){
  const dir=mkdtempSync(join(tmpdir(),"spec-run-"));
- const store=openRunStore(join(dir,"runs.sqlite"),{candidateCheckpointKey:"1a".repeat(32)});
+ const path=join(dir,"runs.sqlite"),options={candidateCheckpointKey:"1a".repeat(32)};
+ let store=openRunStore(path,options);
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  const git=gitMock(),claims=[];
  const writer=githubWriter({repo:repo.name,...scope,token:"write",readToken:"read",fetcher:async(url,opts)=>{
@@ -44,7 +46,7 @@ async function fixture(t){
     snapshot:"s1",asOf:commit,queries:Object.keys(graph.results),context:JSON.stringify(graph)}}),
   preflight:async()=>({passed:true,cleanup:"stopped",stage:"cleanup",category:null}),
   claimTicket:async b=>{claims.push(b.ticketId);return {id:b.ticketId,service:"symphony",ready_revision:b.revision,text_hash:b.textHash,
-   nonce:b.nonce,claim_id:b.ticketId,expires_at:new Date(Date.now()+2200000).toISOString()};},
+   nonce:b.nonce,claim_id:claims.length,expires_at:new Date(Date.now()+2200000).toISOString()};},
   create:async()=>({stop:async()=>{}}),readSource:async()=>"x=1\n",
   launch:async(vm,{config,token})=>{
    const {run,repo,commit}=config;
@@ -83,7 +85,15 @@ async function fixture(t){
  const child=ticket(31,"Refine",["Symphony-Spec/1 "+commit+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice","Technical Preserve both values",
   "B1 | a.py | test_a.py | Given two edits When one changes Then show a choice"].join("\n"));
  args.readTicket=async()=>child;
- return {args,original,git,head,claims};
+ function reopen({resumeProposals=true,modify}={}){
+  if(modify){
+   const db=new DatabaseSync(path);
+   try{modify(db);}finally{db.close();}
+  }
+  store.close();
+  args.store=store=openRunStore(path,{...options,resumeProposals});
+ }
+ return {args,original,git,head,claims,reopen};
 }
 test("approved child replays the exact tree, records red and green, keeps the parent receipt and submits the same PR",async t=>{
  const {args,original,git,head,claims}=await fixture(t);
@@ -130,3 +140,281 @@ test("the trace separates expected red from final validation and omits unapprove
  assert.equal(trace.at(-1).data.stage,"complete");
  assert.doesNotMatch(JSON.stringify(trace),/private|secret|forged|B77|AssertionError|test_SPEC/);
 });
+
+const draft={kind:"new_file",path:"test_a.py",content:"# regression in progress\n"};
+const regression={...draft,content:"def test_SPEC_B1(): assert x==3\n"};
+const fix={kind:"edit",path:"a.py",old:"x=2",new:"x=3"};
+async function retries(t){
+ const f=await fixture(t),{args}=f;
+ const child=await args.readTicket(),validate=args.validate,checks=[];
+ let revision=0;
+ args.validate=async input=>{
+  const {plan,replacements}=input;
+  checks.push({run:plan.run,source:replacements["a.py"],test:replacements["test_a.py"]});
+  return validate(input);
+ };
+ const attempt=async (work,description=child.description)=>{
+  const current={...ticket(child.id,child.title,description),ready_revision:++revision};
+  return dispatchOnce({...args,readTicket:async()=>current,launch:async(vm,{config,token})=>{
+   const {run,repo,commit}=config,{store}=args;
+   const op=(kind,extra)=>store.proposalOperation(token,{kind,runId:run,repo,commit,...extra});
+   const seed=op("proposal.resume"),state=structuredClone(seed.state);
+   let journal={seq:seed.seq,head:seed.head};
+   const save=proposal=>{
+    journal=op("proposal.save",{seq:journal.seq+1,proposal});
+    const {kind,...edit}=proposal;
+    if(kind==="edit")state.edits.push(edit);
+    else state.newFiles[edit.path]=edit.content;
+   };
+   const check=async()=>{
+    const request=store.repairChecks.start(run,structuredClone(state));
+    assert.equal(request.status,"started");
+    let result;
+    do{await wait(2);result=store.repairChecks.poll(run,request.id);}while(result.status==="running");
+    assert.equal(result.status,"done");
+    return result.report;
+   };
+   await work({run,seed,save,check});
+   return {run,repo,commit,journal};
+  }});
+ };
+ const interrupt=async work=>{
+  let prior;
+  await assert.rejects(attempt(async worker=>{
+   prior=worker.run;
+   await work(worker);
+   throw Error("worker interrupted");
+  }),/worker interrupted/);
+  assert.equal(args.store.getRun(prior).state,"stopped");
+  assert.equal(args.store.getDelivery(prior),undefined);
+  return prior;
+ };
+ return {...f,child,checks,attempt,interrupt};
+}
+
+test("a refinement retry keeps partial tests in RED until their assertion fails",async t=>{
+ const {interrupt,reopen,attempt,original}=await retries(t);
+ const prior=await interrupt(({save})=>save(draft));
+ reopen();
+ const delivered=await attempt(async({seed,save,check})=>{
+  assert.equal(seed.parent,prior);
+  assert.equal(seed.phase,"red");
+  assert.equal(seed.dropped,0);
+  assert.equal(seed.state.newFiles[draft.path],draft.content);
+  assert.throws(()=>save(fix),/contract phase/);
+  save(regression);
+  assert.match((await check()).text,/RED recorded/);
+  assert.throws(()=>save(draft),/contract phase/);
+  save(fix);
+ });
+ assert.equal(delivered.pr,original.pr);
+});
+
+async function implemented({save,check}){
+ save(regression);
+ assert.match((await check()).text,/RED recorded/);
+ save(fix);
+}
+test("reopening a GREEN refinement locks the original tests and validates the unchanged implementation afresh",async t=>{
+ const {args,interrupt,reopen,attempt,original,head,git,checks}=await retries(t);
+ const prior=await interrupt(async worker=>{
+  await implemented(worker);
+  assert.equal((await worker.check()).passed,true);
+ });
+ const [red,oldGreen]=args.store.validationRounds(prior);
+ reopen();
+ const delivered=await attempt(({seed,save})=>{
+  assert.equal(seed.parent,prior);
+  assert.equal(seed.phase,"green");
+  assert.equal(seed.dropped,0);
+  assert.equal(seed.state.newFiles[regression.path],regression.content);
+  assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3"]);
+  assert.throws(()=>save(draft),/contract phase/);
+ });
+ const {store}=args,run=store.getRun(delivered.run);
+ const v=validationEvidence(store,run),{matrix}=qualityEvidence(store,run,v);
+ assert.deepEqual(checks.map(c=>[c.run,c.source]),[[prior,"x=2\n"],[prior,"x=3\n"],[run.name,"x=3\n"]]);
+ assert.ok(checks.every(c=>c.test===regression.content));
+ assert.equal(v.status,"passed");
+ assert.notEqual(v.id,oldGreen.id);
+ assert.equal(matrix.contract.redRun,prior);
+ assert.equal(matrix.contract.red,red.id);
+ assert.equal(matrix.contract.parent,original.run);
+ assert.equal(matrix.contract.green,v.id);
+ assert.equal(git.prs.length,1);
+ assert.equal(delivered.pr,original.pr);
+ assert.deepEqual(store.getDeliveryIntent(run.name).commit.parents,[head]);
+ assert.equal(store.getDeliveryIntent(run.name).target.run,original.run);
+});
+
+test("a failed fresh GREEN keeps the PR unchanged even after a passing round in the prior attempt",async t=>{
+ const {args,interrupt,reopen,attempt,head,git}=await retries(t);
+ await interrupt(async worker=>{
+  await implemented(worker);
+  assert.equal((await worker.check()).passed,true);
+ });
+ reopen();
+ let retry;
+ args.validate=async({plan})=>{
+  const receipt=passingReceipt(plan);
+  receipt.checks.at(-1).outcome="failed";
+  return receipt;
+ };
+ await assert.rejects(attempt(({run,seed})=>{
+  retry=run;
+  assert.equal(seed.phase,"green");
+ }),{code:"validation_check_failed"});
+ assert.equal(args.store.getDelivery(retry),undefined);
+ assert.equal(args.store.getDeliveryIntent(retry),undefined);
+ assert.equal(git.prs.length,1);
+ assert.equal(git.prs[0].head.sha,head);
+});
+
+for(const reason of ["changed spec","resume disabled","corrupt newest journal"]){
+ test("refinement starts at the exact submitted parent when retry is ineligible: "+reason,async t=>{
+  const {child,attempt,interrupt,reopen,original}=await retries(t);
+  await interrupt(({save})=>save(draft));
+  let description=child.description;
+  if(reason==="changed spec")description=description.replace("show a choice","show a different choice");
+  if(reason==="corrupt newest journal"){
+   // There is still an older, well-formed journal. Never search past the damaged one.
+   const latest=await interrupt(({save})=>save({...draft,content:"# newer work\n"}));
+   reopen({modify:db=>{
+    assert.equal(db.prepare("UPDATE proposal_journals SET head=? WHERE run_name=?").run("0".repeat(64),latest).changes,1);
+   }});
+  }else reopen({resumeProposals:reason!=="resume disabled"});
+  const delivered=await attempt(async worker=>{
+   const {seed,save}=worker;
+   assert.equal(seed.parent,original.run);
+   assert.equal(seed.phase,undefined);
+   assert.equal(seed.dropped,0);
+   assert.deepEqual(seed.state.edits,[{path:"a.py",old:"x=1",new:"x=2"}]);
+   assert.deepEqual(Object.keys(seed.state.newFiles),[]);
+   assert.throws(()=>save(fix),/contract phase/);
+   await implemented(worker);
+  },description);
+  assert.equal(delivered.pr,original.pr);
+ });
+}
+
+test("a legacy retry with source edits proves RED again on the submitted sources before restoring implementation",async t=>{
+ const {args,attempt,interrupt,reopen,checks}=await retries(t);
+ const prior=await interrupt(implemented);
+ const [oldRed]=args.store.validationRounds(prior);
+ reopen({modify:db=>{
+  assert.equal(db.prepare("DELETE FROM proposal_red WHERE run_name=?").run(prior).changes,1);
+ }});
+ const delivered=await attempt(({run,seed,save})=>{
+  assert.deepEqual(checks.map(c=>[c.run,c.source]),[[prior,"x=2\n"],[run,"x=2\n"]]);
+  assert.equal(seed.parent,prior);
+  assert.equal(seed.phase,"green");
+  assert.equal(seed.state.newFiles[regression.path],regression.content);
+  assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3"]);
+  assert.throws(()=>save(draft),/contract phase/);
+ });
+ const {store}=args,run=store.getRun(delivered.run);
+ assert.deepEqual(checks.at(-1),{run:run.name,source:"x=3\n",test:regression.content});
+ assert.ok(checks.every(c=>c.test===regression.content));
+ const [red]=store.validationRounds(run.name);
+ const {matrix}=qualityEvidence(store,run,validationEvidence(store,run));
+ assert.equal(matrix.contract.redRun,undefined);
+ assert.equal(matrix.contract.red,red.id);
+ assert.notEqual(red.id,oldRed.id);
+});
+
+test("multiple retries use the latest edits but keep the original RED round and submitted parent",async t=>{
+ const {args,interrupt,attempt,reopen,original,checks}=await retries(t);
+ const first=await interrupt(implemented);
+ reopen();
+ const second=await interrupt(({seed,save})=>{
+  assert.equal(seed.parent,first);
+  assert.equal(seed.phase,"green");
+  save({...fix,old:"x=3",new:"x=4"});
+ });
+ reopen();
+ const delivered=await attempt(({seed,save})=>{
+  assert.equal(seed.parent,second);
+  assert.equal(seed.phase,"green");
+  assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3","x=4"]);
+  assert.throws(()=>save(draft),/contract phase/);
+ });
+ const {store}=args,run=store.getRun(delivered.run);
+ assert.deepEqual(checks.map(c=>[c.run,c.source]),[[first,"x=2\n"],[run.name,"x=4\n"]]);
+ const {matrix}=qualityEvidence(store,run,validationEvidence(store,run));
+ assert.equal(matrix.contract.redRun,first);
+ assert.equal(matrix.contract.parent,original.run);
+ const resume=store.traceEvents(run.name).find(e=>e.kind==="proposal.resumed").data;
+ assert.deepEqual([resume.sourceRun,resume.redRun,resume.phase,resume.redRound],[second,first,"green",1]);
+});
+
+test("a new Ariadne snapshot requires a fresh RED before restoring implementation",async t=>{
+ const {args,interrupt,attempt,reopen,checks}=await retries(t);
+ const old=await interrupt(implemented);
+ reopen();
+ const admit=args.admit;
+ args.admit=async(...a)=>{
+  const next=await admit(...a);
+  next.ariadne.snapshot="s2";
+  next.ariadne.context=JSON.stringify({...graph,snapshot:"s2"});
+  return next;
+ };
+ const child=await attempt(({seed})=>{
+  assert.equal(seed.phase,"green");
+  assert.equal(seed.parent,old);
+ });
+ assert.deepEqual(checks.map(c=>[c.run,c.source]),[[old,"x=2\n"],[child.run,"x=2\n"],[child.run,"x=3\n"]]);
+});
+
+test("an interruption immediately after RED keeps tests locked without requiring any implementation edits",async t=>{
+ const {interrupt,reopen,attempt,checks}=await retries(t);
+ const prior=await interrupt(async({save,check})=>{
+  save(regression);
+  assert.match((await check()).text,/RED recorded/);
+ });
+ reopen();
+ const delivered=await attempt(({seed,save})=>{
+  assert.equal(seed.parent,prior);
+  assert.equal(seed.phase,"green");
+  assert.throws(()=>save(draft),/contract phase/);
+  save(fix);
+ });
+ assert.deepEqual(checks.map(c=>[c.run,c.source]),[[prior,"x=2\n"],[delivered.run,"x=3\n"]]);
+});
+
+test("failed proof reconstruction withholds implementation and preserves tests for repair",async t=>{
+ const {args,interrupt,reopen,git,head}=await retries(t);
+ const prior=await interrupt(implemented);
+ reopen({modify:db=>db.prepare("DELETE FROM proposal_red WHERE run_name=?").run(prior)});
+ args.validate=async({plan,replacements})=>{
+  assert.equal(replacements["a.py"],"x=2\n");
+  return passingReceipt(plan); // all green on the old behavior cannot establish RED
+ };
+ const retry=await interrupt(({seed,save})=>{
+  assert.equal(seed.parent,prior);
+  assert.equal(seed.phase,"red");
+  assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2"]);
+  assert.equal(seed.state.newFiles[regression.path],regression.content);
+  assert.throws(()=>save(fix),/contract phase/);
+  save(draft);
+ });
+ assert.equal(args.store.traceEvents(retry).find(e=>e.kind==="proposal.resumed").data.implementationWithheld,true);
+ assert.equal(git.prs[0].head.sha,head);
+});
+
+for(const kind of ["altered receipt","altered encrypted proof","live previous grant"]){
+ test("no inherited implementation with "+kind,async t=>{
+  const {interrupt,reopen,original}=await retries(t),prior=await interrupt(implemented);
+  reopen({modify:db=>{
+   const sql={"altered receipt":"UPDATE validation_rounds SET receipt='{}' WHERE run_name=?",
+    "altered encrypted proof":"UPDATE proposal_red SET envelope=zeroblob(length(envelope)) WHERE run_name=?",
+    "live previous grant":"UPDATE broker_grants SET revoked=0 WHERE run_name=?"};
+   assert.equal(db.prepare(sql[kind]).run(prior).changes,1);
+  }});
+  await interrupt(({seed,save})=>{
+   assert.equal(seed.parent,original.run);
+   assert.equal(seed.phase,undefined);
+   assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2"]);
+   assert.throws(()=>save(fix),/contract phase/);
+  });
+ });
+}

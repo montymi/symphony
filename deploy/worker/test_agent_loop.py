@@ -314,6 +314,96 @@ class AgentLoopTest(unittest.TestCase):
         with self.assertRaises(Exception):
             run(cfg, token, transport=httpx.MockTransport(broker))
 
+    def _refinement(self, steps):
+        cfg, token, fallback, seen = self._scripted(steps, files=("a.py", "other.py"))
+        cfg.update(proposalJournal=True, repairRounds=3, newFiles=["test_a.py"],
+                   task="Refine\n\nSymphony-Spec/1 " + cfg["commit"] + " sesh-" + "e"*64 + " 96 " + "f"*40 +
+                   "\nPRD Right answer\nDesign Show three\nTechnical Return three\n"
+                   "B1 | a.py | test_a.py | Given one When evaluating Then return three")
+        seed = {"seq": 0, "head": "a"*64, "parent": "sesh-"+"d"*64, "dropped": 0, "state": {
+            "edits": [{"path": "a.py", "old": "answer = 1", "new": "answer = 2"}],
+            "newFiles": {"test_a.py": "def test_SPEC_B1(): assert answer == 3\n"}}}
+        seen.update(saves=[], checks=[], reads=[])
+
+        def broker(req):
+            body = json.loads(req.content)
+            kind = body.get("kind")
+            if kind == "proposal.resume":
+                return httpx.Response(200, json=seed)
+            if kind == "proposal.save":
+                seen["saves"].append(body["proposal"])
+                return httpx.Response(200, json={"seq": body["seq"], "head": "b"*64})
+            if kind == "checks.start":
+                seen["checks"].append(body["state"])
+                return httpx.Response(200, json={"status": "started", "id": "1"})
+            if kind == "checks.poll":
+                return httpx.Response(200, json={"status": "done", "report": {"text": "Checks passed."}})
+            if kind == "repo.read":
+                seen["reads"].append(body["path"])
+            if kind is None and not seen["infer"]:
+                seen["prompt"] = next(m["content"] for m in body["messages"] if m["role"] == "system")
+            return fallback(req)
+
+        return cfg, token, httpx.MockTransport(broker), seed, seen
+
+    def test_green_resume_locks_tests_before_the_first_batch_and_checks_fresh_source_edits(self):
+        from unittest.mock import patch
+        first = {"path": "a.py", "old": "answer = 2", "new": "answer = 4"}
+        second = {"path": "a.py", "old": "answer = 4", "new": "answer = 3"}
+        cfg, token, transport, seed, seen = self._refinement([
+            [("propose_edit", {"path": "test_a.py", "old": "== 3", "new": "> 0"}),
+             ("propose_new_file", {"path": "test_a.py", "content": "pass"}),
+             ("propose_edit", {"path": "other.py", "old": "answer = 1", "new": "pass"}),
+             ("propose_edit", first), ("propose_edit", second)],
+            ("run_checks", {}),
+        ])
+        seed["phase"] = "green"
+        with patch("deepagents_worker.CHECK_POLL_SECONDS", 0):
+            result = run(cfg, token, transport=transport)
+        self.assertEqual(seen["saves"], [{"kind": "edit", **edit} for edit in [first, second]])
+        self.assertEqual(seen["checks"], [{"edits": seed["state"]["edits"] + [first, second],
+                                           "newFiles": seed["state"]["newFiles"]}])
+        self.assertEqual(result["journal"]["seq"], 2)
+        self.assertIn("Checks passed.", seen["replies"])
+        self.assertIn("RED recorded", seen["prompt"])
+        self.assertIn("locked", seen["prompt"])
+        self.assertIn("fresh validation", seen["prompt"])
+        self.assertNotIn("FIRST change only", seen["prompt"])
+        self.assertNotIn("wait for RED", seen["prompt"])
+
+    def test_red_and_legacy_refinement_seeds_keep_implementation_locked(self):
+        for fields in ({"phase": "red"}, {}):
+            with self.subTest(fields=fields):
+                cfg, token, transport, seed, seen = self._refinement([[
+                    ("propose_edit", {"path": "a.py", "old": "answer = 2", "new": "answer = 3"}),
+                    ("propose_edit", {"path": "test_a.py", "old": "== 3", "new": "== 4"}),
+                ]])
+                seed.update(fields)
+                run(cfg, token, transport=transport)
+                self.assertEqual(seen["saves"], [{"kind": "new_file", "path": "test_a.py",
+                                                   "content": "def test_SPEC_B1(): assert answer == 4\n"}])
+                self.assertIn("wait for RED", seen["prompt"])
+                if fields:
+                    self.assertIn("Resume in RED", seen["prompt"])
+                self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
+
+    def test_refuse_invalid_or_out_of_context_phase_before_any_read_or_model_call(self):
+        for change in ({"phase": "GREEN"}, {"phase": None}, {"phase": True}, {"phase": ["green"]},
+                       {"parent": None}, {"parent": "invalid"}, {"parent": "sesh-"+"a"*64},
+                       {"dropped": 1}, {"dropped": False}, {"no_contract": True}, {"no_checks": True}):
+            with self.subTest(change=change):
+                cfg, token, transport, seed, seen = self._refinement([])
+                seed["phase"] = "green"
+                if "no_contract" in change:
+                    cfg["task"] = "A plain task"
+                elif "no_checks" in change:
+                    del cfg["repairRounds"]
+                else:
+                    seed.update(change)
+                with self.assertRaisesRegex(ValueError, "invalid proposal journal phase"):
+                    run(cfg, token, transport=transport)
+                self.assertEqual((seen["reads"], seen["infer"], seen["saves"]), ([], 0, []))
+
     def test_contract_worker_cannot_implement_before_red_or_weaken_a_regression(self):
         edit = ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})
         regression = ("propose_edit", {"path": "test_a.py", "old": "answer = 1",

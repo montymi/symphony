@@ -184,6 +184,34 @@ class PlaybackTest(unittest.TestCase):
         expect(qa).to_contain_text("verifying the pinned baseline (verify_base)", timeout=8000)
         expect(qa).not_to_contain_text("awaiting results")
 
+        # A resumed proposal can come from a different run than the original RED.
+        source, red_source = "sesh-" + "a" * 64, "sesh-" + "b" * 64
+        resume = {"sourceRun": source, "inherited": 3, "dropped": 0}
+        events[:] = [event(1, now, "proposal.resumed", resume)]
+        page.locator('[data-name="example-run"]').click()
+        expect(feed).to_contain_text("resumed proposals")
+        expect(feed).not_to_contain_text("GREEN")
+        events[:] = [event(1, now, "proposal.resumed", {**resume, "phase": "red"})]
+        page.locator('[data-name="example-run"]').click()
+        expect(feed).to_contain_text("RED phase")
+        expect(qa).to_contain_text("Resumed refinement from " + source[:19])
+        expect(qa).not_to_contain_text("Carried RED")
+        events[:] = [event(1, now, "proposal.resumed", {**resume, "phase": "red", "implementationWithheld": True})]
+        page.locator('[data-name="example-run"]').click()
+        expect(feed).to_contain_text("Implementation withheld until RED is verified")
+        events[:] = [event(1, now, "proposal.resumed",
+                          {**resume, "phase": "green", "redRun": "example-run", "redRound": 1})]
+        page.locator('[data-name="example-run"]').click()
+        expect(qa).to_contain_text("RED verified in this run, round 1")
+        expect(qa).not_to_contain_text("Carried RED")
+        events[:] = [event(1, now, "proposal.resumed",
+                          {**resume, "phase": "green", "redRun": red_source, "redRound": 4})]
+        page.locator('[data-name="example-run"]').click()
+        expect(feed).to_contain_text("fresh GREEN validation required")
+        expect(qa).to_contain_text("Carried RED from round 4 of " + red_source[:19])
+        expect(qa).to_contain_text("No validation receipt")
+        expect(qa).not_to_contain_text("Recorded checks passed")
+
         # Opening a different run clears the old cursor/timers and disables seeking.
         page.locator('[data-name="old-run"]').click()
         expect(status).to_have_text("Waiting for events")
@@ -221,6 +249,15 @@ class PlaybackTest(unittest.TestCase):
             expect(qa).to_contain_text(label)
         qa.locator(".qa-files summary").click()
         expect(qa.locator(".qa-files")).to_contain_text("New test · test_edit.py · created")
+        self.assertTrue(qa.evaluate("node => node.scrollWidth <= node.clientWidth + 1"))
+        # A GREEN receipt must match this run, even if the test-only round was inherited.
+        expect(qa).not_to_contain_text("The final suite passed with the same tests.")
+        quality["matrix"]["contract"].update(redRun=red_source, round=4, green="1" * 64)
+        page.locator('[data-name="old-run"]').click()
+        expect(qa).to_contain_text("Carried RED from round 4 of " + red_source[:19])
+        expect(qa).to_contain_text("The final suite passed with the same tests.")
+        qa.get_by_text("Contract and evidence identifiers").click()
+        expect(qa.locator(".qa-contract")).to_contain_text(red_source)
         self.assertTrue(qa.evaluate("node => node.scrollWidth <= node.clientWidth + 1"))
         # A superseded receipt remains visible, with no green overall badge or findings.
         quality["status"] = "stale"

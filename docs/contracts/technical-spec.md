@@ -30,6 +30,16 @@ Symphony-Spec/1 <40-hex main SHA> sesh-<64 hex digits> <PR number> <40-hex PR he
 - The new commit has the old PR head as its sole parent. Only the original same-repository open draft can advance. Git receive-pack compares the previous object ID atomically, including against rewinds. After an uncertain push the controller checks the exact ref, commit and PR before updating the receipt. It preserves the old PR body and appends new evidence. A lost attempt with an unconfirmed head retains the lock for reconciliation. No force push, automatic merge or reviewer approval.
 - A reviewer must still inspect the actual assertions, check for skipped tests, compare the head with each requirement and assess any additional environment coverage. A suite receipt cannot certify product behavior. A change to the approved text requires another approval. A changed head requires fresh validation and review.
 
+## Resuming an interrupted refinement
+
+Obtain fresh approval for the unchanged refinement ticket. Symphony verifies the submitted PR and the current Ariadne snapshot on every claim. It then considers only the newest earlier attempt of that ticket. The attempt must have stopped with its grant revoked and no delivery started. The approved text, technical spec, owner and issuer, repository, base, scope, submitted run, PR number and head must match. The controller replays the full encrypted journal against the pinned sources. If that journal is expired, damaged or ineligible, work starts from the verified submitted PR. Symphony never searches past a newer attempt for older edits. Setting `SYMPHONY_RESUME=off` also starts from the submitted PR.
+
+- **RED** resumes partially written tests. Only mapped tests can change until every required assertion fails against the submitted implementation.
+- **GREEN** resumes implementation with the exact tests locked. When RED is accepted, the controller seals the test digest, behavior IDs, failed checks, originating round and receipt digest with the admission, contract and Ariadne context. The evidence shares the journal's 14-day lifetime. A retry verifies that evidence, the original receipt and the replayed tests before allowing source edits.
+- If a journal has implementation edits but no saved RED evidence, or the Ariadne context changed, the controller spends one of the new run's check rounds on just the saved tests against the submitted code. A successful reproduction restores the implementation. Otherwise the worker receives only the submitted code and saved tests for repair. An invalid authenticated record disqualifies the attempt.
+
+The viewer identifies the attempt supplying the edits and the run and round that established RED. These can differ across several retries. A prior GREEN result never authorizes delivery. The new claim must validate its exact candidate and recheck the original PR head before advancing the draft.
+
 ## Local verification
 
 Run `node --test contract*.test.mjs refinement.test.mjs delivery-recovery.test.mjs validation-seam.test.mjs` and `python -m unittest test_agent_loop` in `deploy/worker` with the pinned dependencies. The tests use synthetic provider responses, a private SQLite journal and a real local Git receiver. Verify production GitHub transport and service permissions on an approved draft before relying on them.

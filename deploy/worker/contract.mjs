@@ -76,6 +76,7 @@ export async function resolveParent({store,spec,binding,repo,scope,subject,readP
 export function testCycle(spec,initial={}){
  const tests=new Set(spec.cases.map(c=>c.test)),sources=new Set(spec.cases.map(c=>c.source));
  let evidence,locked;
+ const testFiles=r=>Object.fromEntries([...tests].map(t=>[t,r[t]]));
  const delta=r=>[...new Set([...Object.keys(initial),...Object.keys(r)])].filter(p=>r[p]!==initial[p]);
  const check=r=>{
   requireSpec(delta(r).every(p=>tests.has(p)||(locked&&sources.has(p))));
@@ -93,6 +94,18 @@ export function testCycle(spec,initial={}){
   permits:path=>(locked?sources:tests).has(path),
   mapped:f=>matches(f).length>0,
   get ready(){return !!locked;},
+  get proof(){return evidence;},
+  // Only the controller can supply authenticated, receipt-checked evidence.
+  // Recompute the test lock from the replayed test-only proposal, never a worker flag.
+  restore(r,proof){
+   requireSpec(!locked&&proof?.redRun);
+   check(r);
+   const files=testFiles(r);
+   requireSpec(digest(JSON.stringify(files))===proof.tests&&
+    proof.failed.length===spec.cases.length&&spec.cases.every(c=>proof.failed.includes(c.id)&&proof.checks[c.id]));
+   locked=files;
+   evidence=proof;
+  },
   red(r,receipt,f){
    check(r);
    if(locked||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"))return false;
@@ -100,7 +113,7 @@ export function testCycle(spec,initial={}){
    const failed=[...new Set(failures.flatMap(matches))];
    if(failed.length!==spec.cases.length||failures.some(x=>!matches(x).length||
      !receipt.checks.some(c=>c.on==="candidate"&&c.name===x.name&&c.outcome==="failed")))return false;
-   locked=Object.fromEntries([...tests].map(t=>[t,r[t]]));
+   locked=testFiles(r);
    const checks=Object.fromEntries(failures.flatMap(f=>matches(f).map(id=>[id,f.name])));
    evidence={roundReceipt:receiptId(receipt),checks,failed,tests:digest(JSON.stringify(locked))};
    return true;

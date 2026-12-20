@@ -32,11 +32,24 @@ export function createRepairChecks({now=Date.now,rounds=MAX_ROUNDS,minRemainingM
    const cur={id:randomBytes(16).toString("hex"),round:r.round,settled:false,result:undefined},began=now();
    r.current=cur;
    const round=r.round;
-   Promise.resolve().then(()=>r.check(state,round)).then(
+   cur.completion=Promise.resolve().then(()=>r.check(state,round)).then(
     report=>{r.lastRoundMs=Math.max(60000,now()-began);cur.result={status:"done",round,roundsLeft:rounds-round,report};},
     ()=>{cur.result={status:"error",round,roundsLeft:rounds-round};}
    ).finally(()=>{cur.settled=true;});
    return {status:"started",id:cur.id,round,roundsLeft:rounds-round};
+  },
+  // Controller-only. Wait for a legacy retry's test-only round before launch.
+  async wait(run,id){
+   const r=runs.get(run),cur=r?.current;
+   if(!cur||cur.id!==id)throw Error("unknown repair round");
+   let timer;
+   try{
+    await Promise.race([cur.completion,new Promise((_,reject)=>{
+     timer=setTimeout(()=>reject(Error("worker deadline")),Math.max(0,r.deadline-now()));
+    })]);
+    if(now()>=r.deadline)throw Error("worker deadline");
+    return cur.result;
+   }finally{clearTimeout(timer);}
   },
   poll(run,id){
    const r=runs.get(run),cur=r?.current;

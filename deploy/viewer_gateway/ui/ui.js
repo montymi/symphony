@@ -621,6 +621,20 @@
     return round;
   }
 
+  // A retry can inherit edits from a different run than the test-only evidence.
+  // The phase describes where work resumes, never a passing validation.
+  function carriedRed(run, round) {
+    const origin = Number.isSafeInteger(round) && round > 0 ? "round " + round + " of " : "";
+    return "Carried RED from " + origin + short(run, 19);
+  }
+  function resumedPhase(d) {
+    if (d?.phase === "red") return "RED phase" + (d.implementationWithheld ? " · Implementation withheld until RED is verified" : "");
+    if (d?.phase === "green" && d.redRun && d.redRun === meta?.run?.name)
+      return "GREEN phase · RED verified in this run, round " + d.redRound;
+    if (d?.phase === "green") return "GREEN phase · " + (d.redRun ? carriedRed(d.redRun, d.redRound) : "RED source unavailable");
+    return "";
+  }
+
   function reviewSections(q, v, proposed) {
     const parity = el("div", "qa-sub"), review = el("div", "qa-sub"), matrix = q.matrix;
     parity.append(el("h4", "", "Business requirements & edge cases"));
@@ -631,10 +645,12 @@
     } else {
       const contract = matrix.contract;
       if (contract) {
+        const red = contract.redRun ? carriedRed(contract.redRun, contract.round) : "Test-only round " + contract.round + " reproduced the failures";
+        const green = v.status === "passed" && v.id && v.id === contract.green;
         parity.append(el("h4", "", "PRD → Design spec → Technical contract"),
           el("p", "qa-muted", (contract.pr ? "PR #" + contract.pr + " · parent " + contract.head.slice(0, 12) + " · " : "") +
             "Ariadne at " + contract.base.slice(0, 12) + " · " + contract.cases.length + " behaviors"),
-          el("p", "", "Test-only round " + contract.round + " reproduced the failures. The final suite passed with the same tests."));
+          el("p", "", red + ". " + (green ? "The final suite passed with the same tests." : "No matching GREEN receipt for this run.")));
         for (const [index,item] of contract.cases.entries()) {
           const line = el("div", "qa-criterion");
           line.append(el("strong", "", item.id + " · L" + (5 + index) +
@@ -642,9 +658,11 @@
             el("div", "qa-muted", matrix.files[item.source].path + " → " + matrix.files[item.test].path));
           parity.append(line);
         }
-        const chain = el("details", "qa-binding");
+        const chain = el("details", "qa-binding qa-contract");
+        chain.open = $("quality").querySelector(".qa-contract")?.open ?? false;
         chain.append(el("summary", "", "Contract and evidence identifiers"));
-        for (const [key,label] of [["spec","Technical contract"],["parent","Parent run"],["graph","Ariadne evidence"],["red","Failing receipt"],["tests","Regression tests"],["green","Passing receipt"]]) {
+        for (const [key,label] of [["spec","Technical contract"],["parent","Parent run"],["graph","Ariadne evidence"],["redRun","RED source run"],
+          ["red","Failing receipt"],["tests","Regression tests"],["green",green ? "Passing receipt" : "Unmatched GREEN receipt"]]) {
           if (!contract[key]) continue;
           const line = el("div", "qa-hash");
           line.append(el("span", "", label),el("code", "", contract[key]));
@@ -736,6 +754,12 @@
     head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
     const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
     const content = [head, note];
+    const resume = parse(trace.find(e => e.kind === "proposal.resumed")?.data);
+    const phase = resumedPhase(resume);
+    if (phase) {
+      const source = "Resumed refinement from " + short(resume.sourceRun, 19);
+      content.push(el("p", "qa-muted", source + (q.matrix?.contract ? "" : " in the " + phase)));
+    }
     const freshness = {delivery_unconfirmed: "PR delivery unconfirmed", matched: "PR head, base and check configuration matched", stale: "PR changed · fresh validation required",
       policy_changed: "Check configuration changed · fresh validation required", closed: "PR closed · historical evidence only",
       unavailable: "Current evidence unavailable", no_pr: "No recorded pull request", unverified: "Current PR head and policy not verified"}[q.status];
@@ -962,7 +986,12 @@
       text = "Ariadne · " + d.verb + " · " + d.name + (kind === "context.read" ? " · " + num(d.bytes) + " bytes" + (d.clipped ? " · clipped" : "") : "");
     }
     else if (kind === "proposal.saved") { label = "proposal saved"; text = "Durable proposal #" + d.seq + " · " + short(d.head, 12); }
-    else if (kind === "proposal.resumed") { label = "resumed proposals"; text = num(d.inherited) + " inherited · " + num(d.dropped) + " conflicting edits dropped · from " + short(d.sourceRun, 19); }
+    else if (kind === "proposal.resumed") {
+      const phase = resumedPhase(d);
+      label = phase ? "resumed refinement" : "resumed proposals";
+      text = num(d.inherited) + " inherited · " + num(d.dropped) + " conflicting edits dropped · from " + short(d.sourceRun, 19);
+      if (phase) text += " · " + phase + (d.phase === "green" ? " · fresh GREEN validation required" : " · reproduce the failures before implementation");
+    }
     else if (kind === "delivery.recovered") { label = "delivery recovered"; text = "Draft PR opened after the interruption · " + short(d.pr, 70); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }
     else if (kind === "checkpoint.saved") { label = "checkpoint saved"; text = "Candidate-only · " + short(d.id, 12); }

@@ -40,3 +40,20 @@ test("one failing behavior cannot stand in for the other behaviors",()=>{
  assert.equal(cycle.red(tests,red,[f]),false);
  assert.equal(cycle.red(tests,red,[{...f,output:f.output+"\nFAIL: test_SPEC_B7 (suite)\nAssertionError"}]),true);
 });
+
+test("restoring trusted RED locks exactly the mapped test bytes and still requires implementation",()=>{
+ const spec=bind(),initial={"edit.py":"old"},tests={...initial,"test_edit.py":"def test_SPEC_B1(): assert False"};
+ const first=testCycle(spec,initial),red=passingReceipt(fakePlan({repo,claim:{id:1},run:"run"}));
+ red.checks.at(-1).outcome="failed";
+ assert.ok(first.red(tests,red,{...red.checks.at(-1),output:"FAIL: test_SPEC_B1 (suite)\nAssertionError"}));
+ const proof={...first.proof,redRun:"run",redRound:1};
+ const resumed=testCycle(spec,initial);
+ assert.throws(()=>resumed.restore({...tests,"test_edit.py":tests["test_edit.py"]+" # changed"},proof));
+ assert.equal(resumed.ready,false);
+ resumed.restore(tests,proof);
+ assert.equal(resumed.permits("test_edit.py"),false);
+ assert.equal(resumed.permits("edit.py"),true);
+ assert.throws(()=>resumed.finish(tests));
+ assert.throws(()=>resumed.finish({...tests,"edit.py":"fixed","test_edit.py":"skipped"}));
+ assert.equal(resumed.finish({...tests,"edit.py":"fixed"}).redRun,"run");
+});

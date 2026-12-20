@@ -11,6 +11,22 @@ import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
 import {validationProgress,validationReason} from "./validation-progress.mjs";
+
+// Verify all cumulative edits against the newly admitted base. An invalid
+// newest journal falls back to the already verified submitted PR, never an
+// older attempt or a partial rebase. No saved implementation unlocks itself.
+async function replayRefinement({prior,scope,readSource,cycle}){
+ if(!prior)return;
+ try{
+  const originals=Object.create(null);
+  for(const path of new Set(prior.state.edits.map(e=>e.path)))originals[path]=await readSource(path);
+  const replay=state=>applyEdits({...state,files:scope.files,addable:scope.newFiles,originals});
+  replay(prior.state);
+  const tests=replay(prior.tests);
+  if(prior.red)cycle.restore(tests,prior.red);
+  return prior;
+ }catch{return undefined;}
+}
 export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
@@ -45,6 +61,12 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
+     let redRound,usedRounds=0;
+     const persistRed=()=>{
+      if(!parent||!redRound)return;
+      try{store.saveRefinementRed(plan.name,scope,contract,redRound,cycle.proof);}
+      catch{try{store.recordTrace?.(plan.name,"checkpoint.unavailable",{kind:"red"});}catch{}}
+     };
      if(repairing)store.repairChecks.register(plan.name,{deadline:workerEnds,permits:cycle?.permits,check:async(state,round)=>{
        // A later attempt supersedes the previous result, even on the same commit.
        // Clear it before the first await, including for aborted or incomplete rounds.
@@ -85,6 +107,10 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
          if(cycle&&!cycle.ready){
           const accepted=cycle.red(candidate,receipt,failures);
+          if(accepted){
+           redRound=round;
+           if(streaming)persistRed();
+          }
           const matched=[...new Set(failures.flatMap(cycle.matches))];
           const missing=contract.cases.map(c=>c.id).filter(id=>!matched.includes(id));
           const report=say({passed:false,...(bad?{failed:{...bad,output:failure?.output}}:{})},
@@ -106,10 +132,32 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
       const rebased=await rebaseProposal(previous.state,scope,readSource);
       seed={...rebased,parent:previous.parent,head:previous.head};
      }
-     streaming=store.startProposalJournal?.(plan.name,scope,seed)===true;
+     if(parent){
+      const prior=await replayRefinement({prior:store.previousRefinement?.(plan.name,scope,contract),scope,readSource,cycle});
+      if(prior){
+       if(!cycle.ready&&prior.implementation){
+        // A pre-upgrade journal has no authenticated phase. Reproduce RED
+        // against the submitted sources, spending one normal bounded round.
+        const attempt=store.repairChecks.start(plan.name,prior.tests);
+        if(attempt.status==="started"){
+         usedRounds=attempt.round;
+         try{store.recordTrace?.(plan.name,"checks.started",{round:attempt.round});}catch{}
+         await store.repairChecks.wait(plan.name,attempt.id);
+        }
+       }
+       seed={parent:prior.parent,head:prior.head,dropped:0,phase:cycle.ready?"green":"red",
+        implementationWithheld:prior.implementation&&!cycle.ready,
+        state:cycle.ready?prior.state:prior.tests};
+      }
+     }
+     if(Date.now()>=workerEnds)throw Error("worker deadline");
+     streaming=store.startProposalJournal?.(plan.name,scope,seed,Date.now(),contract)===true;
      if(parent&&!streaming)throw Error("parent proposal unavailable");
-     if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped});}catch{}
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     if(streaming&&redRound)persistRed();
+     if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped,
+      ...(seed.phase?{phase:seed.phase}:{}),...(seed.implementationWithheld?{implementationWithheld:true}:{}),
+      ...(cycle?.ready?{redRun:cycle.proof.redRun??plan.name,redRound:cycle.proof.redRound??redRound}:{})});}catch{}
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds-usedRounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");

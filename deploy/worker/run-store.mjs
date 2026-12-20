@@ -515,9 +515,16 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       if(!key||!resumeProposals)return undefined;
       return transaction(()=>proposals.previous(name,scope,now));
     },
-    startProposalJournal(name,scope,seed,now=Date.now()) {
+    previousRefinement(name,scope,spec,now=Date.now()) {
+      if(!key||!resumeProposals)return;
+      return transaction(()=>proposals.refinement.previous(name,scope,spec,now));
+    },
+    saveRefinementRed(name,scope,spec,round,proof,now=Date.now()) {
+      if(key)return transaction(()=>proposals.refinement.saveRed(name,scope,spec,round,proof,now));
+    },
+    startProposalJournal(name,scope,seed,now=Date.now(),spec) {
       if(!key)return false;
-      return transaction(()=>proposals.start(name,scope,seed,now));
+      return transaction(()=>proposals.start(name,scope,seed,now,resumeProposals?spec:undefined));
     },
     // In-run repair loop (controller memory only): the broker starts and polls a round, executeApproved registers the closure.
     repairChecks:repair,
@@ -533,7 +540,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       if(!key)return undefined;
       return transaction(()=>checkpoints.capture(name,plan,replacements,now));
     },
-    quality:createQualityMatrix(db),
+    quality:createQualityMatrix(db,proposals.refinement.priorRed),
     saveValidationReceipt(name,plan,receipt,now=Date.now()) {
       return transaction(()=>{
         const run=get(name);

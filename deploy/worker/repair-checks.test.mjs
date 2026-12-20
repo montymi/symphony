@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 import {createRepairChecks,reportText,MAX_ROUNDS} from "./repair-checks.mjs";
 const run="sesh-"+"a".repeat(64);
 const tick=()=>new Promise(r=>setTimeout(r,5));
+test("a stalled replay round cannot wait beyond the worker deadline",async t=>{
+ t.mock.timers.enable({apis:["setTimeout","Date"],now:1000});
+ const rc=createRepairChecks({minRemainingMs:1});
+ rc.register(run,{deadline:2000,check:()=>new Promise(()=>{})});
+ const s=rc.start(run,{});
+ await assert.rejects(rc.wait(run,"unknown"),/unknown repair/);
+ const timed=assert.rejects(rc.wait(run,s.id),/worker deadline/);
+ t.mock.timers.tick(1000);
+ await timed;
+});
 test("a round starts, runs in the background and is polled to its report",async()=>{
  const rc=createRepairChecks({now:()=>1000});
  let release;const gate=new Promise(r=>{release=r;});

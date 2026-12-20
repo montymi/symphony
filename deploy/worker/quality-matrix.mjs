@@ -50,7 +50,7 @@ function changedFiles(plan,replacements){
   return {path,blob:sha};
  });
 }
-export function createQualityMatrix(db){
+export function createQualityMatrix(db,priorRed){
  db.exec(`CREATE TABLE IF NOT EXISTS quality_evidence (
   run_name TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL,
   PRIMARY KEY(run_name,kind)
@@ -85,17 +85,20 @@ export function createQualityMatrix(db){
    put(name,"intent",{run:name,textHash:pre.text_hash,scope,...matrix(approved,[...scope.files,...scope.newFiles])});
   },
   contract(name,spec,proof,receipt){
-   const {run,pre}=bound(name);
+   const b=bound(name),{run,pre}=b;
    const recorded=JSON.parse(pre.evidence);
    const {scope}=read(name,"intent");
    const paths=[...scope.files,...scope.newFiles];
    const green=receiptId(receipt);
-   const red=db.prepare("SELECT round,receipt FROM validation_rounds WHERE run_name=? AND digest=?").get(name,proof.roundReceipt);
+   // A carried proof must still resolve to the authenticated original round.
+   // The passing receipt always belongs to this new claim and candidate.
+   if(proof.redRun)valid(JSON.stringify(priorRed(b,spec,proof.redRun,Date.now()))===JSON.stringify(proof));
+   const red=db.prepare("SELECT round,receipt FROM validation_rounds WHERE run_name=? AND digest=?").get(proof.redRun??name,proof.roundReceipt);
    valid(run.state==="stopped"&&spec.id===recorded.contract&&spec.graph===recorded.contextHash&&
-    red&&spec.cases.every(item=>JSON.parse(red.receipt).checks.some(c=>c.on==="candidate"&&c.name===proof.checks[item.id]&&c.outcome==="failed"))&&
+    red&&receiptId(JSON.parse(red.receipt))===proof.roundReceipt&&spec.cases.every(item=>JSON.parse(red.receipt).checks.some(c=>c.on==="candidate"&&c.name===proof.checks[item.id]&&c.outcome==="failed"))&&
     db.prepare("SELECT digest FROM validation_receipts WHERE run_name=?").get(name)?.digest===green);
    put(name,"contract",{run:name,spec:spec.id,graph:spec.graph,base:spec.base,green,round:red.round,
-    red:proof.roundReceipt,tests:proof.tests,
+    red:proof.roundReceipt,tests:proof.tests,...(proof.redRun?{redRun:proof.redRun}:{}),
     ...(spec.parent?{pr:spec.parent.number,head:spec.parent.head,parent:spec.parent.run}:{}),
     cases:spec.cases.map(c=>({id:c.id,source:paths.indexOf(c.source),test:paths.indexOf(c.test),check:proof.checks[c.id],failed:proof.failed.includes(c.id)}))});
   },
