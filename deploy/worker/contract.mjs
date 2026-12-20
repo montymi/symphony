@@ -5,6 +5,7 @@ import {receiptId} from "./validation-receipt.mjs";
 import {fileScopeHash} from "./scope-policy.mjs";
 import {commitId} from "./git-objects.mjs";
 import {policy} from "./policy.mjs";
+import {assertionIds} from "./red-assertions.mjs";
 export const digest=s=>createHash("sha256").update(s).digest("hex");
 const requireSpec=ok=>{if(!ok)throw Object.assign(Error("contract_refused"),{code:"contract_refused"});};
 export const testPath=path=>/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(path);
@@ -86,8 +87,9 @@ export function testCycle(spec,initial={}){
   }
  };
  const matches=f=>{
-  if(f?.on!=="candidate"||f.outcome!=="failed"||!/AssertionError|assert |expect\(|Expected:|Expected value/i.test(f.output))return [];
-  return spec.cases.filter(c=>new RegExp("(?:FAIL: test_|FAILED .*::test_|● |✕ )[^\n]*SPEC_"+c.id+"(?![a-zA-Z0-9])").test(f.output)).map(c=>c.id);
+  if(f?.on!=="candidate"||f.outcome!=="failed")return [];
+  const ids=f.assertionIds??assertionIds(f.output??"");
+  return spec.cases.filter(c=>ids.includes(c.id)).map(c=>c.id);
  };
  return {
   check,matches,

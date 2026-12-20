@@ -6,6 +6,7 @@ import {validatorPreflight,createValidationSeam,parseValidation,hasValidationEnv
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {fakePlan} from "./test-support/validation.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
+import {testCycle} from "./contract.mjs";
 import {TEST_POLICY_DOC,TEST_POLICY} from "./test-policy.mjs";
 
 const commit="b".repeat(40);
@@ -382,6 +383,53 @@ test("a red-only run keeps the recorded failure and continues to another approve
   assert.equal(r.checks.at(-1).outcome,"passed");
   assert.throws(()=>validateReceipt(r,args.plan),{code:"validation_check_failed"});
  });
+});
+
+async function jestCandidate(stdout,stderr,ids,verify){
+ const check={name:"frontend-tests",cmd:"npm",cwd:"frontend",args:["test","--","--watchAll=false"],timeoutMs:600000};
+ await withPolicy(doc=>doc.profiles.default.checks.unshift(check),async()=>{
+  const path="frontend/Editor.test.js";
+  const cycle=testCycle({cases:ids.map(id=>({id,test:path,source:"frontend/Editor.js"}))});
+  const replacements={[path]:ids.map(id=>'test("SPEC_'+id+'",()=>expect(false).toBe(true));').join("\n")};
+  let calls=0;
+  const sb=fakeSandbox({result:cmd=>{
+   if(cmd==="npm"&&++calls===2)return {exitCode:1,stdout:async()=>stdout,stderr:async()=>stderr};
+  }});
+  const failures=[],progress=[];
+  const receipt=await seamFor(sb).validate({...args,replacements,continueRed:cycle.mapped,
+   onFailure:f=>failures.push(f),onProgress:e=>progress.push(e)});
+  assert.equal(failures.length,1);
+  const [failure]=failures;
+  assert.deepEqual([failure.on,failure.name,failure.outcome],["candidate","frontend-tests","failed"]);
+  assert.doesNotMatch(JSON.stringify({receipt,progress}),/assertionIds|Expected:|private-title|secret-value|rendered DOM/);
+  assert.throws(()=>validateReceipt(receipt,args.plan),{code:"validation_check_failed"});
+  verify({failure,receipt,matched:cycle.matches(failure),red:cycle.red(replacements,receipt,failures)});
+ });
+}
+
+test("Jest RED matches named candidate assertions before the diagnostic tail is clipped",async()=>{
+ const blocks=["B1","B8"].map(id=>"  \x1b[31m● Editor › SPEC_"+id+" private-title\x1b[0m\n\n"+
+  "    expect(received).toBe(expected)\n\n    Expected: true\n    Received: false\n\n").join("");
+ const stderr=blocks+"    rendered DOM\n".repeat(1800)+"TOKEN=secret-value\nTests: 2 failed, 83 passed, 85 total\n";
+ await jestCandidate("",stderr,["B1","B8"],({failure,matched,red,receipt})=>{
+  assert.match(failure.output,/^\[earlier output omitted\]/);
+  assert.ok(Buffer.byteLength(failure.output)<=12288+40);
+  assert.doesNotMatch(JSON.stringify(failure),/private-title|secret-value|Expected:|SPEC_B/);
+  assert.deepEqual(matched,["B1","B8"]);
+  assert.equal(red,true);
+  assert.equal(receipt.checks.at(-1).outcome,"passed");
+ });
+});
+
+test("Jest RED cannot join a test heading on one stream to an assertion on the other",async()=>{
+ const title="  ● Editor › SPEC_B1 private-title\n",assertion="    expect(received).toBe(expected)\n    Expected: true\n    Received: false\n";
+ for(const [out,err] of [[title,assertion],[assertion,title]]){
+  await jestCandidate(out,err,["B1"],({matched,red,receipt})=>{
+   assert.deepEqual(matched,[]);
+   assert.equal(red,false);
+   assert.equal(receipt.checks.at(-1).outcome,"not_run");
+  });
+ }
 });
 
 test("check progress arrives before exit, retains ordered targets and never carries raw streams",async()=>{

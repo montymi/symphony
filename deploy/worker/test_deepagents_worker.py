@@ -200,6 +200,17 @@ class ProposalTest(unittest.TestCase):
 class GuardTest(unittest.TestCase):
     """A refused tool call must reach the model as a reply: a raised exception ends the whole run."""
 
+    def test_phase_refusals_in_one_reply_still_count_against_the_total_limit(self):
+        from deepagents_worker import PhaseError
+        def blocked():
+            raise PhaseError("source is locked")
+        guard = Guard(limit=3, same=1)
+        for _ in range(3):
+            self.assertTrue(guard.call(blocked).startswith("Refused"))
+        self.assertEqual((guard.streak, guard.refused), (1, 3))
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.call(blocked)
+
     def test_a_refusal_is_a_reply_the_model_can_act_on_and_the_run_goes_on(self):
         p = Proposal(["a.py"], [])
         p.record_source("a.py", "x = 1\nx = 2\n")

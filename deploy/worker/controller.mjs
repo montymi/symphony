@@ -113,9 +113,12 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
           }
           const matched=[...new Set(failures.flatMap(cycle.matches))];
           const missing=contract.cases.map(c=>c.id).filter(id=>!matched.includes(id));
-          const report=say({passed:false,...(bad?{failed:{...bad,output:failure?.output}}:{})},
+          const diagnostic=failures.find(f=>!cycle.mapped(f))??failure??bad;
+          const report=say({passed:false,...(diagnostic?{failed:diagnostic}:{})},
            {red:accepted?"recorded":"missing",matched,missing});
-          return {passed:false,text:(accepted?"RED recorded. Preserve the test files exactly. Now implement the contracted fixes.":"RED missing. Reproduce a named assertion failure for every mapped behavior on the candidate. Do not implement yet.")+"\n"+report.text};
+          const reason=missing.length?" No matching assertion for "+missing.join(", ")+".":" Check the baseline, suite results and cleanup.";
+          return {passed:false,text:(accepted?"RED recorded. Preserve the test files exactly. Now implement the contracted fixes.":
+           "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. Do not implement yet.")+"\n"+report.text};
          }
          if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
            output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});

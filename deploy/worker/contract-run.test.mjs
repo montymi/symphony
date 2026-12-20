@@ -418,3 +418,23 @@ for(const kind of ["altered receipt","altered encrypted proof","live previous gr
   });
  });
 }
+
+test("when the first suite matches, the worker sees the missing behavior and the unmatched suite diagnostic",async t=>{
+ const {args,child,attempt}=await retries(t);
+ args.validate=async({plan,onFailure})=>{
+  const receipt=passingReceipt(plan);
+  const [first,second]=receipt.checks.slice(-2);
+  first.outcome=second.outcome="failed";
+  onFailure({...first,output:"FAIL: test_SPEC_B1 (suite)\nAssertionError"});
+  onFailure({...second,output:"  ● SPEC_B8 draft\n    TypeError: invalid fixture"});
+  return receipt;
+ };
+ await assert.rejects(attempt(async({save,check})=>{
+  save({...regression,content:regression.content+"def test_SPEC_B8(): assert y\n"});
+  const report=await check();
+  assert.match(report.text,/RED missing.*B8/);
+  assert.match(report.text,/TypeError: invalid fixture/);
+  assert.throws(()=>save(fix),/contract phase/);
+  throw Error("test finished");
+ },child.description+"\nB8 | a.py | test_a.py | Given padding When saving Then preserve it"),/test finished/);
+});

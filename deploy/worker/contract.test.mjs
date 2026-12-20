@@ -41,6 +41,18 @@ test("one failing behavior cannot stand in for the other behaviors",()=>{
  assert.equal(cycle.red(tests,red,[{...f,output:f.output+"\nFAIL: test_SPEC_B7 (suite)\nAssertionError"}]),true);
 });
 
+test("RED associates a reporter's assertion with its own test, never a title, traceback, or neighboring failure",()=>{
+ const cycle=testCycle(bind(text+"\nB8 | edit.py | test_edit.py | Given padding When saving Then preserve it"));
+ const matches=output=>cycle.matches({name:"tests",on:"candidate",outcome:"failed",output});
+ assert.deepEqual(matches("  ● Tickets › SPEC_B1 conflict\n\n    TypeError: broken\n    > 12 | expect(x)\n  ● Tickets › SPEC_B8 roundtrip\n\n    expect(received).toEqual(expected)"),["B8"]);
+ assert.deepEqual(matches("  ● SPEC_B1\n    Unable to find role=alert\n  ● unrelated\n    expect(received).toBe(expected)"),[]);
+ assert.deepEqual(matches("  ● SPEC_B1\n    Expected: false\n  ● SPEC_B8\n    expect(received).toBeTruthy()"),["B1","B8"]);
+ assert.deepEqual(matches("FAIL: test_SPEC_B1\nNameError: typo\nFAIL: test_unrelated\nAssertionError"),[]);
+ assert.deepEqual(matches("ERROR: test_SPEC_B1\nAssertionError\nFAIL: test_SPEC_B8\nAssertionError: 1 != 2"),["B8"]);
+ assert.deepEqual(matches("FAILED tests.py::test_SPEC_B1 - assert 1 == 2\nFAILED tests.py::test_SPEC_B8 - ValueError: invalid"),["B1"]);
+ assert.deepEqual(matches("● SPEC_B1title\n    expect(received).toEqual(expected)"),[]);
+});
+
 test("restoring trusted RED locks exactly the mapped test bytes and still requires implementation",()=>{
  const spec=bind(),initial={"edit.py":"old"},tests={...initial,"test_edit.py":"def test_SPEC_B1(): assert False"};
  const first=testCycle(spec,initial),red=passingReceipt(fakePlan({repo,claim:{id:1},run:"run"}));

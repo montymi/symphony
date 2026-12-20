@@ -150,6 +150,9 @@ class ConfigError(ValueError):
 class ToolError(ValueError):
     """A tool call the agent made was refused (outside scope, unread file, over budget)."""
 
+class PhaseError(ToolError):
+    """The file is mapped, but the contract locks it during this phase."""
+
 def _status(e):
     for holder in (e, getattr(e, "response", None)):
         code = getattr(holder, "status_code", None)
@@ -315,6 +318,11 @@ class Guard:
         self.streak = 0
         self.last = None
         self.lock = threading.RLock()
+        self.phase_refused = False
+
+    def begin_reply(self):
+        with self.lock:
+            self.phase_refused = False
 
     def call(self, action, done=None):
         # The framework can execute parallel tool calls. Serialize mutations and
@@ -328,12 +336,18 @@ class Guard:
         except ToolError as error:
             self.refused += 1
             kind = refusal_kind(error)
-            self.streak = self.streak + 1 if kind == self.last else 1
+            # The model cannot act on a phase refusal until the next reply.
+            # Refuse each edit and charge the absolute cap, but count a batch
+            # against the repeat limit only once for that locked phase.
+            phase = isinstance(error, PhaseError)
+            if not (phase and self.phase_refused and kind == self.last):
+                self.streak = self.streak + 1 if kind == self.last else 1
+            self.phase_refused = phase
             self.last = kind
             if self.streak > self.same or self.refused > self.limit:
                 raise ToolError("too many refused tool calls") from error
             return "Refused: " + str(error)
-        self.streak, self.last = 0, None
+        self.streak, self.last, self.phase_refused = 0, None, False
         return value if done is None else done
 
 
@@ -548,8 +562,9 @@ def run(config, token, *, transport=None, verify=True):
 
         def permit_change(path):
             if contract and not any(row[1 if red_recorded else 2] == path for row in contract_rows):
-                raise ToolError("Only mapped source files are now editable. Keep the tests unchanged." if red_recorded else
-                                "Write the mapped tests first and obtain RED recorded from run_checks before implementation.")
+                error = PhaseError if any(row[2 if red_recorded else 1] == path for row in contract_rows) else ToolError
+                raise error("Only mapped source files are now editable. Keep the tests unchanged." if red_recorded else
+                            "Write the mapped tests first and obtain RED recorded from run_checks before implementation.")
 
         @tool
         def run_checks() -> str:
@@ -717,6 +732,7 @@ def run(config, token, *, transport=None, verify=True):
 
         class PatientChat(ChatOpenAI):
             def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                guard.begin_reply()
                 return retry_empty(lambda m: super(PatientChat, self)._generate(m, stop=stop, run_manager=run_manager, **kwargs),
                                    messages, HumanMessage(content=EMPTY_NOTE))
 
@@ -734,7 +750,9 @@ def run(config, token, *, transport=None, verify=True):
                                         "If the tests already cover every case, call run_checks now. ")
                 contract_prompt += ("FIRST change only the specified tests. "
                                     "Name each regression test test_SPEC_B1 or include SPEC_B1 in the Jest test title, using its actual B number. "
+                                    "Reach an explicit assertion. For missing UI elements, assert on a query result so a lookup error cannot mask the assertion. "
                                     "Each mapped test must fail with an assertion on the old behavior. Call run_checks before any implementation and wait for RED recorded. "
+                                    "If RED is missing, repair the named tests and run_checks again. Source edits remain locked. "
                                     "Then preserve the test files exactly, implement the behavior in the mapped source paths, run_checks again, "
                                     "and report any unmet cases. No other files. ")
 

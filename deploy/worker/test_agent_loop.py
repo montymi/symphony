@@ -346,6 +346,28 @@ class AgentLoopTest(unittest.TestCase):
 
         return cfg, token, httpx.MockTransport(broker), seed, seen
 
+    def test_eleven_source_edits_in_one_red_reply_are_all_refused_and_the_agent_can_repair_tests(self):
+        blocked = [("propose_edit", {"path": "a.py", "old": "answer = 2", "new": "answer = %s" % i})
+                   for i in range(11)]
+        cfg, token, transport, seed, seen = self._refinement([
+            blocked, ("propose_edit", {"path": "test_a.py", "old": "== 3", "new": "== 4"}),
+        ])
+        seed["phase"] = "red"
+        result = run(cfg, token, transport=transport)
+        self.assertEqual(seen["saves"], [{"kind": "new_file", "path": "test_a.py",
+                                         "content": "def test_SPEC_B1(): assert answer == 4\n"}])
+        self.assertEqual(result["journal"]["seq"], 1)
+        self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
+
+    def test_repeated_source_edits_in_separate_red_replies_still_stop_the_loop(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError
+        edit = ("propose_edit", {"path": "a.py", "old": "answer = 2", "new": "answer = 3"})
+        cfg, token, transport, seed, seen = self._refinement([edit] * (MAX_SAME_REFUSALS + 1))
+        seed["phase"] = "red"
+        with self.assertRaisesRegex(ToolError, "too many refused tool calls"):
+            run(cfg, token, transport=transport)
+        self.assertEqual(seen["saves"], [])
+
     def test_green_resume_locks_tests_before_the_first_batch_and_checks_fresh_source_edits(self):
         from unittest.mock import patch
         first = {"path": "a.py", "old": "answer = 2", "new": "answer = 4"}
