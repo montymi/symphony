@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -86,4 +87,48 @@ test("one call's complete reasoning is served by event number, and only that",()
   assert.notEqual(call(ui,u).s,200,u);
  assert.equal(call(ui,`/ui/api/runs/${RUN}/events/7/reasoning`,{auth:null}).s,401);
  assert.equal(call(ui,`/ui/api/runs/${RUN}/events/7/reasoning`,{method:"POST"}).s,405);
+});
+
+const QA_BASE="c".repeat(40),QA_HEAD="d".repeat(40),QA_BT="e".repeat(40),QA_TREE="f".repeat(40);
+const qaRun={...store.getRun(RUN),ticket_id:30,repo:"montymi/sesh",commit_sha:QA_BASE};
+const check=(on,outcome="passed")=>({name:"unit",on,outcome,durationMs:outcome==="not_run"?0:500,
+ commit:outcome==="not_run"?null:on==="base"?QA_BASE:QA_HEAD,tree:outcome==="not_run"?null:on==="base"?QA_BT:QA_TREE});
+const receipt=(checks=[check("base"),check("candidate")])=>({version:1,run:RUN,repo:qaRun.repo,ticketId:30,revision:5,base:QA_BASE,baseTree:QA_BT,
+ tree:QA_TREE,head:QA_HEAD,configHash:"1".repeat(64),startedAt:1,finishedAt:2000,cleanup:"stopped",checks});
+const record=r=>({id:createHash("sha256").update(JSON.stringify(r)).digest("hex"),receipt:r,secret:"not public"});
+const qa=(value,overrides={})=>createUi({store:{...store,getRun:()=>qaRun,getValidationReceipt:()=>value,...overrides},token});
+const readQa=ui=>JSON.parse(call(ui,`/ui/api/runs/${RUN}`).b).validation;
+test("QA projects only recorded operational evidence, never reviewer or requirement claims",()=>{
+ const v=readQa(qa(record(receipt())));
+ assert.equal(v.status,"passed");assert.equal(v.head,QA_HEAD);assert.equal(v.base,QA_BASE);
+ assert.deepEqual(v.checks,[{name:"unit",on:"base",outcome:"passed",durationMs:500},{name:"unit",on:"candidate",outcome:"passed",durationMs:500}]);
+ assert.equal("secret" in v,false);assert.equal("review" in v,false);
+ for(const checks of [[check("base","failed"),check("candidate","not_run")],[check("base"),check("candidate","failed")]])
+  assert.equal(readQa(qa(record(receipt(checks)))).status,"failed");
+ assert.equal(readQa(qa(record(receipt([check("base"),check("candidate","not_run")])))).status,"incomplete");
+ assert.equal(readQa(qa(record({...receipt(),cleanup:"unconfirmed"}))).status,"incomplete");
+ assert.deepEqual(readQa(qa(undefined)),{status:"unrecorded"});
+});
+test("QA refuses tampered, cross-revision, stale-base, malformed or untrusted fields without disrupting the run",()=>{
+ for(const invalid of [
+  {...record(receipt()),id:"0".repeat(64)}, record({...receipt(),revision:6}),record({...receipt(),base:"0".repeat(40)}),
+  record({...receipt(),run:"other"}),record({...receipt(),repo:"other/repo"}),record({...receipt(),privateNotes:"hidden"}),
+  record(receipt([check("base"),{...check("candidate"),commit:QA_BASE}])),record(receipt([])),
+  record(receipt([check("base"),{...check("candidate"),name:"<secret>"}])),
+  record(receipt([check("base"),{...check("candidate"),output:"private stdout"}]))
+ ]) assert.deepEqual(readQa(qa(invalid)),{status:"unavailable"});
+ assert.deepEqual(readQa(qa(null,{getValidationReceipt(){throw Error("private failure")}})),{status:"unavailable"});
+});
+test("QA is read only and receipt access happens after run visibility authorization",()=>{
+ let reads=0;
+ const ui=createUi({store:{...store,getRun:()=>qaRun,canViewRun:(n,v)=>v.subject==="alice",
+  unassignedRunCount:()=>0,runOwner:()=>({}),getValidationReceipt(){reads++;return record(receipt())}},
+  token,visibility:"per-initiator",issuer});
+ const path=`/ui/api/runs/${RUN}`;
+ assert.equal(call(ui,path,{headers:projected("per-initiator",{subject:"bob",admin:false})}).s,404);
+ assert.equal(call(ui,path,{method:"POST",headers:projected("per-initiator")}).s,405);
+ assert.equal(call(ui,path,{auth:null,headers:projected("per-initiator")}).s,401);
+ assert.equal(reads,0);
+ assert.equal(JSON.parse(call(ui,path,{headers:projected("per-initiator")}).b).validation.status,"passed");
+ assert.equal(reads,1);
 });
