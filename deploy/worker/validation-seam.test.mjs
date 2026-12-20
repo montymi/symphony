@@ -17,7 +17,7 @@ const code=c=>e=>e instanceof SeamError&&e.code===c;
 const withPolicy=async(mutate,fn)=>{const d=JSON.parse(JSON.stringify(TEST_POLICY_DOC));mutate(d);configurePolicy(parsePolicy(d));try{await fn();}finally{configurePolicy(TEST_POLICY);}};
 
 function fakeSandbox(over={}){
- const log={commands:[],files:[],created:null,stopped:0};
+ const log={commands:[],files:[],created:null,stopped:0,reads:0};
  let head=commit,tree=args.plan.baseTree;
  const result=(cmd,a,cwd)=>{
   const override=over.resultAt?over.resultAt(cmd,a,cwd):over.result?.(cmd,a);if(override)return override;
@@ -31,7 +31,13 @@ function fakeSandbox(over={}){
  const vm={
   writeFiles:async f=>{log.files.push(f)},
   runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args,c.cwd)},
-  stop:async()=>{log.stopped++;if(over.stopFails)throw Error("stop");return {status:over.status??"stopped"};}};
+  currentSession:()=>({sessionId:over.resume&&log.commands.length?"sbx_resumed":"sbx_validator"}),
+  listSessions:async opts=>{log.reads++;return over.list?.(opts,log.reads)??{sessions:[]};},
+  stop:async opts=>{
+   log.stopped++;
+   if(over.stopFails)throw Error("stop");
+   return over.stop?over.stop(opts):{id:"sbx_validator",status:over.status??"stopped"};
+  }};
  return {log,load:async()=>({create:async o=>{log.created=o;if(over.createFails)throw Object.assign(Error("create https://x:secret@host"),over.createError??{});return vm}})};
 }
 const seamFor=(sb,env=good)=>createValidationSeam({env,loadSandbox:sb.load});
@@ -144,7 +150,8 @@ test("bad bindings or proposals are refused before any sandbox exists; ticket/wo
  const again=fakeSandbox();
  await seamFor(again).validate({...args,checks:[{cmd:"sh"}],env:{X:"1"},replacements:{"README.md":"checks: rm -rf /"}});
  assert.equal(again.log.commands.filter(c=>c.cmd==="python3").length,4);
- await assert.rejects(createValidationSeam({env:good}).validate(args)); // pinned SDK absent in tests: fail closed
+ const unavailable=async()=>{throw Error("SDK unavailable");};
+ await assert.rejects(createValidationSeam({env:good,loadSandbox:unavailable}).validate(args),/SDK unavailable/);
 });
 test("fail closed without a policy: validation refuses every repository",async()=>{
  configurePolicy(null);
@@ -228,7 +235,8 @@ test("independent preflight uses the pinned validation profile, runs only git an
  assert.deepEqual(sb.log.files,[]);
  assert.ok(sb.log.commands.every(c=>c.cmd==="git"));
  assert.deepEqual(sb.log.commands.map(c=>c.args[1]),["--show-toplevel","HEAD","HEAD^{tree}","--exit-code"]);
- assert.deepEqual(logs,["VALIDATOR_PREFLIGHT "+JSON.stringify(r)]);
+ assert.deepEqual(logs,["VALIDATOR_PREFLIGHT "+JSON.stringify(r),"SESH_VALIDATOR_PREFLIGHT cleanup passed stopped http_none"]);
+ assert.equal(sb.log.reads,0);
  assert.doesNotMatch(logs[0],/montymi|validation-vercel-token|prj_2|bbbbbbbb/);
 });
 
@@ -256,6 +264,75 @@ test("preflight refuses a wrong checkout, dirty diff and failed or uncertain cle
   const sb=fakeSandbox(o);
   const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
   assert.deepEqual([r.passed,r.category,r.cleanup],[false,"cleanup_failed","unconfirmed"]);
+ }
+});
+
+test("a stopping acknowledgement is confirmed by fresh reads of the same session without repeating the smoke",async()=>{
+ const sb=fakeSandbox({status:"stopping",list:({signal},n)=>{
+  assert.equal(signal.aborted,false);
+  return {sessions:[{id:"sbx_validator",status:n===1?"stopping":"stopped"}]};
+ }});
+ const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+ assert.deepEqual([r.passed,r.cleanup,sb.log.stopped,sb.log.reads,sb.log.commands.length],[true,"stopped",1,2,4]);
+});
+
+test("only the original session can confirm cleanup in preflight and candidate validation",async()=>{
+ for(const opts of [
+  {resume:true,stop:()=>({id:"sbx_resumed",status:"stopped"})},
+  {stop:()=>undefined,list:()=>({sessions:[{id:"sbx_validator",status:"stopped",stopReason:"requested"}]})},
+  {stop:()=>({status:"stopped"})},
+  {stop:()=>({id:"sbx_other",status:"stopped"})},
+  {status:"stopping",list:()=>({sessions:[{id:"sbx_other",status:"stopped"}]})},
+  {status:"stopping",list:()=>({sessions:[{id:"sbx_validator",status:"failed"}]})},
+  {status:"stopping",list:()=>{throw Object.assign(Error("private"),{status:404});}},
+ ]){
+  const sb=fakeSandbox(opts);
+  const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+  assert.deepEqual([r.passed,r.stage,r.cleanup,sb.log.stopped],[false,"cleanup","unconfirmed",1]);
+  await assert.rejects(seamFor(fakeSandbox(opts)).validate(args),e=>e.code==="validation_cleanup_failed"&&e.detail==="cleanup");
+ }
+});
+
+test("a lost stop acknowledgement needs independent evidence of the requested stop",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ for(const reason of ["requested","timeout",undefined]){
+  let stopSignal;
+  const sb=fakeSandbox({stop:({signal})=>{stopSignal=signal;return new Promise(()=>{});},
+   list:()=>({sessions:[{id:"sbx_validator",status:"stopped",stopReason:reason}]})});
+  const pending=validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5001);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5000);
+  const r=await pending;
+  assert.deepEqual([r.passed,stopSignal.aborted,sb.log.stopped,sb.log.reads],[reason==="requested",true,1,1]);
+ }
+});
+
+test("the 10 second cleanup deadline includes confirmation, even when a read ignores abort",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ let readSignal;
+ const sb=fakeSandbox({status:"stopping",list:({signal})=>{readSignal=signal;return new Promise(()=>{});}});
+ const pending=validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+ await new Promise(setImmediate);
+ t.mock.timers.tick(10001);
+ const r=await pending;
+ assert.deepEqual([r.passed,r.category,r.cleanup,sb.log.stopped,sb.log.reads],[false,"timeout","unconfirmed",1,1]);
+ assert.equal(readSignal.aborted,true);
+});
+
+test("preflight diagnostics reach the service log using only bounded codes",async()=>{
+ for(const [opts,line] of [
+  [{createFails:true,createError:{response:{status:403}}},"create authentication unconfirmed http_403"],
+  [{status:"stopping",list:()=>{throw Object.assign(Error("private"),{status:503});}},"cleanup provider_outage unconfirmed http_503"],
+  [{result:(_,a)=>a[0]==="diff"?{exitCode:1,stdout:async()=>"private"}:undefined},"verify_diff test_failed stopped http_none"]
+ ]){
+  const logs=[],sb=fakeSandbox(opts);
+  const seam=createValidationSeam({env:good,loadSandbox:sb.load,log:l=>logs.push(l)});
+  assert.equal((await seam.preflight(args.repo)).passed,false);
+  const forwarded=logs.filter(l=>/^SESH_[A-Z_]+( [a-z0-9_]+){0,4}$/.test(l));
+  assert.deepEqual(forwarded,["SESH_VALIDATOR_PREFLIGHT "+line]);
+  assert.doesNotMatch(logs.join(" "),/private|secret|https|validation-vercel-token|sbx_validator/);
  }
 });
 

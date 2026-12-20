@@ -8,6 +8,7 @@
 //   SYMPHONY_VALIDATION_GIT_READ_TOKEN  OPTIONAL read-only token for the checkout, only if the repository is not publicly cloneable
 // SYMPHONY_VALIDATION_CHECKS and _ALLOWED_HOSTS are retired: they now live in the policy, and their presence
 // refuses startup so a stale copy can never silently disagree with it.
+import {setTimeout as sleep} from "node:timers/promises";
 import {withinReplacementLimits} from "./edits.mjs";
 import {SeamError} from "./dispatch-seams.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
@@ -62,6 +63,43 @@ async function bounded(p,ms){ // overall deadline independent of the SDK honouri
  try{return await Promise.race([p,new Promise((_,rej)=>{timer=setTimeout(()=>rej(refused("timeout")),ms);})]);}
  finally{clearTimeout(timer);}
 }
+// The SDK may resume on command execution and updates its cached session on
+// stop. Bind confirmation to the ID captured at creation. Always attempt stop.
+function sessionIdOf(vm){
+ try{return vm.currentSession().sessionId;}catch{return null;}
+}
+async function stopAndConfirm(vm,id){
+ const deadline=new AbortController(),{signal}=deadline;
+ const confirm=async()=>{
+  const current=sessionIdOf(vm);
+  const request=new AbortController();
+  let ack,timedOut=false;
+  try{ack=await bounded(vm.stop({signal:request.signal}),5000);}
+  catch(error){
+   // Reserve the rest of the deadline for independent confirmation if the reply timed out.
+   if(error?.code!=="validation_timeout"&&error?.name!=="TimeoutError")throw error;
+   timedOut=true;
+  }finally{request.abort();}
+  if(typeof id!=="string"||!ID.test(id)||current!==id)throw refused("cleanup_failed");
+  if(!timedOut){
+   if(ack?.id!==id)throw refused("cleanup_failed");
+   if(ack.status==="stopped")return;
+   if(ack.status!=="stopping")throw refused("cleanup_failed");
+  }
+  // A read-only list scoped to this sandbox cannot resume it or create another VM.
+  for(let delay=100;;delay=Math.min(delay*2,1000)){
+   signal.throwIfAborted();
+   const {sessions}=await vm.listSessions({limit:1,signal});
+   const session=sessions?.[0];
+   if(session?.id!==id)throw refused("cleanup_failed");
+   if(session.status==="stopped"&&(!timedOut||session.stopReason==="requested"))return;
+   if(session.status!=="stopping"&&session.status!=="running")throw refused("cleanup_failed");
+   await sleep(delay,undefined,{signal});
+  }
+ };
+ try{await bounded(confirm(),10000);}
+ finally{deadline.abort();}
+}
 async function run(vm,spec,ms){
  const r=await bounded(vm.runCommand({cmd:spec.cmd,args:[...spec.args],...(spec.cwd?{cwd:spec.cwd}:{}),signal:AbortSignal.timeout(ms)}),ms);
  const out=await bounded(r.stdout(),ms),err=await bounded(r.stderr?.()??"",ms);
@@ -111,7 +149,7 @@ export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,
  const receipt={version:1,release:typeof release==="string"&&SHA.test(release)?release:null,
   project:"validation",environment:["production","staging","development"].includes(env.RAILWAY_ENVIRONMENT_NAME)?env.RAILWAY_ENVIRONMENT_NAME:"other",
   stage:"configuration",category:null,providerStatus:null,cleanup:"not_created",passed:false};
- let vm;
+ let vm,sessionId;
  try{
   const c=parseValidation(env);
   if(!isRepo(repo?.name)||typeof repo.commit!=="string"||!SHA.test(repo.commit))throw invalid();
@@ -127,6 +165,7 @@ export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,
    pending.then(late=>late.stop({signal:AbortSignal.timeout(10000)})).catch(()=>{});
    throw e;
   }
+  sessionId=sessionIdOf(vm);
   receipt.stage="verify_root";
   const cwd=await bounded(cloneRoot(vm,repo,5000,true),12000);
   if(!cwd)throw refused("missing_checkout");
@@ -144,8 +183,7 @@ export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,
  }finally{
   if(vm){
    try{
-    const stopped=await bounded(vm.stop({signal:AbortSignal.timeout(10000)}),10000);
-    if(stopped?.status!=="stopped")throw refused("cleanup_failed");
+    await stopAndConfirm(vm,sessionId);
     receipt.cleanup="stopped";
    }catch(error){
     if(!receipt.category){
@@ -168,6 +206,8 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
   async preflight(repo){
    const receipt=await validatorPreflight({env,repo,loadSandbox:load,now});
    log("VALIDATOR_PREFLIGHT "+JSON.stringify(receipt));
+   // bootstrap_health.exs forwards only SESH_* and up to four fixed codes.
+   log(`SESH_VALIDATOR_PREFLIGHT ${receipt.stage} ${receipt.category??"passed"} ${receipt.cleanup} http_${receipt.providerStatus??"none"}`);
    return receipt;
   },
   async validate({repo,replacements,claim,plan,onFailure,continueRed}={}){
@@ -185,9 +225,10 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    const sandboxTimeout=Math.min(2*profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,maxSandboxMs(env));
    const Sandbox=await load();
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
-   let vm,passed=false,failure,stage="create";
+   let vm,sessionId,passed=false,failure,stage="create";
    try{
     vm=await Sandbox.create(sandboxOptions(c,profile,repo,sandboxTimeout));
+    sessionId=sessionIdOf(vm);
     // Where the clone is. The universal image clones into /vercel/<repo> while commands start in /vercel, so a command with no
     // directory finds no repository; an older image clones into its default directory. Commands and writes use the clone's own path.
     const root=await cloneRoot(vm,repo,30000);
@@ -263,7 +304,10 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    // Where it stopped, as a fixed word the controller's detail filter lets through (no output or text enters it).
    if(failure&&typeof failure==='object'&&failure.detail===undefined)failure.detail=stage;
    // The sandbox is always stopped; a failed stop is itself a refusal.
-   if(vm){try{await vm.stop();receipt.cleanup="stopped";}catch{passed=false;failure??=refused("cleanup_failed");}}
+   if(vm){
+    try{await stopAndConfirm(vm,sessionId);receipt.cleanup="stopped";}
+    catch{passed=false;failure??=Object.assign(refused("cleanup_failed"),{detail:"cleanup"});}
+   }
    receipt.finishedAt=now();validateReceipt(receipt,plan,{requirePassed:false});
    // No output, exception text or credentials enter the evidence. A failed check returns
    // a bounded failed/not_run receipt; setup/integrity failures throw and cannot certify a SHA.
