@@ -145,7 +145,7 @@
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
     const left = el("div", "left");
-    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), qualityBox());
+    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), authorityBox(), qualityBox());
     const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
     left.append(calls);
     const feed = el("section", "feed");
@@ -189,7 +189,7 @@
         else list.append(li);
       }
       last = Math.max(last, ev.last); historyLoading = ev.events.length === 200;
-      updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawQuality(); drawTimeline(); paintPlayback();
+      updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawAuthority(); drawQuality(); drawTimeline(); paintPlayback();
       timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) ? 2500 : 8000);
     } catch (e) { if (version !== generation || e.message === "auth") return; link("unavailable", false); timer = setTimeout(() => refresh(!$("timeline")), 8000); }
   }
@@ -362,6 +362,67 @@
   function qualityBox() {
     const box = el("section", "qa-box"); box.id = "quality"; box.setAttribute("aria-label", "Quality assurance and code review");
     return box;
+  }
+  function authorityBox() {
+    const box = el("section", "qa-box authority-box"); box.id = "authority";
+    box.setAttribute("aria-label", "Approval and execution");
+    return box;
+  }
+  // Historical record linkage, independent of the playback cursor. A matching
+  // chain is evidence of recorded scope continuity, never a new permission.
+  function drawAuthority() {
+    const box = $("authority"), a = meta.authority || {status: "unrecorded"};
+    const state = {matched: ["good", "Recorded scope matches"], partial: ["idle", "Evidence incomplete"],
+      inconsistent: ["bad", "Records disagree"], unavailable: ["idle", "Evidence unavailable"],
+      unrecorded: ["idle", "No continuity record"]}[a.status] || ["idle", "Evidence unavailable"];
+    const head = el("div", "qa-head");
+    head.append(el("h3", "", "Approval and execution"), el("span", "pill " + state[0], state[1]));
+    const content = [head, el("p", "qa-muted", "Historical records for ticket #" + meta.run.ticket + " · revision " + meta.run.revision)];
+    if (!["matched", "partial"].includes(a.status)) {
+      content.push(el("p", "qa-muted", a.status === "inconsistent"
+        ? "Stored bindings disagree. This view cannot establish continuity for this run."
+        : "This run has no readable continuity projection. Missing evidence remains unknown."));
+      box.replaceChildren(...content); return;
+    }
+    const words = {recorded: "Recorded", matched: "Matched", unrecorded: "Not recorded", unavailable: "Unavailable",
+      passed: "Checks passed", failed: "Checks failed", incomplete: "Incomplete", writing: "Delivery started",
+      pr_recorded: "PR recorded", submitted: "Submitted to Sesh"};
+    const list = el("ol", "authority-stages");
+    const add = (label, section, detail) => {
+      const status = section?.status || "unrecorded", row = el("li", "authority-stage");
+      const top = el("div", "authority-stage-head");
+      top.append(el("strong", "", label), el("span", ["matched", "passed", "submitted"].includes(status) ? "good" : status === "failed" ? "bad" : "idle", words[status] || "Unavailable"));
+      row.append(top);
+      if (detail) row.append(el("p", "qa-muted", detail));
+      list.append(row);
+    };
+    const approval = a.approval || {}, claim = a.claim || {}, scope = a.scope || {}, delivery = a.delivery || {};
+    add("Sesh work snapshot", approval, approval.status === "recorded" ? "Ticket #" + approval.ticketId + " · revision " + approval.revision : "The approved revision snapshot is not available.");
+    add("Admission context", a.admission, a.admission?.status === "recorded" ? "The controller retained the admission context digest." : "Admission context was not retained.");
+    add("Symphony claim", claim, claim.status === "recorded" ? claim.repo + " · base " + short(claim.base, 12) : null);
+    const counts = Number.isSafeInteger(scope.files) && Number.isSafeInteger(scope.newFiles)
+      ? scope.files + " existing " + (scope.files === 1 ? "path" : "paths") + " · " + scope.newFiles + " new " + (scope.newFiles === 1 ? "path" : "paths") : "Path counts not recorded";
+    add("Execution scope", scope, ["matched", "recorded"].includes(scope.status)
+      ? counts + " · " + (scope.readMode === "repository" ? "repository discovery reads" : "scoped reads") : null);
+    add("Candidate validation", a.validation, a.validation?.head ? "Candidate " + short(a.validation.head, 12) : null);
+    add("Return to Sesh", delivery, delivery.status === "submitted" ? "The controller recorded submission of the pull request." : "Delivery is not recorded as submitted.");
+    content.push(list);
+    const details = el("details", "authority-binding");
+    details.open = box.querySelector(".authority-binding")?.open ?? false;
+    details.append(el("summary", "", "Exact references"));
+    for (const [label, value] of [["Approved text hash", approval.textHash], ["Admission context digest", a.admission?.evidenceDigest],
+      ["Run identifier", claim.run], ["Claim identifier", claim.id], ["Repository", claim.repo], ["Base commit", claim.base], ["Scope hash", scope.hash],
+      ["Validation receipt", a.validation?.id], ["Candidate commit", a.validation?.head], ["Candidate tree", a.validation?.tree]]) {
+      if (typeof value !== "string" && !Number.isSafeInteger(value)) continue;
+      const row = el("div", "qa-hash"); row.append(el("span", "", label), el("code", "", value)); details.append(row);
+    }
+    if (typeof delivery.pr === "string" && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(delivery.pr)) {
+      const row = el("div", "qa-hash"), anchor = el("a", "", "Open recorded pull request");
+      anchor.href = delivery.pr; anchor.rel = "noreferrer noopener"; anchor.target = "_blank";
+      row.append(el("span", "", "Delivery"), anchor); details.append(row);
+    }
+    content.push(details, el("p", "qa-muted", "Approval ceremony and signature profile are not recorded in this trace. Admission context is not a signature receipt. These records do not establish current permission, merge, or deployment."));
+    box.replaceChildren(...content);
   }
   function checkTable(v) {
     const wrap = el("div", "table-wrap"), table = el("table", "calls qa-checks"), header = el("tr");
