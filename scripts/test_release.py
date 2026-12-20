@@ -18,6 +18,15 @@ def run(name, status='completed', conclusion='success'):
 
 
 class ReleaseGuard(unittest.TestCase):
+    def test_standalone_binary_builds_do_not_gate_a_release_but_everything_else_does(self):
+        runs = [run('build'), run('nightly / build-macos_arm64', 'in_progress', None), run('nightly / release', conclusion='failure')]
+        self.assertEqual([r['name'] for r in release.gating(runs)], ['build'])
+        self.assertIsNone(release.checks_problem(release.gating(runs)))
+        # a check that merely resembles the prefix, or any other failure, still stops a release
+        self.assertIn('did not pass', release.checks_problem(release.gating([run('build'), run('nightly-lint', conclusion='failure')])))
+        self.assertIn('still running', release.checks_problem(release.gating([run('build', 'queued', None)])))
+        self.assertEqual(release.gating([]), [])
+
     def test_checks_must_exist_finish_and_pass(self):
         self.assertEqual(release.checks_problem([]), 'no checks ran on it')
         self.assertIn('still running: b', release.checks_problem([run('a'), run('b', 'in_progress', None)]))

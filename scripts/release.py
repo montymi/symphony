@@ -6,7 +6,8 @@ restart ends the run in flight (its claim then waits out the 30-minute lease). T
 fast-forwards ``release`` to ``origin/main`` only when:
 
 1. ``release`` is behind ``main`` (nothing on ``release`` that ``main`` lacks);
-2. every check GitHub ran on that commit passed (skipped is fine; none at all is not);
+2. every check GitHub ran on that commit passed (skipped is fine; none at all is not), except the
+   standalone CLI builds (``nightly / ...``), which Railway never deploys;
 3. no run is open and the dispatch lock is free, read from the run store in production.
 
 Hold dispatch on the outgoing controller, push, and verify the exact deployment. ``--force-busy`` is the explicit way past (3),
@@ -24,6 +25,9 @@ import time
 
 REPO = "montymi/symphony"
 PASSED = {"success", "skipped", "neutral"}
+# Checks that build artifacts Railway never deploys (the standalone CLI binaries, from burrito-nightly) do not gate a
+# release of the service. Every other check still must have run, finished and passed.
+NOT_DEPLOYED = ("nightly / ",)
 HOLD_SCRIPT = "deploy/worker/hold-release.mjs"
 # One-time migration for a running revision that predates the drain helper.
 BUSY_QUERY = (
@@ -45,6 +49,11 @@ def sh(cmd: list[str]) -> str:
     if r.returncode != 0:
         raise ReleaseError(f"{' '.join(cmd[:3])} failed: {(r.stderr or r.stdout).strip()[-300:]}")
     return r.stdout
+
+
+def gating(runs: list[dict]) -> list[dict]:
+    """The checks a release of the service depends on."""
+    return [r for r in runs if not str(r.get("name", "")).startswith(NOT_DEPLOYED)]
 
 
 def checks_problem(runs: list[dict]) -> str | None:
@@ -127,6 +136,7 @@ def check_revision(current: str, target: str) -> None:
     runs = report.get("check_runs", [])
     if not isinstance(runs, list) or not runs or report.get("total_count") != len(runs):
         raise ReleaseError("missing or incomplete check results")
+    runs = gating(runs)
     if why := checks_problem(runs):
         raise ReleaseError(f"{target[:12]}: {why}")
     required = {"build", "worker-python", "make-all"}
