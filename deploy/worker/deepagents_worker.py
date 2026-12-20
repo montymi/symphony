@@ -12,11 +12,12 @@ import sys
 from urllib.parse import urlsplit
 
 MAX = 65536
-# The result (edits and new files) must fit the sandbox wrapper's 64 KiB limit, with room for the envelope.
-RESULT_BUDGET = 60000
+# The result (edits and new files) must fit the sandbox wrapper's limit (RESULT_MAX_BYTES in envelope.mjs, 1 MiB), with
+# room for JSON framing. A test fails when this differs from envelope.mjs. See docs/contracts/run-envelope.md.
+RESULT_BUDGET = 1000000
 MAX_EDITS = 200
 MAX_EDIT_SIDE = 16384
-MAX_NEW_FILE = 65536
+MAX_NEW_FILE = 262144
 # A reply must be able to hold an edit or a complete new file. The controller passes the operator's limit
 # (SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS, the same number the broker grants), so the two cannot disagree.
 MAX_OUTPUT_TOKENS = 8192
@@ -325,7 +326,7 @@ class Proposal:
     def new_file(self, path, content):
         if (path not in self.new_files or not isinstance(content, str) or not content or "\x00" in content
                 or len(content.encode()) > MAX_NEW_FILE):
-            raise ToolError("only an approved new path, with its complete text under 64 KiB, may be created")
+            raise ToolError("only an approved new path, with its complete text under 256 KiB, may be created")
         previous = self.created.get(path)
         self.created[path] = content
         if self.size() > RESULT_BUDGET:

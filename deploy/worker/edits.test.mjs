@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {applyEdits,withinReplacementLimits,MAX_EDITS,MAX_FILE_BYTES,MAX_REPLACEMENT_BYTES,MAX_EDIT_SIDE_BYTES} from "./edits.mjs";
+import {applyEdits,withinReplacementLimits,MAX_EDITS,MAX_FILE_BYTES,MAX_REPLACEMENT_BYTES,MAX_EDIT_SIDE_BYTES,MAX_NEW_FILE_BYTES} from "./edits.mjs";
 
 const originals={"a.py":"one\ntwo\nthree\n","b.py":"alpha\nbeta\n"};
 const base={files:["a.py","b.py"],addable:["n.py"],originals};
@@ -56,7 +56,7 @@ test("sizes are bounded on every side",()=>{
  for(let i=0;i<20;i++)steps.push({path:"a.py",old:"M"+i+"\n",new:"z".repeat(MAX_EDIT_SIDE_BYTES-10)+"\nM"+(i+1)+"\n"});
  assert.ok(applyEdits({files:["a.py"],originals:o,edits:steps.slice(0,10)})["a.py"].length>100000);   // 10 fit
  assert.throws(()=>applyEdits({files:["a.py"],originals:o,edits:steps}),/invalid worker edits/);        // 20 do not
- refused([],{newFiles:{"n.py":"x".repeat(65537)}});
+ refused([],{newFiles:{"n.py":"x".repeat(MAX_NEW_FILE_BYTES+1)}});
  assert.ok(MAX_FILE_BYTES<=MAX_REPLACEMENT_BYTES);
 });
 

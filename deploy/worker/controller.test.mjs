@@ -132,7 +132,13 @@ test("discovery grant meters listing and context reads but never authorizes cont
   assert.equal(read.readMode,"repository");
   const list=args.store.authorizeBroker(token,{...op,kind:"repo.list",path:".",requestId:"2".repeat(32)});
   assert.equal(list.kind,"repo.list");
-  assert.throws(()=>args.store.authorizeBroker(token,{...op,requestId:"3".repeat(32)}),/budget/);
+  // the read budget is the larger of the operator's 2 and the floor for a one-path scope (30), and is still metered
+  let n=0;
+  for(;n<100;n++){
+   try{args.store.authorizeBroker(token,{...op,requestId:String(1000+n).padStart(32,"0")});}
+   catch(e){assert.match(String(e),/budget/);break;}
+  }
+  assert.equal(n,28);
   return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"ctx.py":"unauthorized"}};
  };
  await assert.rejects(executeApproved(args),/invalid worker proposal/);

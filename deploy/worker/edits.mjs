@@ -7,7 +7,9 @@
 // {path: complete text} map the validation and the GitHub writer already take.
 export const MAX_FILE_BYTES=262144;          // one file's complete text after the edits
 export const MAX_REPLACEMENT_BYTES=1048576;  // all files together
-export const MAX_EDITS=200,MAX_EDIT_SIDE_BYTES=16384,MAX_NEW_FILE_BYTES=65536;
+export const MAX_EDITS=200,MAX_EDIT_SIDE_BYTES=16384;
+export {MAX_NEW_FILE_BYTES} from "./envelope.mjs";
+import {MAX_NEW_FILE_BYTES} from "./envelope.mjs";
 const bytes=s=>Buffer.byteLength(s);
 const bad=()=>Error("invalid worker edits");
 const plain=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);

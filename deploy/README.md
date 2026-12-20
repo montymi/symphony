@@ -33,7 +33,7 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_broker_error` | the broker or the model provider answered with a 5xx |
 | `worker_broker_unreachable` | the worker could not reach the broker, or it timed out |
 | `worker_tool_refused` | the agent asked for a file outside its scope, or one it had not read |
-| `worker_patch_budget` | the proposed edits and new files outgrew the 60 KB result budget (counted as the serialized result, escaping included, because that is what crosses the sandbox wrapper), or there were more than 200 edits. Any refusal for the budget fails the run with this code even if the agent then ends its turn normally, so a partial proposal is never validated or delivered. Every tool reply reports the bytes used |
+| `worker_patch_budget` | the proposed edits and new files outgrew the 1,000,000 byte result budget (counted as the serialized result, escaping included, because that is what crosses the sandbox wrapper; see docs/contracts/run-envelope.md), or there were more than 200 edits. Any refusal for the budget fails the run with this code even if the agent then ends its turn normally, so a partial proposal is never validated or delivered. Every tool reply reports the bytes used |
 | `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
 | `worker_result_too_large` | the result outgrew the size limit |
 | `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
@@ -200,7 +200,7 @@ These are operational test records, not the independent operator-owned release e
 
 ## What the worker returns: edits, not files
 
-The worker never returns a whole existing file. It reads files in its approved scope, then proposes **edits** (`path`, exact `old` text, `new` text) and, for approved new paths only, the complete text of a new file. Its result is `{run, repo, commit, edits, newFiles}`, at most 60 KB of content (the sandbox wrapper refuses more than 64 KiB).
+The worker never returns a whole existing file. It reads files in its approved scope, then proposes **edits** (`path`, exact `old` text, `new` text) and, for approved new paths only, the complete text of a new file. Its result is `{run, repo, commit, edits, newFiles}`, at most 1,000,000 bytes (the sandbox wrapper refuses more than 1 MiB, the same bound the controller accepts after applying the edits; one new file is at most 256 KiB). The grant of model calls and reads for a run is the larger of the operator's setting and a floor computed from the signed scope (calls `40 + 20n`, reads `20 + 10n` for `n` paths), so a larger ticket gets a larger run; spend and the 30-minute lease are not scaled. See `docs/contracts/run-envelope.md`.
 
 The trusted controller applies the edits to the pinned commit's real files, which it reads itself with the read token (`readSource` in `runtime-seam.mjs`, admitted existing files only). Each edit must name an admitted existing file and replace text that occurs exactly once in what the file currently is; anything else, or an edit to a path outside the scope, refuses the whole proposal before validation or any GitHub write. The result is the same complete-text map the validation step and the GitHub writer already take, bounded at 256 KiB per file and 1 MiB in all (`edits.mjs`). The older whole-file `replacements` result is still accepted, with its old 64 KiB limit.
 
