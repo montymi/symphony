@@ -122,3 +122,20 @@ button.replay:disabled{opacity:.55;cursor:default}
 .cfg-actions{display:flex;gap:8px}
 @media (min-width:900px){.shelf{overflow-y:auto;border-right:1px solid var(--line)}.cfg{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .visibility { margin: 0; padding: .7rem 1.2rem; font-size: .85rem; opacity: .8; }
+
+/* timeline */
+.timeline{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:10px 12px;margin:0 0 14px}
+.tl-bar{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.tl-bar .tz{font:inherit;font-size:12px;padding:2px 10px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--dim);cursor:pointer}
+.tl-bar .tz.on{color:var(--focus);border-color:var(--focus)}
+.tl-note{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--dim)}
+.tl{width:100%;height:auto;display:block}
+.tl .grid{stroke:var(--line);stroke-width:1}
+.tl .axis{fill:var(--dim);font-family:var(--mono);font-size:11px}
+.tl .mcall{fill:var(--good);opacity:.75;cursor:pointer}
+.tl .mcall.slow{fill:var(--focus);opacity:.9}
+.tl .read{stroke:var(--dim);stroke-width:1.5}
+.tl .prop{fill:var(--focus);cursor:pointer}
+.tl .bad{fill:#d4493f;cursor:pointer}
+.tl-legend{font-size:12px;color:var(--dim);margin-top:4px}
+.ev.flash{outline:2px solid var(--focus)}

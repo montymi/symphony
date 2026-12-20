@@ -358,6 +358,8 @@ test("the dispatch outcome is recorded in the run's trace as well as the log",as
  const run=k.store.listRuns(1)[0];
  const outcome=k.store.traceEvents(run.name,0,20).filter(e=>e.kind==="run.outcome");
  assert.deepEqual(outcome.map(e=>e.data),[{outcome:"failed",code:"worker_patch_budget",retained:true,released:false}]);
+ // and the run list says how the run ended, so the viewer needs no log access to show it
+ assert.equal(run.outcome,"failed");assert.equal(run.outcome_code,"worker_patch_budget");assert.equal(run.outcome_detail,null);
 });
 
 for(const restart of [false,true]){

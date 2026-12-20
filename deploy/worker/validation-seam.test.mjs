@@ -103,6 +103,15 @@ test("any failing, timing-out, truncated or throwing check refuses and still sto
  const both=fakeSandbox({stopFails:true,result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:2,stdout:async()=>"",stderr:async()=>""}:undefined});
  const failed=await seamFor(both).validate(args);assert.equal(failed.cleanup,"unconfirmed");assert.throws(()=>validateReceipt(failed,args.plan));
 });
+test("a setup failure names the stage it stopped at, and nothing else",async()=>{
+ const create=await seamFor(fakeSandbox({createFails:true})).validate(args).catch(e=>e);
+ assert.equal(create.code,"validation_failed");assert.equal(create.detail,"create");
+ const stop=await seamFor(fakeSandbox({stopFails:true})).validate(args).catch(e=>e);
+ assert.ok(!stop.detail||/^[a-z_]{1,24}$/.test(stop.detail));
+ // a commit mismatch before any check carries the stage too, in the fixed alphabet the controller keeps
+ const mismatch=await seamFor(fakeSandbox({result:c=>c==="git"?{exitCode:0,stdout:async()=>"1".repeat(40),stderr:async()=>""}:undefined})).validate(args).catch(e=>e);
+ assert.equal(mismatch.code,"validation_commit_mismatch");assert.match(mismatch.detail,/^[a-z_]{1,24}$/);
+});
 test("an SDK without create() refuses",async()=>{
  await assert.rejects(createValidationSeam({env:good,loadSandbox:async()=>({})}).validate(args),code("validation_sandbox_unavailable"));
 });

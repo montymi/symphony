@@ -110,3 +110,47 @@ class AgentLoopTest(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+    def _scripted(self, steps, files=("a.py",), source="answer = 1\n"):
+        """Run the real agent against a scripted model: steps are (tool, args) pairs, then a final plain reply."""
+        token = "c"*64
+        cfg = dict(broker="https://broker.example.com", run="sesh-"+"a"*64, repo="montymi/sesh", commit="b"*40,
+                   task="Change it", files=list(files))
+        seen = {"infer": 0, "replies": []}
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                return httpx.Response(200, json={"result": source})
+            for m in body["messages"]:
+                if m["role"] == "tool" and m["content"] not in seen["replies"]:
+                    seen["replies"].append(m["content"])
+            n = seen["infer"]
+            seen["infer"] += 1
+            message = {"role": "assistant", "content": "Done"}
+            if n < len(steps):
+                name, args = steps[n]
+                message = {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "call_%d" % n, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+            return httpx.Response(200, json={"id": "m%d" % n, "object": "chat.completion", "created": 1, "model": MODEL,
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop" if n >= len(steps) else "tool_calls"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+        return cfg, token, broker, seen
+
+    def test_the_common_edit_argument_names_are_accepted(self):
+        cfg, token, broker, seen = self._scripted(
+            [("propose_edit", {"path": "a.py", "old_string": "answer = 1", "new_string": "answer = 2"})])
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"], [{"path": "a.py", "old": "answer = 1", "new": "answer = 2"}])
+        self.assertTrue(any("Patch budget:" in r and "bytes used" in r for r in seen["replies"]))
+
+    def test_a_run_that_hit_the_patch_budget_fails_instead_of_returning_a_partial_proposal(self):
+        from deepagents_worker import ToolError, exit_code, EXIT
+        big = "x" * 16000
+        source = "".join("L%d\n" % i for i in range(40))
+        steps = [("propose_edit", {"path": "a.py", "old": "L%d\n" % i, "new": big + "\n"}) for i in range(6)]
+        cfg, token, broker, seen = self._scripted(steps, source=source)
+        with self.assertRaises(ToolError) as caught:
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertIn("patch budget", str(caught.exception))
+        self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
+        self.assertTrue(any(r.startswith("Refused: patch budget exhausted (") for r in seen["replies"]))
