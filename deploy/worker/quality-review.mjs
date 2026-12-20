@@ -103,7 +103,7 @@ export function qualityEvidence(store,run,v,reader){
     plan.claimId!==run.claim_id||!pre||pre.text_hash!==plan.textHash||pre.commit_sha!==run.commit_sha||pre.repo!==run.repo||
     JSON.parse(pre.evidence).fileScopeHash!==fileScopeHash(plan.scope)||
     plan.base!==v.base||plan.tree!==v.tree||plan.baseTree!==v.baseTree||plan.head!==v.head||
-    plan.commit.tree!==plan.tree||plan.commit.parents[0]!==plan.base||commitId(plan.commit)!==v.head)return unavailable();
+    plan.commit.tree!==plan.tree||plan.commit.parents[0]!==(plan.target?.head??plan.base)||commitId(plan.commit)!==v.head)return unavailable();
   const record=store.requireValidationReceipt(run.name,plan);
   if(record.id!==v.id||record.pr!==delivery.pr||v.status!=="passed")return unavailable();
   if(!reader)return result;

@@ -47,7 +47,7 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
  const rt=await seam.build(scope);
  assert.equal(rt.broker,broker);assert.equal(rt.spend,500000);assert.deepEqual(rt.limits.models,["subconscious/deepseek-v4.1-flash-marathon"]);
- assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","preparePR","readSource","spend","verifyPR","writePR"]);
+ assert.deepEqual(Object.keys(rt).sort(),["broker","create","launch","limits","preparePR","readSource","spend","verifyPR","verifyParent","writePR"]);
  assert.equal(await rt.create({name:run,timeout:60000}),vm);
  assert.equal(created.source.snapshotId,"snap_abc");assert.deepEqual(created.networkPolicy,{allow:["symphony.montymi.com"]});assert.equal(created.token,"vercel-secret-token");
  const config={broker,run,repo:"montymi/sesh",commit,task:"t",files:["a.py"],newFiles:["n.py"]};

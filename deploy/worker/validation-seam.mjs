@@ -14,7 +14,7 @@ import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo,isTicketId,repoUrl} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
 import {maxSandboxMs} from "./lifecycle.mjs";
-import {commitId} from "./git-objects.mjs";
+import {commitBytes,commitId} from "./git-objects.mjs";
 import {checkConfigHash,validateReceipt} from "./validation-receipt.mjs";
 export const VALIDATION_ENV_KEYS=Object.freeze(["SYMPHONY_VALIDATION_VERCEL_TOKEN","SYMPHONY_VALIDATION_VERCEL_TEAM_ID","SYMPHONY_VALIDATION_VERCEL_PROJECT_ID","SYMPHONY_VALIDATION_GIT_READ_TOKEN"]);
 const RETIRED=Object.freeze(["SYMPHONY_VALIDATION_ALLOWED_HOSTS","SYMPHONY_VALIDATION_CHECKS"]);
@@ -170,14 +170,14 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    log("VALIDATOR_PREFLIGHT "+JSON.stringify(receipt));
    return receipt;
   },
-  async validate({repo,replacements,claim,plan,onFailure}={}){
+  async validate({repo,replacements,claim,plan,onFailure,continueRed}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
    if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
       entries.some(([p,v])=>!safeWrite(p)||typeof v!=="string"||v.includes("\x00")))throw refused("proposal");
    // The repository's profile, from the operator's policy. isRepo() already guarantees one exists.
    const profile=policy().profileFor(repo.name);
-   if(!plan||plan.repo!==repo.name||plan.base!==repo.commit||plan.ticketId!==claim.id||!SHA.test(plan.baseTree??"")||!SHA.test(plan.tree??"")||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||plan.commit.parents[0]!==repo.commit)throw refused("plan_mismatch");
+   if(!plan||plan.repo!==repo.name||plan.base!==repo.commit||plan.ticketId!==claim.id||!SHA.test(plan.baseTree??"")||!SHA.test(plan.tree??"")||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||plan.commit.parents[0]!==(plan.target?.head??repo.commit)||(plan.target&&commitId(plan.target.commit)!==plan.target.head))throw refused("plan_mismatch");
    const receipt={version:1,run:plan.run,repo:plan.repo,ticketId:plan.ticketId,revision:plan.revision,base:plan.base,baseTree:plan.baseTree,tree:plan.tree,head:plan.head,
     configHash:checkConfigHash(repo.name),startedAt:now(),finishedAt:now(),cleanup:"unconfirmed",
     checks:["base","candidate"].flatMap(on=>profile.checks.map(c=>({name:c.name,on,outcome:"not_run",durationMs:0,commit:null,tree:null})))};
@@ -214,8 +214,12 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
       try{await inRoot(check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
       catch(e){
        r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";
-       // Only the first failure is reported (the checks stop there), outside the receipt, and a broken callback never changes the result.
-       if(typeof onFailure==="function")try{onFailure({on,name:check.name,outcome:r.outcome,output:typeof e?.output==="string"?e.output:""});}catch{}
+       // Only the controller gets the bounded diagnostic. No output enters the receipt.
+       const detail={on,name:check.name,outcome:r.outcome,output:typeof e?.output==="string"?e.output:""};
+       if(typeof onFailure==="function")try{onFailure(detail);}catch{}
+       // Only an explicitly matched candidate assertion in a test-only round
+       // can continue to the next suite. Preserve the failure in the receipt.
+       if(on==="candidate"&&r.outcome==="failed"&&continueRed?.(detail)===true)continue;
        throw e;
       }
       finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
@@ -235,12 +239,20 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     stage="tree";
     if((await git(["write-tree"])).trim()!==plan.tree)throw refused("tree_mismatch");
     stage="commit";
+    // The sandbox clones only the signed main commit. The cumulative edits
+    // were replayed against it. Materialize the verified prior commit as
+    // the immediate parent without giving the VM another network credential.
+    if(plan.target){
+     const parent="/tmp/symphony-validation-parent";
+     await vm.writeFiles([{path:parent,content:commitBytes(plan.target.commit)}]);
+     if((await git(["hash-object","-w","-t","commit",parent])).trim()!==plan.target.head)throw refused("parent_mismatch");
+    }
     const message="/tmp/symphony-validation-commit-message";
     await vm.writeFiles([{path:message,content:Buffer.from(plan.commit.message)}]);
     const a=plan.commit.author,committer=plan.commit.committer;
     const head=await inRoot({cmd:"env",args:[`GIT_AUTHOR_NAME=${a.name}`,`GIT_AUTHOR_EMAIL=${a.email}`,`GIT_AUTHOR_DATE=${a.date}`,
      `GIT_COMMITTER_NAME=${committer.name}`,`GIT_COMMITTER_EMAIL=${committer.email}`,`GIT_COMMITTER_DATE=${committer.date}`,
-     "git","-c","commit.gpgsign=false","commit-tree",plan.tree,"-p",plan.base,"-F",message]},30000);
+     "git","-c","commit.gpgsign=false","commit-tree",plan.tree,"-p",plan.commit.parents[0],"-F",message]},30000);
     if(head.trim()!==plan.head)throw refused("commit_mismatch");
     stage="checkout";
     await git(["checkout","--detach",plan.head]);

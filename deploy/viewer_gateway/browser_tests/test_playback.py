@@ -203,6 +203,10 @@ class PlaybackTest(unittest.TestCase):
                          "links": [link, {**link, "criterion": "edge-empty", "state": "skipped"},
                                    {**link, "criterion": "inferred-recovery", "state": "blocked"}]}],
             "matrix": {"repo": "example/project", "textHash": "sha256:" + "f" * 64,
+                       "contract": {"spec": "a" * 64, "graph": "b" * 64, "red": "c" * 64,
+                                    "tests": "d" * 64, "green": "e" * 64, "base": "f" * 40,
+                                    "pr": 7, "head": "a" * 40, "round": 1, "check": "unit",
+                                    "cases": [{"id": "B1", "source": 0, "test": 1, "failed": True}]},
                        "criteria": [{"id": "T", "topics": [], "refs": []},
                                     {"id": "L1", "topics": ["validation"], "refs": [0]}],
                        "files": [{"path": "edit.py", "test": False, "added": False, "blob": "e" * 40},
@@ -210,7 +214,8 @@ class PlaybackTest(unittest.TestCase):
                        "hasCandidate": True, "truncated": False},
         })
         page.locator('[data-name="old-run"]').click()
-        for label in ["Conflicting review evidence", "1 of 2 source rows linked", "L1 · validation",
+        for label in ["PRD → Design spec → Technical contract", "B1 · L5 · failure observed",
+                      "edit.py → test_edit.py", "Conflicting review evidence", "1 of 2 source rows linked", "L1 · validation",
                       "Proposed edge case · empty", "Inferred requirement · recovery", "high · skipped", "high · blocked",
                       "Review #10 · GitHub user #45", "Candidate suite · unit · passed", "No owner decision"]:
             expect(qa).to_contain_text(label)

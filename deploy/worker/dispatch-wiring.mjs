@@ -37,7 +37,7 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
   const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,log,...sdk}):undefined;
   const runtime=injected&&seams.runtime===undefined&&hasRuntimeEnv(env)?createRuntimeSeam({env,...sdk}):undefined;
   const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{}),...(validation?{validation}:{}),...(runtime?{runtime}:{})}:seams;
-  const dispatcher=createDispatcher({store,client,seams:wired,log,bootRecovery});
+  const dispatcher=createDispatcher({store,client,requireContract:true,seams:wired,log,bootRecovery});
   const server=createDispatchServer({secret,dispatcher});
   // A bind failure must degrade to "no dispatch", never crash the broker process.
   server.on("error",()=>log("SESH_DISPATCH refused listen_failed"));

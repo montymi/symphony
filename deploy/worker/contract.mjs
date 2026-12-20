@@ -1,0 +1,114 @@
+// The approved description is the contract. No proposal, comment or graph result can
+// opt a run into branch updates. File coordinates only narrow the signed scope.
+import {createHash} from "node:crypto";
+import {receiptId} from "./validation-receipt.mjs";
+import {fileScopeHash} from "./scope-policy.mjs";
+import {commitId} from "./git-objects.mjs";
+import {policy} from "./policy.mjs";
+export const digest=s=>createHash("sha256").update(s).digest("hex");
+const requireSpec=ok=>{if(!ok)throw Object.assign(Error("contract_refused"),{code:"contract_refused"});};
+export const testPath=path=>/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(path);
+
+export function parseContract(description){
+ if(!/symphony-spec/i.test(description))return;
+ const [header,product,design,technical,...rows]=description.split("\n");
+ const m=/^Symphony-Spec\/1 ([a-f0-9]{40})(?: (sesh-[a-f0-9]{64}) ([1-9]\d{0,9}) ([a-f0-9]{40}))?$/.exec(header);
+ requireSpec(m&&/^PRD \S/.test(product)&&/^Design \S/.test(design)&&/^Technical \S/.test(technical)&&
+  rows.length>0&&rows.length<=24&&!/[\x00-\x09\x0b-\x1f\x7f]/.test(description));
+ const ids=new Set();
+ const cases=rows.map(row=>{
+  const [id,source,test,scenario,...rest]=row.split(" | ");
+  requireSpec(!rest.length&&/^B[1-9]\d{0,3}$/.test(id)&&!ids.has(id)&&source&&test&&/^Given \S.* When \S.* Then \S/.test(scenario));
+  ids.add(id);
+  return {id,source,test};
+ });
+ return {id:digest(description),base:m[1],cases,...(m[2]?{parent:{run:m[2],number:Number(m[3]),head:m[4]}}:{})};
+}
+
+export function bindContract(spec,repo,scope,graph){
+ requireSpec(spec.base===repo.commit&&graph?.status==="available"&&graph.asOf===spec.base);
+ const a=JSON.parse(graph.context);
+ requireSpec(a.snapshot===graph.snapshot&&a.commit===spec.base&&a.repo===repo.name.split("/")[1]&&
+  ["query","connections","neighbors","decisions","repos"].every(v=>Array.isArray(a.results?.[v]?.rows))&&
+  a.results.repos.rows.some(r=>r.repo===a.repo&&r.as_of===a.commit&&r.stale!==true)&&
+  a.results.query.rows.some(r=>r.file===a.focus)&&scope.files.includes(a.focus));
+ const paths=new Set([...scope.files,...scope.newFiles]);
+ requireSpec(spec.cases.every(c=>paths.has(c.source)&&!testPath(c.source)&&paths.has(c.test)&&testPath(c.test)));
+ return {...spec,graph:digest(graph.context)};
+}
+
+// Resolve the parent solely from the trusted delivery journal. Require the same
+// owner, repository, session, main commit, file and read scope, and a live review.
+export async function resolveParent({store,spec,binding,repo,scope,subject,readParent}){
+ const {number}=spec.parent;
+ const lineage=[];
+ let link=spec.parent;
+ while(link){
+  const p=store.getDeliveryIntent(link.run),owner=store.runOwner(link.run),d=store.getDelivery(link.run);
+  requireSpec(p?.run===link.run&&p.head===link.head&&p.repo===repo.name&&p.base===repo.commit&&commitId(p.commit)===link.head&&
+   p.session===binding.session&&p.ticketId!==binding.ticketId&&fileScopeHash(p.scope)===fileScopeHash(scope)&&
+   owner?.subject===subject&&owner.issuer===policy().connect.issuer&&store.getRun(link.run)?.state==="stopped"&&
+   d?.state==="submitted"&&d.pr==="https://github.com/"+p.repo+"/pull/"+number&&store.requireValidationReceipt(link.run,p).pr===d.pr&&
+   !lineage.some(old=>old.run===p.run)&&lineage.length<16);
+  lineage.push(p);
+  link=p.target;
+ }
+ const p=lineage[0];
+ const verify=async()=>{
+  const approved=[];
+  for(const prior of lineage){
+   const t=await readParent(prior.ticketId);
+   requireSpec(t?.status==="review"&&t.session===prior.session&&t.id===prior.ticketId&&t.ready_revision===prior.revision&&
+    t.text_hash===prior.textHash&&"sha256:"+digest(JSON.stringify([t.title,t.description]))===prior.textHash);
+   approved.push(t.title+"\n\n"+t.description);
+  }
+  return approved.join("\n\nEarlier requirements:\n");
+ };
+ const original=await verify();
+ const target={...spec.parent,branch:p.branch,baseName:p.baseName,ticket:p.target?.ticket??p.ticketId,revision:p.revision,
+  title:p.target?.title??p.title,session:p.session,tree:p.tree,commit:p.commit,priorBody:p.body,contract:spec.id};
+ return {target,verify,original};
+}
+
+// A test-only round is compared against the delivered proposal, including new
+// files. A failed installation, broken baseline or arbitrary nonzero exit is
+// never a regression signal. Keep exact test bytes fixed through final delivery.
+export function testCycle(spec,initial={}){
+ const tests=new Set(spec.cases.map(c=>c.test)),sources=new Set(spec.cases.map(c=>c.source));
+ let evidence,locked;
+ const delta=r=>[...new Set([...Object.keys(initial),...Object.keys(r)])].filter(p=>r[p]!==initial[p]);
+ const check=r=>{
+  requireSpec(delta(r).every(p=>tests.has(p)||(locked&&sources.has(p))));
+  for(const {id,test} of spec.cases){
+   const tag=new RegExp("(^|[^a-zA-Z0-9])SPEC_"+id+"(?![a-zA-Z0-9])");
+   requireSpec(typeof r[test]==="string"&&tag.test(r[test])&&!tag.test(initial[test]??"")&&(!locked||r[test]===locked[test]));
+  }
+ };
+ const matches=f=>{
+  if(f?.on!=="candidate"||f.outcome!=="failed"||!/AssertionError|assert |expect\(|Expected:|Expected value/i.test(f.output))return [];
+  return spec.cases.filter(c=>new RegExp("(?:FAIL: test_|FAILED .*::test_|● |✕ )[^\n]*SPEC_"+c.id+"(?![a-zA-Z0-9])").test(f.output)).map(c=>c.id);
+ };
+ return {
+  check,
+  permits:path=>(locked?sources:tests).has(path),
+  mapped:f=>matches(f).length>0,
+  get ready(){return !!locked;},
+  red(r,receipt,f){
+   check(r);
+   if(locked||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"))return false;
+   const failures=Array.isArray(f)?f:[f];
+   const failed=[...new Set(failures.flatMap(matches))];
+   if(failed.length!==spec.cases.length||failures.some(x=>!matches(x).length||
+     !receipt.checks.some(c=>c.on==="candidate"&&c.name===x.name&&c.outcome==="failed")))return false;
+   locked=Object.fromEntries([...tests].map(t=>[t,r[t]]));
+   const checks=Object.fromEntries(failures.flatMap(f=>matches(f).map(id=>[id,f.name])));
+   evidence={roundReceipt:receiptId(receipt),checks,failed,tests:digest(JSON.stringify(locked))};
+   return true;
+  },
+  finish(r){
+   check(r);
+   requireSpec(locked&&delta(r).some(p=>sources.has(p)));
+   return evidence;
+  }
+ };
+}

@@ -73,3 +73,9 @@ test("an admission that expires during preflight cannot claim",async t=>{
  await assert.rejects(dispatchOnce(args),{code:"admission_expired"});
  assert.equal(claims.length,0);
 });
+
+test("production requires a technical contract before consuming admission or claiming",async t=>{
+ const {args}=setup(t);
+ await assert.rejects(dispatchOnce({...args,requireContract:true,admit:async()=>assert.fail("spent admission")}),
+  {code:"technical_contract_required"});
+});

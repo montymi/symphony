@@ -7,7 +7,7 @@ import {receiptId} from "./validation-receipt.mjs";
 import {binding} from "./resume-binding.mjs";
 
 const digest=text=>createHash("sha256").update(text).digest("hex");
-const testPath=path=>/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(path);
+import {testPath} from "./contract.mjs";
 const topics={
  authorization:/\b(authori[sz]\w*|permissions?|owners?|roles?)\b/i,
  revisions:/\b(revisions?|history|version\w*)\b/i,
@@ -84,6 +84,21 @@ export function createQualityMatrix(db){
      "sha256:"+digest(JSON.stringify([title,description]))===pre.text_hash);
    put(name,"intent",{run:name,textHash:pre.text_hash,scope,...matrix(approved,[...scope.files,...scope.newFiles])});
   },
+  contract(name,spec,proof,receipt){
+   const {run,pre}=bound(name);
+   const recorded=JSON.parse(pre.evidence);
+   const {scope}=read(name,"intent");
+   const paths=[...scope.files,...scope.newFiles];
+   const green=receiptId(receipt);
+   const red=db.prepare("SELECT round,receipt FROM validation_rounds WHERE run_name=? AND digest=?").get(name,proof.roundReceipt);
+   valid(run.state==="stopped"&&spec.id===recorded.contract&&spec.graph===recorded.contextHash&&
+    red&&spec.cases.every(item=>JSON.parse(red.receipt).checks.some(c=>c.on==="candidate"&&c.name===proof.checks[item.id]&&c.outcome==="failed"))&&
+    db.prepare("SELECT digest FROM validation_receipts WHERE run_name=?").get(name)?.digest===green);
+   put(name,"contract",{run:name,spec:spec.id,graph:spec.graph,base:spec.base,green,round:red.round,
+    red:proof.roundReceipt,tests:proof.tests,
+    ...(spec.parent?{pr:spec.parent.number,head:spec.parent.head,parent:spec.parent.run}:{}),
+    cases:spec.cases.map(c=>({id:c.id,source:paths.indexOf(c.source),test:paths.indexOf(c.test),check:proof.checks[c.id],failed:proof.failed.includes(c.id)}))});
+  },
   candidate(name,plan,replacements,receipt){
    const {run,pre,scopeHash}=bound(name);
    valid(run.state==="stopped"&&plan.run===name&&plan.textHash===pre.text_hash&&scopeHash===fileScopeHash(plan.scope));
@@ -112,7 +127,9 @@ export function createQualityMatrix(db){
      labels.every(k=>typeof k==="string"&&Object.hasOwn(topics,k))&&refs.every(n=>Number.isSafeInteger(n)&&files[n]));
     return {id:line?"L"+line:"T",topics:labels,refs};
    });
-   return {repo:run.repo,textHash:pre.text_hash,criteria,files,truncated,hasCandidate:!!candidate};
+   const contract=read(name,"contract");
+   if(contract)valid(contract.green===id&&contract.cases.every(c=>files[c.test]?.test&&files[c.source]&&!files[c.source].test));
+   return {...(contract?{contract}:{}),repo:run.repo,textHash:pre.text_hash,criteria,files,truncated,hasCandidate:!!candidate};
   }
  };
 }

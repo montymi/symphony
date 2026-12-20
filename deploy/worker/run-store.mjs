@@ -155,6 +155,16 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     payload TEXT, pr_attempted INTEGER NOT NULL DEFAULT 0 CHECK(pr_attempted IN (0,1)),
     updated_at INTEGER NOT NULL
   ) STRICT;`);
+  // Keep the original UNIQUE PR reservation for every ordinary delivery.
+  // Children reserve a unique per-commit fragment. Only the checked lineage
+  // may resolve that key back to the parent's canonical URL.
+  db.exec(`CREATE TABLE IF NOT EXISTS delivery_refinements (
+    run_name TEXT PRIMARY KEY REFERENCES deliveries(run_name),
+    parent TEXT NOT NULL UNIQUE REFERENCES deliveries(run_name), url TEXT NOT NULL
+  ) STRICT;
+  CREATE VIEW IF NOT EXISTS delivery_links AS
+    SELECT d.run_name,d.state,CASE WHEN d.pr IS NULL THEN NULL ELSE coalesce(r.url,d.pr) END AS pr,d.updated_at
+    FROM deliveries d LEFT JOIN delivery_refinements r ON r.run_name=d.run_name;`);
   db.exec(`CREATE TABLE IF NOT EXISTS validation_receipts (
     run_name TEXT PRIMARY KEY REFERENCES runs(name), digest TEXT NOT NULL, receipt TEXT NOT NULL,
     pr TEXT, updated_at INTEGER NOT NULL
@@ -422,7 +432,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         if(!lock)return undefined;
         const preclaim=db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
         const run=db.prepare("SELECT * FROM runs WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
-        const delivery=run?db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(run.name):undefined;
+        const delivery=run?db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(run.name):undefined;
         return {lock,preclaim,run,delivery};
       });
     },
@@ -498,6 +508,9 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       if(!key||!resumeProposals)return undefined;
       return transaction(()=>checkpoints.restore(name,scope,now));
     },
+    deliveredProposal(name,scope,now=Date.now()) {
+      return transaction(()=>proposals.delivered(name,scope,now));
+    },
     previousProposal(name,scope,now=Date.now()) {
       if(!key||!resumeProposals)return undefined;
       return transaction(()=>proposals.previous(name,scope,now));
@@ -509,7 +522,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // In-run repair loop (controller memory only): the broker starts and polls a round, executeApproved registers the closure.
     repairChecks:repair,
     proposalOperation(token,request,now=Date.now()) {
-      return transaction(()=>{const {run}=liveGrant(token,request.runId,now);return proposals.active(run,request,now);});
+      return transaction(()=>{const {run}=liveGrant(token,request.runId,now);if(request.kind==="proposal.save"&&!repair.permits(run.name,request.proposal?.path))throw Error("contract phase refused");
+        return proposals.active(run,request,now);});
     },
     finishProposalJournal(name,marker,now=Date.now()) {
       return transaction(()=>proposals.finish(name,marker,now));
@@ -552,13 +566,23 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // delivery identity. No remote mutations precede this FULL-synchronous SQLite commit.
     saveDeliveryIntent(name,plan,now=Date.now()) {
       return transaction(()=>{
-        const run=get(name),d=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        const run=get(name),d=db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name);
         const pre=run?db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(run.ticket_id,run.revision):undefined;
         if(!run||run.state!=="stopped"||d?.state!=="writing"||!pre||!Number.isSafeInteger(now)||now<d.updated_at||now>=run.expires_at-30000||
           plan?.version!==1||plan.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||plan.ticketId!==run.ticket_id||plan.revision!==run.revision||
           plan.claimId!==run.claim_id||plan.expiresAt!==run.expires_at||plan.textHash!==pre.text_hash||pre.repo!==run.repo||pre.commit_sha!==run.commit_sha||
           JSON.parse(pre.evidence).fileScopeHash!==fileScopeHash(plan.scope)||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||
-          plan.commit.parents[0]!==run.commit_sha||!plan.payload)throw Error("delivery intent denied");
+          plan.commit.parents[0]!==(plan.target?.head??run.commit_sha)||!plan.payload)throw Error("delivery intent denied");
+        const evidence=JSON.parse(pre.evidence);
+        if(evidence.target||plan.target){
+          const parent=intent(evidence.target?.run);
+          const t=plan.target;
+          if(!parent||!t||t.run!==parent.run||t.head!==parent.head||parent.body!==t.priorBody||
+            t.contract!==evidence.contract||t.branch!==parent.branch||parent.repo!==run.repo||
+            parent.base!==plan.base||t.head!==evidence.target.head||t.number!==evidence.target.number||
+            !db.prepare("SELECT 1 FROM delivery_links WHERE run_name=? AND state='submitted' AND pr=?")
+             .get(t.run,"https://github.com/"+plan.repo+"/pull/"+t.number))throw Error("delivery lineage denied");
+        }
         const {payload,prAttempted,...metadata}=plan;
         requireValidation(name,plan);
         const m=JSON.stringify(metadata),p=JSON.stringify(payload);
@@ -566,6 +590,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         const old=db.prepare("SELECT * FROM delivery_intents WHERE run_name=?").get(name);
         if(old){if(old.metadata!==m||old.payload!==p)throw Error("delivery intent conflict");}
         else db.prepare("INSERT INTO delivery_intents(run_name,metadata,payload,updated_at) VALUES(?,?,?,?)").run(name,m,p,now);
+        if(!old&&plan.target)db.prepare("INSERT INTO delivery_refinements VALUES(?,?,?)")
+          .run(name,plan.target.run,"https://github.com/"+plan.repo+"/pull/"+plan.target.number);
         return intent(name);
       });
     },
@@ -574,18 +600,21 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // reconciled by exact remote identity, never reset on restart or on an empty read.
     beginPRAttempt(name,now=Date.now()) {
       return transaction(()=>{
-        const run=get(name),d=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        const run=get(name),d=db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name);
         if(run?.state!=="stopped"||d?.state!=="writing"||!Number.isSafeInteger(now)||now<d.updated_at||now>=run.expires_at-30000)throw Error("PR attempt denied");
         return db.prepare("UPDATE delivery_intents SET pr_attempted=1,updated_at=? WHERE run_name=? AND pr_attempted=0 AND updated_at<=?").run(now,name,now).changes===1;
       });
     },
     recordPR(name,pr,now=Date.now()) {
       return transaction(()=>{
-        const run=get(name),delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        const run=get(name),delivery=db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name);
         if(!run||!delivery||delivery.state!=="writing"||!Number.isSafeInteger(now)||now<delivery.updated_at||
            !isPrUrl(run.repo,pr))
           throw Error("PR receipt denied");
-        const changed=db.prepare("UPDATE deliveries SET state='pr_recorded',pr=?,updated_at=? WHERE run_name=? AND state='writing'").run(pr,now,name);
+        const link=db.prepare("SELECT url FROM delivery_refinements WHERE run_name=?").get(name);
+        if(link&&link.url!==pr)throw Error("PR lineage mismatch");
+        const key=link?pr+"#"+intent(name).head:pr;
+        const changed=db.prepare("UPDATE deliveries SET state='pr_recorded',pr=?,updated_at=? WHERE run_name=? AND state='writing'").run(key,now,name);
         if(changed.changes!==1)throw Error("delivery conflict");
         // Keep immutable identities for verification, discard source content after a receipt.
         db.prepare("UPDATE delivery_intents SET payload=NULL,updated_at=? WHERE run_name=?").run(now,name);
@@ -595,13 +624,13 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         }
       });
     },
-    getDelivery(name) { return db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name); },
+    getDelivery(name) { return db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name); },
     releaseSubmittedDispatchLock(lock,name,pr) {
       return transaction(()=>{
         const current=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get(),run=get(name);
         if(!current||["ticket_id","revision","owner","acquired_at"].some(k=>current[k]!==lock[k])||
           run?.state!=="stopped"||run.ticket_id!==lock.ticket_id||run.revision!==lock.revision||
-          !db.prepare("SELECT 1 FROM deliveries WHERE run_name=? AND state='submitted' AND pr=?").get(name,pr)||
+          !db.prepare("SELECT 1 FROM delivery_links WHERE run_name=? AND state='submitted' AND pr=?").get(name,pr)||
           !intent(name)||db.prepare("SELECT 1 FROM runs WHERE state!='stopped'").get())return false;
         return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=? AND acquired_at=?")
           .run(lock.ticket_id,lock.revision,lock.owner,lock.acquired_at).changes===1;
@@ -609,9 +638,9 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     },
     markSubmitted(name,pr,now=Date.now()) {
       return transaction(()=>{
-        const delivery=db.prepare("SELECT * FROM deliveries WHERE run_name=?").get(name);
+        const delivery=db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name);
         if(!delivery||delivery.state!=="pr_recorded"||delivery.pr!==pr||!Number.isSafeInteger(now)||now<delivery.updated_at)throw Error("submission receipt denied");
-        const changed=db.prepare("UPDATE deliveries SET state='submitted',updated_at=? WHERE run_name=? AND state='pr_recorded' AND pr=?").run(now,name,pr);
+        const changed=db.prepare("UPDATE deliveries SET state='submitted',updated_at=? WHERE run_name=? AND state='pr_recorded'").run(now,name);
         if(changed.changes!==1)throw Error("delivery conflict");
       });
     },
@@ -820,7 +849,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
           (SELECT coalesce(sum(b.reserved_units),0) FROM broker_requests b WHERE b.run_name=r.name) AS units,
           (SELECT g.remaining_calls FROM broker_grants g WHERE g.run_name=r.name) AS calls_left,
           (SELECT d.state FROM deliveries d WHERE d.run_name=r.name) AS delivery,
-          (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr,
+          (SELECT d.pr FROM delivery_links d WHERE d.run_name=r.name) AS pr,
           (SELECT json_extract(e.data,'$.outcome') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome,
           (SELECT json_extract(e.data,'$.code') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_code,
           (SELECT json_extract(e.data,'$.detail') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_detail,

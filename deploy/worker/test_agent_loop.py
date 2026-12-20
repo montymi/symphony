@@ -219,6 +219,30 @@ class AgentLoopTest(unittest.TestCase):
         with self.assertRaises(Exception):
             run(cfg, token, transport=httpx.MockTransport(broker))
 
+    def test_contract_worker_cannot_implement_before_red_or_weaken_a_regression(self):
+        edit = ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})
+        regression = ("propose_edit", {"path": "test_a.py", "old": "answer = 1",
+                                        "new": "def test_SPEC_B1(): assert answer == 2"})
+        cfg, token, fallback, seen = self._scripted(
+            [edit, regression, ("run_checks", {}), regression, edit], files=("a.py", "test_a.py"))
+        cfg.update(repairRounds=3, task="Correction\n\nSymphony-Spec/1 " + cfg["commit"] +
+                   "\nPRD Right answer\nDesign Show two\nTechnical Return two\n"
+                   "B1 | a.py | test_a.py | Given one When evaluating Then return two")
+
+        def broker(req):
+            body = json.loads(req.content)
+            if body.get("kind") == "checks.start":
+                self.assertEqual(body["state"]["edits"], [regression[1]])
+                return httpx.Response(200, json={"status": "started", "id": "1"})
+            if body.get("kind") == "checks.poll":
+                return httpx.Response(200, json={"status": "done", "report": {"text": "RED recorded. Implement."}})
+            return fallback(req)
+
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"], [regression[1], edit[1]])
+        self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
+        self.assertTrue(any("Keep the tests unchanged" in r for r in seen["replies"]))
+
 if __name__=="__main__":
     unittest.main()
 

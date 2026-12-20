@@ -1,3 +1,4 @@
+import {advanceRef} from "./advance-ref.mjs";
 // Trusted controller only. Never expose this adapter to a worker.
 import {withinReplacementLimits} from "./edits.mjs";
 import {githubReader} from "./provider-adapters.mjs";
@@ -56,33 +57,35 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const fresh=p=>{if(!Number.isSafeInteger(p.expiresAt)||now()>=p.expiresAt-30000)throw fail("delivery_claim_expired");};
  const assertBase=async p=>{if((await get("/git/ref/heads/"+p.baseName)).object?.sha!==p.base)throw fail("delivery_base_changed");};
  const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
- const bodyFor=p=>`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
+ const bodyFor=p=>(p.target?p.target.priorBody+"\n\n## Refinement from "+p.target.head+"\n\nTechnical contract \`"+p.target.contract+"\`\n\n":"")+`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
   (p.validation?receiptBlock(p.validation):"")+"\n\n"+marker(p);
  const checkPlan=p=>{
   if(!p||p.version!==1||p.repo!==repoName||!RUN.test(p.run)||!isTicketId(p.ticketId)||!Number.isSafeInteger(p.revision)||p.revision<1||
     !Number.isSafeInteger(p.claimId)||p.claimId<1||!/^sha256:[0-9a-f]{64}$/.test(p.textHash??"")||!Number.isSafeInteger(p.expiresAt)||
-    !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==branchFor(p.ticketId,p.session,p.title)||
+    !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==(p.target?p.target.branch:branchFor(p.ticketId,p.session,p.title))||
     fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.baseTree??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
-    p.commit.parents?.length!==1||p.commit.parents[0]!==p.base||commitId(p.commit)!==p.head||
+    p.commit.parents?.length!==1||p.commit.parents[0]!==(p.target?.head??p.base)||commitId(p.commit)!==p.head||
     p.body!==bodyFor(p))throw fail("delivery_plan_invalid");
+  if(p.target){
+   const t=p.target;
+   if(!RUN.test(t.run)||t.run===p.run||!Number.isSafeInteger(t.number)||t.number<1||!SHA.test(t.head)||
+    !/^[a-f0-9]{64}$/.test(t.contract)||commitId(t.commit)!==t.head||t.commit.tree!==t.tree||
+    t.session!==p.session||p.branch!==branchFor(t.ticket,t.session,t.title)||t.baseName!==p.baseName||
+    p.branch===p.baseName||typeof t.priorBody!=="string"||Buffer.byteLength(p.body)>60000)
+    throw fail("delivery_plan_invalid");
+  }
   if(p.validation)validateReceipt(p.validation,p);
   if(p.payload){
    if(!Array.isArray(p.payload.blobs)||!Array.isArray(p.payload.trees)||p.payload.blobs.some(b=>typeof b.content!=="string"||blobId(b.content)!==b.sha)||
      p.payload.trees.some(t=>treeId(t.tree)!==t.sha)||p.payload.trees.at(-1)?.sha!==p.tree)throw fail("delivery_plan_invalid");
   }
  };
- const prepare=async({repo,replacements,claim,run,title,session})=>{
-  if(repo?.name!==repoName||!SHA.test(repo.commit)||!isTicketId(claim?.id)||claim.service!==policy().service.id||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||
-    !Number.isSafeInteger(claim.claim_id)||claim.claim_id<1||!/^sha256:[0-9a-f]{64}$/.test(claim.text_hash??"")||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
-  const branch=branchFor(claim.id,session,title),headline=title.split("\n")[0].trim().slice(0,200);
+ const checkedEntries=replacements=>{
   const entries=Object.entries(replacements);
   if(!entries.length||entries.length>allowed.size||!withinReplacementLimits(replacements)||entries.some(([p,v])=>!allowed.has(p)||typeof v!=="string"||v.includes("\0")||!v.isWellFormed()))throw Error("writer scope refused");
-  const plan={version:1,run,repo:repoName,ticketId:claim.id,revision:claim.ready_revision,claimId:claim.claim_id,textHash:claim.text_hash,
-   expiresAt:Date.parse(claim.expires_at),branch,base:repo.commit,title,session,scope};
-  fresh(plan);
-  plan.baseName=(await get("")).default_branch;
-  if(typeof plan.baseName!=="string"||!BRANCH.test(plan.baseName)||plan.baseName.includes(".."))throw Error("invalid default branch");
-  await assertBase(plan);
+  return entries;
+ };
+ const buildTree=async(repo,entries,plan)=>{
   const base=await get("/git/commits/"+repo.commit);
   if(base.sha!==repo.commit||!SHA.test(base.tree?.sha))throw Error("invalid base");
   plan.baseTree=base.tree.sha;
@@ -117,14 +120,28 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
    if(d.path){const parts=d.path.split("/"),name=parts.pop(),parent=dirs.get(parts.join("/"));parent.entries.find(e=>e.path===name).sha=sha;}
   }
   plan.tree=trees.at(-1).sha;
+  return {blobs,trees};
+ };
+ const prepare=async({repo,replacements,claim,run,title,session,target})=>{
+  if(repo?.name!==repoName||!SHA.test(repo.commit)||!isTicketId(claim?.id)||claim.service!==policy().service.id||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||
+    !Number.isSafeInteger(claim.claim_id)||claim.claim_id<1||!/^sha256:[0-9a-f]{64}$/.test(claim.text_hash??"")||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
+  const entries=checkedEntries(replacements);
+  const branch=target?.branch??branchFor(claim.id,session,title),headline=title.split("\n")[0].trim().slice(0,200);
+  const plan={version:1,run,repo:repoName,ticketId:claim.id,revision:claim.ready_revision,claimId:claim.claim_id,textHash:claim.text_hash,
+   expiresAt:Date.parse(claim.expires_at),branch,base:repo.commit,title,session,scope,...(target?{target}:{})};
+  fresh(plan);
+  plan.baseName=(await get("")).default_branch;
+  if(typeof plan.baseName!=="string"||!BRANCH.test(plan.baseName)||plan.baseName.includes(".."))throw Error("invalid default branch");
+  await assertBase(plan);
+  plan.payload=await buildTree(repo,entries,plan);
   // One stamp per run, so preparing the same edits again (the in-run checks, then delivery) gives the same commit and the
   // same validation receipt still describes it.
   if(!stamps.has(run)){if(stamps.size>=64)stamps.clear();stamps.set(run,new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z"));}
   const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:stamps.get(run)};
-  plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[repo.commit],author:person,committer:person};
+  plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[target?.head??repo.commit],author:person,committer:person};
   plan.head=commitId(plan.commit);
   plan.body=bodyFor(plan);
-  plan.payload={blobs,trees};checkPlan(plan);return plan;
+  checkPlan(plan);return plan;
  };
  const verifyPR=(p,pr)=>{
   if(pr?.state!=="open"||!Number.isSafeInteger(pr.number)||pr.number<1||pr.html_url!==ROOT.replace("api.github.com/repos/","github.com/")+"/pull/"+pr.number||
@@ -139,18 +156,56 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   if(!Number.isSafeInteger(list[0].number)||list[0].number<1)throw fail("delivery_pr_mismatch");
   return verifyPR(p,await get("/pulls/"+list[0].number));
  };
+ const draft=async(p,head,bodies)=>{
+  const t=p.target;
+  if((await get("")).default_branch!==p.baseName)throw fail("delivery_base_changed");
+  await assertBase(p);
+  const pr=await get("/pulls/"+t.number);
+  if(pr.number!==t.number||pr.draft!==true||!bodies.includes(pr.body))throw fail("delivery_pr_mismatch");
+  verifyPR({...p,head,body:pr.body},pr);
+  const ref=await get("/git/ref/heads/"+p.branch);
+  if(ref.ref!=="refs/heads/"+p.branch||ref.object?.sha!==head)throw fail("delivery_branch_mismatch");
+  return pr;
+ };
+ const upload=async p=>{
+  for(const b of p.payload.blobs){fresh(p);if((await post("/git/blobs",{content:b.content,encoding:"utf-8"})).sha!==b.sha)throw fail("delivery_object_mismatch");}
+  for(const t of p.payload.trees){fresh(p);if((await post("/git/trees",{tree:t.tree})).sha!==t.sha)throw fail("delivery_object_mismatch");}
+  fresh(p);
+  if((await post("/git/commits",p.commit)).sha!==p.head)throw fail("delivery_object_mismatch");
+ };
+ const refine=async(p,journal,allowCreate)=>{
+  const t=p.target;
+  const current=await get("/git/ref/heads/"+p.branch);
+  if(current.object?.sha!==p.head){
+   if(!allowCreate||!p.payload||p.prAttempted)throw fail("delivery_branch_mismatch");
+   await draft(p,t.head,[t.priorBody]);
+   await upload(p);
+   await draft(p,t.head,[t.priorBody]);
+   fresh(p);
+   if(await journal.attempt()!==true)throw fail("delivery_pr_unknown");
+   fresh(p);
+   try{await advanceRef(p,token,fetcher);}catch{/* reconcile by exact identity below */}
+  }
+  const c=await get("/git/commits/"+p.head);
+  if(c.sha!==p.head||c.tree?.sha!==p.tree||c.parents?.length!==1||c.parents[0].sha!==t.head)throw fail("delivery_commit_mismatch");
+  const pr=await draft(p,p.head,[t.priorBody,p.body]);
+  if(pr.body!==p.body){
+   if(!allowCreate)throw fail("delivery_pr_mismatch");
+   fresh(p);
+   await request("PATCH","/pulls/"+t.number,{body:p.body});
+  }
+  return (await draft(p,p.head,[p.body])).html_url;
+ };
  const deliver=async(p,journal,{allowCreate=false}={})=>{
   checkPlan(p);validateReceipt(p.validation,p);if(typeof journal?.attempt!=="function")throw fail("delivery_journal_required");
   await assertBase(p);
+  if(p.target)return refine(p,journal,allowCreate);
   const path="/git/ref/heads/"+p.branch;
   let ref=await maybe(path);
   if(!ref){
    if(!allowCreate||!p.payload||p.prAttempted)throw fail("delivery_branch_missing");
    fresh(p);
-   for(const b of p.payload.blobs){fresh(p);if((await post("/git/blobs",{content:b.content,encoding:"utf-8"})).sha!==b.sha)throw fail("delivery_object_mismatch");}
-   for(const t of p.payload.trees){fresh(p);if((await post("/git/trees",{tree:t.tree})).sha!==t.sha)throw fail("delivery_object_mismatch");}
-   fresh(p);
-   if((await post("/git/commits",p.commit)).sha!==p.head)throw fail("delivery_object_mismatch");
+   await upload(p);
    fresh(p);await assertBase(p);
    try{await post("/git/refs",{ref:"refs/heads/"+p.branch,sha:p.head});}
    catch(e){ref=await maybe(path);if(!ref)throw e;}
@@ -183,6 +238,15 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   const candidate={...plan,validation:args.validation};candidate.body=bodyFor(candidate);
   const p=await args.journal.save(candidate);
   return deliver(p,args.journal,{allowCreate:true});
+ };
+ write.verifyParent=async(target,repo,replacements)=>{
+  if(repo.name!==repoName||commitId(target.commit)!==target.head)throw fail("delivery_plan_invalid");
+  const p={target,base:repo.commit,branch:target.branch,baseName:target.baseName};
+  await draft(p,target.head,[target.priorBody]);
+  if(replacements){
+   await buildTree(repo,checkedEntries(replacements),p);
+   if(p.tree!==target.tree)throw fail("delivery_parent_mismatch");
+  }
  };
  write.prepare=prepare;write.recover=deliver;return write;
 }

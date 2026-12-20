@@ -109,6 +109,19 @@ export function createProposalJournal(db,masterKey){
    return {parent:old.run.name,head:saved.head,state:saved.state};
   }catch{return undefined;}
  }
+ // Separate, explicit route for a freshly approved contract. An ordinary
+ // retry can never inherit a submitted run.
+ function delivered(name,scope,now){
+  if(!key)fail();
+  const run=db.prepare("SELECT * FROM runs WHERE name=?").get(name);
+  const receipt=db.prepare("SELECT state FROM deliveries WHERE run_name=?").get(name);
+  if(run?.state!=="stopped"||receipt?.state!=="submitted"||
+    db.prepare("SELECT revoked FROM broker_grants WHERE run_name=?").get(name)?.revoked!==1)fail();
+  const saved=read(name,now);
+  if(saved.seed.scopeHash!==fileScopeHash(scope)||saved.seed.base!==run.commit_sha||
+     saved.seed.ticketId!==run.ticket_id||saved.seed.revision!==run.revision)fail();
+  return {parent:name,head:saved.head,state:saved.state,dropped:0};
+ }
  function start(name,scope,seed,now){
   if(!key)return false;
   const b=currentBinding(db,name,scope,now,["running"]);if(!b)return false;
@@ -116,7 +129,9 @@ export function createProposalJournal(db,masterKey){
   const approved={files:[...scope.files].sort(),newFiles:[...scope.newFiles].sort(),...(scope.readMode===undefined?{}:{readMode:scope.readMode})};
   const state=checkedState(seed?.state??empty(),approved);
   if(seed){
-   const old=previous(name,scope,now);
+   const target=JSON.parse(b.pre.evidence).target;
+   const old=target?delivered(target.run,scope,now):previous(name,scope,now);
+   if(target&&(seed.dropped!==0||JSON.stringify(state)!==JSON.stringify(checkedState(old.state,scope))))fail();
    if(!old||old.parent!==seed.parent||old.head!==seed.head||!int(seed.dropped))fail();
   }
   const data=encode({version:1,run:name,createdAt:now,ticketId:b.run.ticket_id,revision:b.run.revision,textHash:b.pre.text_hash,
@@ -161,5 +176,5 @@ export function createProposalJournal(db,masterKey){
   if(marker.seq!==saved.seq||marker.head!==saved.head)fail();
   return saved.state;
  }
- return Object.freeze({previous,start,active,finish,prune});
+ return Object.freeze({previous,delivered,start,active,finish,prune});
 }

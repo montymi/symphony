@@ -11,11 +11,12 @@ export function createRepairChecks({now=Date.now,rounds=MAX_ROUNDS,minRemainingM
  return {
   rounds,
   // `check(state,round)` is the controller's own closure; `deadline` is the claim's expiry in ms.
-  register(run,{check,deadline}){
+  register(run,{check,deadline,permits}){
    if(typeof run!=="string"||typeof check!=="function"||!Number.isSafeInteger(deadline))throw Error("invalid repair registration");
-   runs.set(run,{check,deadline,round:0,current:undefined});
+   runs.set(run,{check,deadline,permits,round:0,current:undefined});
   },
   unregister(run){runs.delete(run);},
+  permits(run,path){return runs.get(run)?.permits?.(path)??true;},
   active(run){return runs.has(run);},
   start(run,state){
    const r=runs.get(run);

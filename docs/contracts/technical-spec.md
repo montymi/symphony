@@ -1,0 +1,35 @@
+# Technical contracts and draft PR refinements
+
+## Authoring
+
+For each new production dispatch, put the contract in the ticket description. The title and complete description are bound to the owner-approved revision and the signed admission. Use one line per field. Write the product requirement first, then the interaction design, then the technical decision. Give each observable behavior a stable ID, a source path, a test path and a Given/When/Then scenario. Use new IDs for refinements. Keep the definition within Sesh's sentence limit.
+
+```text
+Symphony-Spec/1 <40-hex main SHA>
+PRD Owners can correct mistakes without losing a concurrent edit.
+Design Preserve the draft and offer an explicit reload when a conflict occurs.
+Technical Compare the submitted revision with the locked row before saving.
+B1 | app/edit.py | tests/test_edit.py | Given a stale draft When the owner saves Then refuse the write and preserve the newer text
+```
+
+For a refinement, replace the first line with the following form. Use the **latest submitted run** on the draft, its PR number and its exact head.
+
+```text
+Symphony-Spec/1 <40-hex main SHA> sesh-<64 hex digits> <PR number> <40-hex PR head>
+```
+
+1. Consult Ariadne for the target repository. Review the current snapshot, focused file, neighbors, connections and decisions. Verify the file at the signed base. A missing or stale graph blocks execution. The focus must be an existing signed file. Only the signed write scope can supply behavior paths.
+2. For a refinement, create a separate open ticket in the same session. Preserve the original ticket in review. Read the parent requirements and describe the changes and regressions. A comment cannot steer a worker.
+3. Check the full draft, then obtain fresh owner approval and Charon admission for the new revision. Use exactly the previous scope, including new-file classifications and read mode. The controller verifies the same owner and issuer, session, submitted PR, base, scope, receipt and entire review lineage. It replays the encrypted proposal against main and compares the resulting tree with the recorded PR tree before claiming. Missing or expired journals (14 days), changed main, or a changed PR require review. There is no fallback to an empty branch.
+4. The controller uses one new claim and the standard sandbox and validation gates. New dispatches without a contract stop before consuming admission. Recovery of an existing delivery continues to use its original durable intent.
+
+## Evidence and acceptance
+
+- Write only mapped regressions first. Use names such as `test_SPEC_B1` for Django or a Jest title containing `SPEC_B1`. Each mapped assertion failure must be visible in the bounded output of a candidate test suite after a passing baseline. A matching failure in a test-only round allows another configured suite to run. The failed receipt remains ineligible for delivery.
+- Once all failures are observed, preserve the exact tests and implement the fixes in mapped sources. Both the proposal journal and final file comparison enforce the phase boundaries. All configured checks must pass on the pinned base and exact candidate and the sandbox must stop. The viewer links source and test paths, failure observations, graph and contract digests, receipts and parent identity without copying ticket prose.
+- The new commit has the old PR head as its sole parent. Only the original same-repository open draft can advance. Git receive-pack compares the previous object ID atomically, including against rewinds. After an uncertain push the controller checks the exact ref, commit and PR before updating the receipt. It preserves the old PR body and appends new evidence. A lost attempt with an unconfirmed head retains the lock for reconciliation. No force push, automatic merge or reviewer approval.
+- A reviewer must still inspect the actual assertions, check for skipped tests, compare the head with each requirement and assess any additional environment coverage. A suite receipt cannot certify product behavior. A change to the approved text requires another approval. A changed head requires fresh validation and review.
+
+## Local verification
+
+Run `node --test contract*.test.mjs refinement.test.mjs delivery-recovery.test.mjs validation-seam.test.mjs` and `python -m unittest test_agent_loop` in `deploy/worker` with the pinned dependencies. The tests use synthetic provider responses, a private SQLite journal and a real local Git receiver. Verify production GitHub transport and service permissions on an approved draft before relying on them.

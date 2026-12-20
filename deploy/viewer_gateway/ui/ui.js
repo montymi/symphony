@@ -421,6 +421,29 @@
     if (!matrix) {
       parity.append(el("p", "qa-muted", "Criterion-to-test mapping not recorded. Functional parity and edge-case coverage remain unverified."));
     } else {
+      const contract = matrix.contract;
+      if (contract) {
+        parity.append(el("h4", "", "PRD → Design spec → Technical contract"),
+          el("p", "qa-muted", (contract.pr ? "PR #" + contract.pr + " · parent " + contract.head.slice(0, 12) + " · " : "") +
+            "Ariadne at " + contract.base.slice(0, 12) + " · " + contract.cases.length + " behaviors"),
+          el("p", "", "Test-only round " + contract.round + " reproduced the failures. The final suite passed with the same tests."));
+        for (const [index,item] of contract.cases.entries()) {
+          const line = el("div", "qa-criterion");
+          line.append(el("strong", "", item.id + " · L" + (5 + index) +
+            (item.failed ? " · failure observed" + (item.check ? " in " + item.check : "") : " · test mapped, failure unconfirmed")),
+            el("div", "qa-muted", matrix.files[item.source].path + " → " + matrix.files[item.test].path));
+          parity.append(line);
+        }
+        const chain = el("details", "qa-binding");
+        chain.append(el("summary", "", "Contract and evidence identifiers"));
+        for (const [key,label] of [["spec","Technical contract"],["parent","Parent run"],["graph","Ariadne evidence"],["red","Failing receipt"],["tests","Regression tests"],["green","Passing receipt"]]) {
+          if (!contract[key]) continue;
+          const line = el("div", "qa-hash");
+          line.append(el("span", "", label),el("code", "", contract[key]));
+          chain.append(line);
+        }
+        parity.append(chain);
+      }
       const links = (reviews || []).flatMap(r => r.links.map(link => ({...link, review: r.id})));
       const details = el("details", "qa-matrix");
       details.open = $("quality").querySelector(".qa-matrix")?.open ?? (matrix.criteria.length <= 5);

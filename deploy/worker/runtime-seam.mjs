@@ -70,6 +70,7 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
      if(!existing.has(path))throw Error("read outside admitted scope");
      return reader({kind:"repo.read",repo:scope.repo.name,commit:scope.repo.commit,path});
     },
+    verifyParent:write.verifyParent,
     preparePR:async args=>{
      if(args?.repo?.name!==scope.repo.name||args.repo.commit!==scope.repo.commit)throw Error("write outside admitted scope");
      return write.prepare(args);

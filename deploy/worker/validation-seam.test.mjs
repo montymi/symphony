@@ -291,3 +291,18 @@ test("changing the environment after startup cannot redirect preflight to a diff
  assert.equal(r.passed,true);
  assert.equal(sb.log.created.projectId,good.SYMPHONY_VALIDATION_VERCEL_PROJECT_ID);
 });
+
+test("a red-only run keeps the recorded failure and continues to another approved suite",async()=>{
+ const candidate={...TEST_POLICY_DOC.profiles.default.checks[1],name:"second-suite"};
+ await withPolicy(doc=>doc.profiles.default.checks.push(candidate),async()=>{
+  let calls=0;
+  const sb=fakeSandbox({result:(cmd,a)=>{
+   if(cmd==="python3"&&a[0]==="manage.py"&&++calls===3)
+    return {exitCode:1,stdout:async()=>"FAIL: test_SPEC_B1\nAssertionError",stderr:async()=>""};
+  }});
+  const r=await seamFor(sb).validate({...args,continueRed:f=>f.output.includes("SPEC_B1")});
+  assert.equal(r.checks.at(-2).outcome,"failed");
+  assert.equal(r.checks.at(-1).outcome,"passed");
+  assert.throws(()=>validateReceipt(r,args.plan),{code:"validation_check_failed"});
+ });
+});

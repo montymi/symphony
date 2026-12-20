@@ -1,3 +1,4 @@
+import {resolveParent} from "./contract.mjs";
 // Trusted controller only. A run is "stopping" when its sandbox was told to stop and the controller died, or the
 // provider's stop failed, before the run was marked "stopped". Nothing else ever finishes that, and one such run blocks
 // every later dispatch. Runs live inside one controller process, so a run that is not "stopped" when the process
@@ -118,6 +119,13 @@ export async function reconcileDelivery({store,client,runtime,owner,log=console.
  const claim={service:policy().service.id,id:lock.ticket_id,claim_id:run.claim_id,ready_revision:lock.revision,
   text_hash:preclaim.text_hash,nonce:preclaim.nonce,expires_at:new Date(run.expires_at).toISOString()};
  try{
+  const approval=JSON.parse(preclaim.evidence);
+  if(approval.target||p.target){
+   const parent=await resolveParent({store,spec:{parent:approval.target,id:approval.contract},
+    binding:{ticketId:p.ticketId,session:p.session},repo:{name:p.repo,commit:p.base},scope:p.scope,
+    subject:approval.subject,readParent:id=>client.readTicket(id)});
+   if(JSON.stringify(p.target)!==JSON.stringify(parent.target))return result(false,"delivery_binding_mismatch");
+  }
   // A review ticket can only confirm an existing PR/submit. It never authorizes creation.
   const pr=await runtime.recoverDelivery(p,{attempt:()=>store.beginPRAttempt(run.name)},
    {allowCreate:ticket.status==="doing"&&delivery.state==="writing"});

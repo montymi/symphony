@@ -1,3 +1,4 @@
+import {testCycle} from "./contract.mjs";
 // Trusted controller. All injected operations are privileged; no worker chooses them.
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {githubReader,githubDiscovery,subconsciousInference} from "./provider-adapters.mjs";
@@ -9,7 +10,7 @@ import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
-export async function executeApproved({store,claim,repo,session,task,approvedText,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
+export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -21,12 +22,15 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  const owner=architecture===undefined?undefined:{issuer:policy().connect.issuer,subject:architecture.subject};
  // The in-run repair loop needs the checks, the pinned source and a place to register; without any of them the run is as before.
  const repairing=typeof validate==="function"&&typeof preparePR==="function"&&typeof readSource==="function"&&store.repairChecks!==undefined;
+ if(contract&&!repairing)throw Error("contract checks unavailable");
+ const cycle=contract&&testCycle(contract,initial);
+ const target=parent?.target;
  let lastGood;
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
  const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
  // Optional QA observations never change claim, delivery or validator authority.
  try{if(approvedText)store.quality?.capture(plan.name,approvedText,scope);}catch{}
- const restored=store.restoreCandidate?.(plan.name,scope);
+ const restored=!contract&&store.restoreCandidate?.(plan.name,scope);
  let replacements;
  if(restored){
   replacements=restored.replacements;
@@ -38,7 +42,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,check:async(state,round)=>{
+     if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,permits:cycle?.permits,check:async(state,round)=>{
        // A later attempt supersedes the previous result, even on the same commit.
        // Clear it before the first await, including for aborted or incomplete rounds.
        lastGood=undefined;
@@ -58,13 +62,24 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
            originals[path]=await readSource(path);
          }
          const candidate=applyEdits({edits:state.edits,newFiles:state.newFiles??{},files,addable:newFiles,originals});
-         const prepared=await preparePR({repo,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
-         let failure;
-         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>{failure??=o;}});
+         if(cycle){
+          try{cycle.check(candidate);}
+          catch{return {passed:false,text:cycle.ready?"Keep the exact regression tests and change only contracted sources.":"Propose only the mapped tests, each with its SPEC_B number, before implementation."};}
+         }
+         const prepared=await preparePR({repo,target,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
+         const failures=[];
+         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>failures.push(o),
+          ...(cycle&&!cycle.ready?{continueRed:cycle.mapped}:{})});
+         const [failure]=failures;
          validateReceipt(receipt,prepared,{requirePassed:false});
-         // The round's receipt is evidence for the viewer (content-free, like the final one); recording it never changes the round.
+         // The viewer and contract use only the content-free receipt.
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
+         if(cycle&&!cycle.ready){
+          const accepted=cycle.red(candidate,receipt,failures);
+          const report=say({passed:false,...(bad?{failed:{...bad,output:failure?.output}}:{})});
+          return {passed:false,text:(accepted?"RED recorded. Preserve the test files exactly. Now implement the contracted fixes.":"RED missing. Reproduce a named assertion failure for every mapped behavior on the candidate. Do not implement yet.")+"\n"+report.text};
+         }
          if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
            output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
          // Use the delivery guard before reporting success or caching the round.
@@ -75,13 +90,13 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          return say({passed:false});
        }
      }});
-     const previous=store.previousProposal?.(plan.name,scope);
-     let seed;
+     const previous=!contract&&store.previousProposal?.(plan.name,scope);
      if(previous&&typeof readSource==="function"){
       const rebased=await rebaseProposal(previous.state,scope,readSource);
       seed={...rebased,parent:previous.parent,head:previous.head};
      }
      streaming=store.startProposalJournal?.(plan.name,scope,seed)===true;
+     if(parent&&!streaming)throw Error("parent proposal unavailable");
      if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped});}catch{}
      return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
@@ -110,13 +125,14 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  }
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
- const deliveryArgs={repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
+ const proof=cycle?.finish(replacements);
+ const deliveryArgs={repo,target,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
  const prepared=await preparePR(deliveryArgs);
  if(restored&&(prepared.tree!==restored.tree||prepared.baseTree!==restored.baseTree))throw Error("restored candidate tree mismatch");
  // Optional preservation occurs only after the worker is stopped and its exact
  // Git candidate is prepared, but before validation. No checkpoint adds authority.
  try{
-  const id=restored?undefined:store.saveCandidateCheckpoint?.(plan.name,prepared,replacements);
+  const id=restored||contract?undefined:store.saveCandidateCheckpoint?.(plan.name,prepared,replacements);
   if(id)store.recordTrace?.(plan.name,"checkpoint.saved",{id,kind:"candidate-only"});
  }catch{
   // A disabled/unavailable checkpoint cannot substitute for independent validation
@@ -126,6 +142,11 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  // A passing round on exactly this commit already is the independent validation of it; anything else is validated now.
  const validation=lastGood&&lastGood.head===prepared.head?lastGood.validation:await validate({repo,replacements,claim,plan:prepared});
  store.saveValidationReceipt(plan.name,prepared,validation);
+ if(contract){
+  validateReceipt(validation,prepared);
+  store.quality.contract(plan.name,contract,proof,validation);
+  if(parent)await parent.verify();
+ }
  try{store.quality?.candidate(plan.name,prepared,replacements,validation);}catch{}
  store.requireValidationReceipt(plan.name,{...prepared,validation});
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");

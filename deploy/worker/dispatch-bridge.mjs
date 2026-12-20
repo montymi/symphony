@@ -29,7 +29,7 @@ export function validatePayload(p){
  return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
-export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve()}){
+export function createDispatcher({store,client,seams,requireContract=false,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve()}){
  const resolved=resolveSeams(seams);
  let checking=false,active=false,recovery;
  const reconcile=()=>{
@@ -56,8 +56,8 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    const binding=approvedTicket(live,{recover:recovered});
    const scope=await resolved.scope.resolve(binding);
    const runtime=await resolved.runtime.build(scope);
-   const result=await dispatch({...runtime,store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,...(scope.readMode===undefined?{}:{readMode:scope.readMode}),
-    readTicket:read,admit:resolved.admission.admit,preflight:resolved.validation.preflight,validate:resolved.validation.validate,
+   const result=await dispatch({...runtime,store,requireContract,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,...(scope.readMode===undefined?{}:{readMode:scope.readMode}),
+    readTicket:read,readParent:id=>client.readTicket(id),admit:resolved.admission.admit,preflight:resolved.validation.preflight,validate:resolved.validation.validate,
     claimTicket:async b=>{
      try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
      catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}

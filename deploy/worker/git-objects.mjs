@@ -17,7 +17,7 @@ export function treeId(entries){
   Buffer.from(`${e.mode.replace(/^0/,'')} ${e.path}\0`),Buffer.from(e.sha,'hex')]);
  return object('tree',Buffer.concat(chunks));
 }
-export function commitId(payload){
+export function commitBytes(payload){
  if(!SHA.test(payload.tree)||payload.parents?.length!==1||!SHA.test(payload.parents[0]))throw Error('invalid Git commit');
  const who=person=>{
   if(!person||typeof person.name!=='string'||typeof person.email!=='string'||/[\r\n<>\0]/.test(person.name+person.email)||
@@ -27,5 +27,8 @@ export function commitId(payload){
   return `${person.name} <${person.email}> ${epoch} +0000`;
  };
  if(typeof payload.message!=='string'||!payload.message.endsWith('\n')||!payload.message.isWellFormed())throw Error('invalid Git message');
- return object('commit',Buffer.from(`tree ${payload.tree}\nparent ${payload.parents[0]}\nauthor ${who(payload.author)}\ncommitter ${who(payload.committer)}\n\n${payload.message}`));
+ return Buffer.from(`tree ${payload.tree}\nparent ${payload.parents[0]}\nauthor ${who(payload.author)}\ncommitter ${who(payload.committer)}\n\n${payload.message}`);
+}
+export function commitId(payload){
+ return object("commit",commitBytes(payload));
 }

@@ -1,0 +1,94 @@
+import "./use-test-policy.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {githubWriter} from "./github-writer.mjs";
+import {gitMock,commit,memoryJournal} from "./test-support/github.mjs";
+import {validatedWrite,passingReceipt} from "./test-support/validation.mjs";
+async function setup(){
+ const git=gitMock(),repo={name:"montymi/sesh",commit};
+ const args={repo,session:"Sesh",title:"Edit",run:"sesh-"+"a".repeat(64),claim:{id:30,service:"symphony",claim_id:3,ready_revision:19,
+  text_hash:"sha256:"+"c".repeat(64),expires_at:new Date(Date.now()+600000).toISOString()},replacements:{"a.py":"x=2\n"},journal:memoryJournal()};
+ const adapter=githubWriter({repo:repo.name,files:["a.py"],token:"write",readToken:"read",fetcher:async(url,opts)=>{
+  if(url.endsWith("/git-receive-pack")){
+   const [old,head,ref]=opts.body.subarray(4).toString().split("\0")[0].split(" ");
+   const branch=ref.slice(11);
+   assert.equal(ref,"refs/heads/"+git.prs[0].head.ref);
+   assert.equal(git.commits.get(head).parents[0].sha,old);
+   assert.equal(git.refs.get(branch),old);
+   git.refs.set(branch,head);git.prs[0].head.sha=head;
+   throw Error("ack lost");
+  }
+  if(opts.method==="PATCH"&&url.endsWith("/pulls/7")){
+   Object.assign(git.prs[0],JSON.parse(opts.body));return Response.json(git.prs[0]);
+  }
+  return git.fetcher(url,opts);
+ }});
+ const url=await validatedWrite(adapter,args);
+ const p=args.journal.plan;
+ const target={run:p.run,number:7,head:p.head,branch:p.branch,baseName:p.baseName,ticket:p.ticketId,revision:p.revision,
+  title:p.title,session:p.session,tree:p.tree,commit:p.commit,priorBody:p.body,contract:"c".repeat(64)};
+ const child={...args,claim:{...args.claim,id:31,claim_id:4,ready_revision:1},title:"Refine",run:"sesh-"+"d".repeat(64),
+  target,replacements:{"a.py":"x=3\n"},journal:memoryJournal()};
+ return {adapter,p,child,url,git};
+}
+test("a validated child advances only the submitted draft, even on lost acknowledgement and replay",async()=>{
+ const {adapter,p,child,url,git}=await setup();
+ const prepared=await adapter.prepare(child);
+ assert.deepEqual(prepared.commit.parents,[p.head]);
+ assert.equal(prepared.base,commit);
+ assert.equal(prepared.branch,p.branch);
+ await assert.rejects(adapter({...child,prepared,validation:passingReceipt(p)}));
+ assert.equal(await validatedWrite(adapter,child),url);
+ assert.equal(await adapter.recover(child.journal.plan,child.journal),url);
+ assert.equal(git.prs.length,1);assert.equal(git.prs[0].head.sha,prepared.head);
+ assert.ok(git.prs[0].body.includes(p.body)&&git.prs[0].body.includes(prepared.head));
+ assert.equal(git.calls.filter(c=>c.method==="POST"&&c.path==="/git/refs").length,1);
+});
+test("stale, closed, non-draft, fork, edited body or missing ref cannot redirect delivery",async()=>{
+ for(const change of [(g,p)=>p.head.sha=commit,(g,p)=>p.state="closed",(g,p)=>p.draft=false,
+  (g,p)=>p.head.repo.full_name="other/sesh",(g,p)=>p.body+="owner edit",(g,p)=>g.refs.delete(p.head.ref),
+  (g,p)=>g.refs.set("main","f".repeat(40))]){
+  const {git,adapter,child}=await setup();
+  const prepared=await adapter.prepare(child);
+  change(git,git.prs[0]);
+  const count=git.calls.length;
+  await assert.rejects(adapter({...child,prepared,validation:passingReceipt(prepared)}));
+  assert.ok(git.calls.slice(count).every(c=>c.method==="GET"));
+ }
+});
+
+import {advanceRef} from "./advance-ref.mjs";
+import {commitId,commitBytes} from "./git-objects.mjs";
+import {spawnSync} from "node:child_process";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+test("real Git accepts the exact child but atomically refuses an intervening rewind",async t=>{
+ const cwd=mkdtempSync(join(tmpdir(),"symphony-ref-"));
+ t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+ const git=(args,input)=>{
+  const p=spawnSync("git",args,{cwd,input,encoding:"utf8"});
+  assert.equal(p.status,0,p.stderr);return p.stdout.trim();
+ };
+ git(["init","--bare","--quiet"]);
+ const tree=git(["mktree"],"");
+ const prev=git(["-c","user.name=bot","-c","user.email=bot@example.test","commit-tree",tree],"base\n");
+ const person={name:"bot",email:"bot@example.test",date:"2026-12-20T12:00:00Z"};
+ const make=(parent,message)=>({tree,parents:[parent],author:person,committer:person,message});
+ const write=c=>git(["hash-object","-w","-t","commit","--stdin"],commitBytes(c));
+ const old=write(make(prev,"parent\n")),child=make(old,"child\n");
+ const branch="montymi/sesh/30/edit",ref="refs/heads/"+branch;
+ const plan={repo:"montymi/sesh",branch,baseName:"main",target:{head:old},commit:child,head:write(child)};
+ assert.equal(plan.head,commitId(child));
+ const send=async(url,opts)=>{
+  assert.equal(url,"https://github.com/montymi/sesh.git/git-receive-pack");
+  const out=git(["receive-pack","--stateless-rpc","."],opts.body);
+  return new Response(out);
+ };
+ git(["update-ref",ref,old]);
+ await advanceRef(plan,"test",send);
+ assert.equal(git(["rev-parse",ref]),plan.head);
+ git(["update-ref",ref,prev]);
+ await advanceRef(plan,"test",send);
+ assert.equal(git(["rev-parse",ref]),prev);
+});
