@@ -158,6 +158,21 @@ TRANSPORT_ERRORS = ("ConnectError", "ReadTimeout", "ConnectTimeout", "APIConnect
                     "CloseError", "NetworkError", "ProxyError")
 
 
+READ_KINDS = ("repo.read", "repo.list")
+# What the broker answers when it cannot give a path: the file is not at the pinned commit, or discovery will not allow it
+# (the broker reports any failed read as 502).
+UNREADABLE = (403, 404, 502)
+
+
+def unreadable(kind, path, error):
+    """A ToolError for a read the broker could not satisfy, or None for any other failure. A wrong guess at a file name is the
+    agent's mistake, not a broken run, so it becomes a refusal the agent can read and recover from."""
+    if kind in READ_KINDS and _status(error) in UNREADABLE:
+        return ToolError("unreadable path; %s cannot be read at the pinned commit. It may not exist, or discovery may not allow "
+                         "it. Use list_source to see the exact names, starting from ." % str(path)[:200])
+    return None
+
+
 def failure_name(error):
     """The class name of the error that decided the exit code, or "" when none did. A class name is a fixed label with
     no message text in it, so it can be reported without risking a credential."""
@@ -413,7 +428,13 @@ def run(config, token, *, transport=None, verify=True):
                     if attempt == OPERATION_RETRIES:
                         raise
                     time.sleep(1 + 2 * attempt)
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                refusal = unreadable(kind, path, error)
+                if refusal is None:
+                    raise
+                raise refusal from error
             result = response.json()["result"]
             if not isinstance(result, str) or len(result.encode()) > MAX_SOURCE:
                 raise ToolError("invalid source response")
