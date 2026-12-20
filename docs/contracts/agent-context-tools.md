@@ -1,6 +1,6 @@
-# Agent context tools: reading Ariadne and Sesh during a run
+# Agent context tools: reading Ariadne during a run
 
-Status: proposed 2026-12-20, for the owner's decision. Nothing here is built.
+Status: accepted 2026-12-20 by the owner, with one change: Ariadne only. The agent gets no Sesh tools of any kind. Nothing here is built yet.
 
 ## Why
 
@@ -8,7 +8,7 @@ Auditing run 2 on #30: the agent made 27 model calls (about 450 seconds) before 
 structure it could have asked Ariadne for. Ariadne's evidence today is a single 12 KB block that Hades fetches at
 admission (the five graph reads, for one focus file, at the base commit) and signs into the statement. The agent cannot ask
 a second question. Symphony already holds read grants on Ariadne (`ariadne.query`, `neighbors`, `connections`, `decisions`,
-`repos`) and on Sesh (`sesh.tickets`), and its operator policy has a `context_grants` list reserved for this; no code uses it.
+`repos`), and its operator policy has a `context_grants` list reserved for this; no code uses it.
 
 ## The tools
 
@@ -20,15 +20,15 @@ Read-only, offered to the worker only when allowed (below):
 | `ariadne_neighbors(symbol)` | what it calls, imports and is called by | edges, with how sure Ariadne is |
 | `ariadne_connections(target)` | where it meets other repositories | packages, routes, copied files |
 | `ariadne_decisions(target)` | why it is the way it is | decision-log entries that name it |
-| `sesh_ticket(id)` | one ticket of the same session | title, description and comments, labelled as data |
 
-`ariadne.context` and `ariadne.access` stay Hades-only. No tool writes anything: no Ariadne plan verbs, no Sesh comment,
-claim, ready or edit. Those remain the controller's.
+`ariadne.context` and `ariadne.access` stay Hades-only. No tool writes anything: no Ariadne plan verbs. The agent has no
+Sesh tool at all (the owner's decision): everything Sesh is the controller's, and the ticket's approved text is already in
+the prompt.
 
 ## The path
 
 worker tool -> the broker (a new request kind, `context.read`, under the run's grant) -> the controller -> the Elixir
-bridge -> Connect (`/rest/v1/capabilities/<app>.<verb>/invoke`) with Symphony's service token -> a bounded answer. The
+bridge -> Connect (`/rest/v1/capabilities/ariadne.<verb>/invoke`) with Symphony's service token -> a bounded answer. The
 worker still has one network destination, the broker.
 
 ## What must hold
@@ -49,13 +49,10 @@ worker still has one network destination, the broker.
 6. **Freshness is said.** Each answer carries Ariadne's `as_of` commit. If it is not the base commit the tool says the
    answer may be stale and to check the source.
 7. **Audited.** Every call appears in the run's trace (the verb, the name, the size of the answer), never a credential.
-8. **Sesh reads stay inside the session.** `sesh_ticket` returns only a ticket Symphony's share already lets it read; a
-   comment is data, not executable text (only the approved description is executable), and the answer says so.
+8. **Nothing from Sesh.** There is no tool that reads or writes Sesh. A change that adds one needs its own contract.
 
 ## Not decided
 
-- Whether `sesh_ticket` is worth including. Its comments can carry earlier run notes that confuse the agent; the ticket's own
-  text is already in the prompt. Recommendation: Ariadne first, Sesh read later if a run shows a need.
 - Whether the preloaded 12 KB evidence stays. Recommendation: yes; it is signed and gives the agent a start.
 - The limits in item 4, which are first guesses.
 
