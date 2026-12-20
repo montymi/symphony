@@ -288,7 +288,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
   };
   const callRow=(run,id)=>db.prepare("SELECT * FROM model_calls WHERE run_name=? AND request_id=?").get(run,id);
   const callBytes=run=>db.prepare("SELECT coalesce(sum(coalesce(length(cast(request AS BLOB)),0)+coalesce(length(cast(result AS BLOB)),0)),0) AS n FROM model_calls WHERE run_name=?").get(run).n;
-  const modelGrant=(token,runName,now)=>{
+  const liveGrant=(token,runName,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!Number.isSafeInteger(now))throw Error("broker denied");
     const run=get(runName),grant=db.prepare("SELECT * FROM broker_grants WHERE run_name=?").get(runName);
     if(!run||!grant||grant.revoked||run.state!=="running"||now<run.updated_at||now>=run.expires_at-30000||
@@ -298,7 +298,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
   return {
     registerModelCall(token,request,now=Date.now()) {
       return transaction(()=>{
-        const {run,grant}=modelGrant(token,request?.runId,now);
+        const {run,grant}=liveGrant(token,request?.runId,now);
         db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='call_expired' WHERE deadline<=? AND (request IS NOT NULL OR result IS NOT NULL)").run(now);
         if(request?.kind!=="model.infer"||!/^[0-9a-f]{32}$/.test(request.requestId??"")||
            !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
@@ -323,7 +323,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       });
     },
     readModelCall(token,runName,id,now=Date.now()) {
-      modelGrant(token,runName,now);
+      liveGrant(token,runName,now);
       if(typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))throw Error("broker denied");
       return callRow(runName,id);
     },
@@ -508,7 +508,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // In-run repair loop (controller memory only): the broker starts and polls a round, executeApproved registers the closure.
     repairChecks:repair,
     proposalOperation(token,request,now=Date.now()) {
-      return transaction(()=>{const {run}=modelGrant(token,request.runId,now);return proposals.active(run,request,now);});
+      return transaction(()=>{const {run}=liveGrant(token,request.runId,now);return proposals.active(run,request,now);});
     },
     finishProposalJournal(name,marker,now=Date.now()) {
       return transaction(()=>proposals.finish(name,marker,now));
@@ -648,6 +648,10 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         ? db.prepare("SELECT 1 AS ok FROM broker_grants WHERE digest=? AND revoked=0 LIMIT 1").get(digest)
         : db.prepare("SELECT 1 AS ok FROM broker_grants WHERE run_name=? AND digest=? AND revoked=0").get(runName,digest);
       return row!==undefined;
+    },
+    // Context responses can arrive after the claim has expired or the worker has stopped.
+    requireLiveGrant(token,runName,now=Date.now()) {
+      liveGrant(token,runName,now);
     },
     authorizeBroker(token,request,now=Date.now()) {
       return transaction(()=>authorize(token,request,now));

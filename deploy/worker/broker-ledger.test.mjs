@@ -224,3 +224,15 @@ test("malformed, oversized and wrong-graph results are withheld and charged",asy
  store.revokeBroker(plan.name);
  assert.throws(()=>store.authorizeBroker(token,graph(plan,++n)));
 });
+
+test("an in-flight graph answer is withheld if the grant is revoked",async t=>{
+ const {store,plan,token}=setup(t,20,{contextVerbs:["query"]});
+ const handler=brokerHandler({store,readContext:async()=>{
+  store.revokeBroker(plan.name);
+  return {repo:"sesh",as_of:plan.repo.commit,data:"private",clipped:false};
+ }});
+ const response=await call(handler,token,graph(plan));
+ assert.equal(response.status,502);
+ assert.doesNotMatch(JSON.stringify(response.body),/private/);
+ assert.equal(store.traceEvents(plan.name).at(-1).kind,"context.failed");
+});

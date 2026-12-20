@@ -85,7 +85,10 @@ export function brokerHandler({store,readFile,readContext,infer,ui}){
         const audit={verb:op.verb,name:op.name,requestId:op.requestId};
         if(!store.recordTrace(run,"context.request",audit))throw Error("trace unavailable");
         let answer;
-        try{answer=await readGraph(op,readContext);}
+        try{
+          answer=await readGraph(op,readContext);
+          store.requireLiveGrant(auth.slice(7),run);
+        }
         catch{
           store.recordTrace(run,"context.failed",{...audit,bytes:0});
           return send(res,502,{error:"context unavailable"});
