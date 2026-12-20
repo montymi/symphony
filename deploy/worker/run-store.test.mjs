@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import {mkdtempSync,rmSync,statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {openRunStore} from "./run-store.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {holdRelease,openRunStore} from "./run-store.mjs";
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),"symphony-store-"));
@@ -69,6 +70,109 @@ test("lifecycle uses real durable reservation and reconciles failures explicitly
     assert.equal(db.unresolved().length,1);
     await assert.rejects(withReservedWorker({plan,reservation,mark:async(...args)=>db.mark(...args),create:async()=>assert.fail("must not duplicate"),execute:async()=>0}));
   }finally{db.close();}
+});
+
+test("release status distinguishes a held slot before, during and after the sandbox",t=>{
+ const {path,claim,plan,now}=fixture(t),store=openRunStore(path);
+ t.after(()=>store.close());
+ const lock={ticketId:claim.id,revision:claim.ready_revision,owner:"a".repeat(32)};
+ const idle={open_run:false,dispatch_locked:false,draining:false,idle:true};
+ const held={open_run:false,dispatch_locked:true,draining:false,idle:false};
+ const active={open_run:true,dispatch_locked:true,draining:false,idle:false};
+ assert.deepEqual(store.releaseStatus(),idle);
+ assert.ok(store.acquireDispatchLock(lock,now).acquired);
+ assert.deepEqual(store.releaseStatus(),held);
+ store.reserve(plan,claim,now);
+ assert.deepEqual(store.releaseStatus(),active);
+ for(const [from,to] of [["reserved","starting"],["starting","running"],["running","stopping"]]){
+  store.mark(to,plan.name,from,now);
+  assert.deepEqual(store.releaseStatus(),active);
+ }
+ store.mark("stopped",plan.name,"stopping",now);
+ assert.deepEqual(store.releaseStatus(),held);
+ assert.ok(store.releaseDispatchLock(lock));
+ assert.deepEqual(store.releaseStatus(),idle);
+});
+
+test("an open run outside the latest 30 still prevents idle without a lock",t=>{
+ const {path,claim,plan,now}=fixture(t),store=openRunStore(path);
+ t.after(()=>store.close());
+ store.reserve(plan,claim,now);
+ for(let i=1;i<=30;i++){
+  const next={...claim,id:claim.id+i,claim_id:claim.claim_id+i,nonce:i.toString(16).padStart(32,"0")};
+  const p=planRun(next,plan.repo,now+i);
+  store.reserve(p,next,now+i);
+  store.mark("starting",p.name,"reserved",now+i);
+  store.mark("stopping",p.name,"starting",now+i);
+  store.mark("stopped",p.name,"stopping",now+i);
+ }
+ const page=store.listRuns();
+ assert.equal(page.length,30);
+ assert.ok(page.every(r=>r.state==="stopped"));
+ assert.deepEqual(store.releaseStatus(),{open_run:true,dispatch_locked:false,draining:false,idle:false});
+});
+
+function releaseFixture(t) {
+ const before=process.env.RAILWAY_DEPLOYMENT_ID,request={deploymentId:"outgoing",commit:"e".repeat(40)};
+ process.env.RAILWAY_DEPLOYMENT_ID=request.deploymentId;
+ t.after(()=>{
+  if(before===undefined)delete process.env.RAILWAY_DEPLOYMENT_ID;
+  else process.env.RAILWAY_DEPLOYMENT_ID=before;
+ });
+ const f=fixture(t),store=openRunStore(f.path),cli=new DatabaseSync(f.path);
+ t.after(()=>{cli.close();store.close();});
+ return {...f,store,cli,request,lock:{ticketId:f.claim.id,revision:1,owner:"a".repeat(32)}};
+}
+test("an operator hold fences lock acquisition and reservation across connections until expiry",t=>{
+ const {store,cli,request,lock,plan,claim,now,path}=releaseFixture(t);
+ const expires_at=now+30*60*1000;
+ assert.deepEqual(holdRelease(cli,request,now),{held:true,expires_at});
+ const restarted=openRunStore(path);
+ t.after(()=>restarted.close());
+ const draining={open_run:false,dispatch_locked:false,draining:true,idle:false};
+ assert.deepEqual(store.releaseStatus(now),draining);
+ assert.deepEqual(restarted.releaseStatus(expires_at-1),draining);
+ for(const commit of [request.commit,"f".repeat(40)]){
+  assert.deepEqual(holdRelease(cli,{...request,commit},now+1),{held:false,reason:"draining"});
+ }
+ assert.deepEqual(store.acquireDispatchLock(lock,expires_at-1),{acquired:false,reason:"draining"});
+ assert.throws(()=>restarted.reserve(plan,claim,now),/release draining/);
+ assert.equal(store.getRun(plan.name),undefined);
+ assert.equal(store.releaseStatus(expires_at).idle,true);
+ assert.ok(store.acquireDispatchLock(lock,expires_at).acquired);
+});
+test("dispatch and reservation win the race if they reach the store first",t=>{
+ const {store,cli,request,lock,plan,claim,now}=releaseFixture(t);
+ assert.ok(store.acquireDispatchLock(lock,now).acquired);
+ assert.deepEqual(holdRelease(cli,request,now),{held:false,reason:"dispatch_locked"});
+ assert.ok(store.releaseDispatchLock(lock));
+ store.reserve(plan,claim,now);
+ assert.deepEqual(holdRelease(cli,request,now),{held:false,reason:"open_run"});
+ assert.equal(store.releaseStatus(now).draining,false);
+});
+test("the incoming deployment can work without clearing the outgoing deployment's hold",t=>{
+ const {store,cli,request,lock,now,path}=releaseFixture(t);
+ assert.ok(holdRelease(cli,request,now).held);
+ process.env.RAILWAY_DEPLOYMENT_ID="incoming";
+ const incoming=openRunStore(path);
+ t.after(()=>incoming.close());
+ assert.equal(incoming.releaseStatus(now).idle,true);
+ assert.ok(incoming.acquireDispatchLock(lock,now).acquired);
+ assert.ok(incoming.releaseDispatchLock(lock));
+ assert.equal(store.releaseStatus(now).draining,true);
+});
+test("invalid, mismatched or unavailable release evidence never acquires a hold",t=>{
+ const {store,cli,request,now}=releaseFixture(t);
+ for(const bad of [{...request,deploymentId:"previous"},{...request,commit:"abc"}, {...request,commit:null}]){
+  assert.throws(()=>holdRelease(cli,bad,now),/invalid release hold/);
+ }
+ assert.throws(()=>holdRelease(cli,request,Number.MAX_SAFE_INTEGER),/invalid release hold/);
+ const empty=new DatabaseSync(":memory:");
+ try{
+  assert.throws(()=>holdRelease(empty,request,now),/no such table/);
+  assert.equal(empty.prepare("SELECT count(*) AS n FROM sqlite_master").get().n,0);
+ }finally{empty.close();}
+ assert.equal(store.releaseStatus(now).idle,true);
 });
 
 test("dispatch lock validates input, is single-slot, and only same-revision stale locks are taken over",t=>{
