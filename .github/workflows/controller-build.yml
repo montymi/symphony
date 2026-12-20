@@ -74,4 +74,4 @@ jobs:
       - name: Exercise the run history at desktop, tablet and phone sizes
         run: |
           source "$RUNNER_TEMP/viewer-browser/bin/activate"
-          python deploy/viewer_gateway/browser_tests/test_run_history.py
+          python -m unittest discover -s deploy/viewer_gateway/browser_tests -p 'test_*.py'

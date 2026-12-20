@@ -1,0 +1,146 @@
+"""Browser coverage of read-only execution playback; uses synthetic API data only."""
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+UI = Path(__file__).resolve().parents[1] / "ui"
+
+
+class PlaybackTest(unittest.TestCase):
+    def test_playback_and_live_polling(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
+            try:
+                for width, height in ((1440, 800), (390, 844)):
+                    with self.subTest(viewport=(width, height)):
+                        page = browser.new_page(viewport={"width": width, "height": height})
+                        try:
+                            self.exercise(page)
+                        finally:
+                            page.close()
+            finally:
+                browser.close()
+
+    def exercise(self, page):
+        now = int(time.time() * 1000) - 20000
+        rows = [
+            {"name": "example-run", "ticket_id": 30, "revision": 15, "state": "running",
+             "updated_at": now, "charged_microdollars": 100000, "model_calls": 2},
+            {"name": "old-run", "ticket_id": 30, "revision": 14, "state": "stopped",
+             "updated_at": now - 100000, "charged_microdollars": 0, "model_calls": 0},
+        ]
+
+        def event(seq, at, kind, data):
+            return {"seq": seq, "at": at, "kind": kind, "data": json.dumps(data)}
+
+        events = [
+            event(1, now, "model.request", {"call": 1, "messages": 1, "new": [{"role": "user", "preview": "Implement ticket"}]}),
+            event(2, now + 5000, "repo.read", {"path": "app.py"}),
+            event(3, now + 5000, "model.response", {"call": 1, "latencyMs": 5000, "content": "First test proposal"}),
+            event(4, now + 10000, "model.response", {"call": 2, "latencyMs": 2000, "content": "Check the edge cases"}),
+            event(5, now + 20000, "model.error", {"stage": "validation"}),
+            event(6, None, "repo.error", {"path": "unknown-time"}),
+        ]
+        writes = []
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+
+        def route(r):
+            if r.request.method != "GET":
+                writes.append((r.request.method, r.request.url))
+                r.fulfill(status=405, body="")
+                return
+            url = urlparse(r.request.url)
+            path = url.path
+            if path == "/api/auth/me":
+                r.fulfill(json={"can_sign_in": True, "signed_in": True})
+            elif path == "/ui/api/runs":
+                r.fulfill(json={"runs": rows, "visibility": "shared"})
+            elif path.startswith("/ui/api/runs/"):
+                name, *tail = path.removeprefix("/ui/api/runs/").split("/")
+                row = next(row for row in rows if row["name"] == name)
+                if tail == ["events"]:
+                    after = int(parse_qs(url.query).get("after", ["0"])[0])
+                    history = events if name == "example-run" else []
+                    subset = [e for e in history if e["seq"] > after]
+                    r.fulfill(json={"events": subset, "last": subset[-1]["seq"] if subset else after})
+                elif tail == ["usage"]:
+                    r.fulfill(json={"totals": {"calls": 2, "charged": 100000}, "calls": []})
+                else:
+                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}})
+            elif path in ("/ui", "/ui/"):
+                r.fulfill(path=UI / "index.html")
+            elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
+                r.fulfill(path=UI / path.rsplit("/", 1)[-1])
+            else:
+                r.fulfill(status=404, body="")
+
+        page.route("**/*", route)
+        page.goto("https://viewer.test/ui")
+        slider = page.locator("#pb-slider")
+        status = page.locator("#pb-status")
+        feed = page.locator("ol.events")
+        inspector = page.locator("#inspector")
+        play = page.locator("#pb-play")
+        selected = feed.locator(".ev.sel")
+        expect(status).to_have_text("Live")
+        expect(feed.locator(".ev").first).to_have_attribute("data-seq", "6")
+        expect(feed.locator('[data-seq="6"]')).to_contain_text("Unknown time")
+        expect(slider).to_have_attribute("max", "20000")
+
+        slider.press("Home")
+        expect(status).to_have_text("Viewing recorded history")
+        expect(feed).to_have_class("events hide-reads analysis")
+        expect(feed.locator(".ev").first).to_have_attribute("data-seq", "1")
+        expect(selected).to_have_attribute("data-seq", "1")
+        expect(inspector).to_contain_text("Implement ticket")
+        slider.press("ArrowRight")
+        expect(selected).to_have_attribute("data-seq", "3")
+        page.locator("#pb-prev").click()
+        expect(selected).to_have_attribute("data-seq", "2")  # duplicate timestamp, hidden read remains inspectable
+        expect(selected).to_be_visible()
+        page.locator("#pb-next").click()
+        expect(selected).to_have_attribute("data-seq", "3")
+        slider.press("End")
+        expect(selected).to_have_attribute("data-seq", "5")
+        slider.press("Home")
+        expect(selected).to_have_attribute("data-seq", "1")
+
+        # Live polling adds a new event without resetting an analysis cursor.
+        events.append(event(7, now + 24000, "model.request", {"call": 3, "messages": 2}))
+        expect(feed.locator('[data-seq="7"]')).to_have_count(1, timeout=8000)
+        expect(selected).to_have_attribute("data-seq", "1")
+        expect(slider).to_have_attribute("max", "24000")
+        expect(slider).to_have_value("0")
+
+        # Play/pause, then fast playback through recorded timestamps, with no inference.
+        page.locator("#pb-speed").select_option("1")
+        play.click()
+        expect(play).to_have_text("Ⅱ Pause")
+        play.click()
+        expect(play).to_have_text("▶ Play")
+        page.locator("#pb-speed").select_option("64")
+        page.locator("#replay-run").click()
+        expect(play).to_have_text("▶ Play", timeout=5000)
+        expect(slider).to_have_value("24000")
+        expect(selected).to_have_attribute("data-seq", "7")
+        page.locator("#pb-live").click()
+        expect(status).to_have_text("Live")
+        expect(feed.locator(".ev").first).to_have_attribute("data-seq", "7")
+        expect(inspector).to_be_hidden()
+
+        # Opening a different run clears the old cursor/timers and disables seeking.
+        page.locator('[data-name="old-run"]').click()
+        expect(status).to_have_text("Waiting for events")
+        expect(slider).to_be_disabled()
+        self.assertEqual(writes, [])
+        self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
