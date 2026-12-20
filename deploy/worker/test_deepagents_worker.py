@@ -1,7 +1,7 @@
 import unittest
 import json
 from deepagents_worker import (EXCLUDED_BUILTIN_TOOLS, GREP_LINE_CLIP, GREP_MAX_MATCHES, grep_cached, EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
-                               ConfigError, Guard, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
+                               ConfigError, Guard, unreadable, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -272,6 +272,50 @@ class GrepCachedTest(unittest.TestCase):
             self.assertIn(name, EXCLUDED_BUILTIN_TOOLS)
         self.assertNotIn("read_source", EXCLUDED_BUILTIN_TOOLS)
         self.assertNotIn("grep_source", EXCLUDED_BUILTIN_TOOLS)
+
+
+
+class _Status(Exception):
+    def __init__(self, status):
+        super().__init__("status")
+        self.status_code = status
+
+
+class UnreadablePathTest(unittest.TestCase):
+    """Run 16 of ticket 30 died after eight calls: the agent asked for manage.py and base.py, the broker said 502, and the
+    worker treated that as a broken run instead of a wrong guess."""
+
+    def test_a_read_the_broker_could_not_give_becomes_a_refusal_the_agent_can_act_on(self):
+        for kind in ("repo.read", "repo.list"):
+            for status in (403, 404, 502):
+                refusal = unreadable(kind, "manage.py", _Status(status))
+                self.assertIsInstance(refusal, ToolError)
+                self.assertIn("list_source", str(refusal))
+                self.assertIn("manage.py", str(refusal))
+
+    def test_other_failures_stay_what_they_were(self):
+        self.assertIsNone(unreadable("repo.read", "a.py", _Status(500)))
+        self.assertIsNone(unreadable("repo.read", "a.py", _Status(401)))
+        self.assertIsNone(unreadable("model.infer", "a.py", _Status(502)))
+        self.assertIsNone(unreadable("repo.read", "a.py", ValueError("no status")))
+
+    def test_the_guard_hands_it_to_the_model_and_keeps_going(self):
+        guard = Guard()
+        def read():
+            raise unreadable("repo.read", "base.py", _Status(502))
+        reply = guard.call(read)
+        self.assertTrue(reply.startswith("Refused: unreadable path"))
+        self.assertEqual(guard.call(lambda: "text"), "text")
+
+    def test_guessing_the_same_way_again_and_again_still_ends_the_run(self):
+        guard = Guard()
+        def read():
+            raise unreadable("repo.read", "x.py", _Status(404))
+        for _ in range(MAX_SAME_REFUSALS):
+            guard.call(read)
+        with self.assertRaises(ToolError):
+            guard.call(read)
+        self.assertEqual(exit_code(ToolError("too many refused tool calls")), EXIT["tool"])
 
 
 if __name__ == "__main__":
