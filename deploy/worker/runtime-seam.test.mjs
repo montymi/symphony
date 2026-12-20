@@ -69,7 +69,8 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  const args={repo:scope.repo,claim,run,journal:memoryJournal(),title:"Approved ticket edit",session:"Sesh",replacements:{"a.py":"x=2\n"}};
  args.prepared=await rt.preparePR(args);args.validation=passingReceipt(args.prepared);
  assert.equal(await rt.writePR(args),"https://github.com/montymi/sesh/pull/7");
- assert.ok(git.calls.filter(c=>c.method==="GET").every(c=>c.auth==="Bearer github-read-token"));
+ assert.ok(git.calls.filter(c=>c.method==="GET"&&!c.path.startsWith("/pulls")).every(c=>c.auth==="Bearer github-read-token"),"source reads use the read credential")
+ assert.ok(git.calls.filter(c=>c.path.startsWith("/pulls")).every(c=>c.auth==="Bearer github-write-token"),"pull requests, read or written, use the write credential");
  assert.ok(git.calls.filter(c=>c.method==="POST").every(c=>c.auth==="Bearer github-write-token"));
 });
 test("readSource reads only an admitted existing file at the pinned commit, with the read token",async()=>{
