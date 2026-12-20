@@ -20,9 +20,10 @@
   <div id="gate" class="gate"><p id="gate-note" role="status">Checking sign-in…</p><a id="signin" class="btn" href="/api/auth/start?return_to=/ui" hidden>Sign in</a></div>
   <div id="viewer" class="viewer" hidden>
     <nav id="runs" class="rail" aria-label="Runs"></nav>
-    <section id="run" class="run" aria-live="off"><p class="empty">Pick a run.</p></section>
+    <section id="run" class="run"><p class="empty">Choose a run from the list.</p></section>
   </div>
 </main>
+<p id="announce" class="sr-only" role="status" aria-live="polite"></p>
 <script src="/ui/ui.js"></script>
 </body>
 </html>

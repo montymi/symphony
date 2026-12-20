@@ -16,8 +16,20 @@
   const zoneName = () => tz === "utc" ? "UTC" : (new Intl.DateTimeFormat("en-GB", { timeZoneName: "short" }).formatToParts(Date.now()).find((p) => p.type === "timeZoneName") || { value: "local" }).value;
 
   const ACTIVE = ["running", "starting", "reserved", "stopping"];
-  let current = null, last = 0, timer = null, runsTimer = null, tick = null;
-  let trace = [], meta = null, usage = null, listed = new Map(), expanded = null;
+  let current = null, last = 0, timer = null, runsTimer = null, tick = null, ticks = 0;
+  let trace = [], meta = null, usage = null, listed = new Map(), expanded = null, selected = null, range = 0, announced = "";
+
+  // The codes the controller records, in words. The code itself stays on the page, small, for anyone who needs to search for it.
+  const REASONS = {
+    validation_failed: "the checks never started", validation_refused: "the checks were refused", validation_check_failed: "a check failed",
+    validation_commit_mismatch: "the commit did not match", validation_cleanup_failed: "the check sandbox did not stop cleanly",
+    worker_patch_budget: "it ran out of room for edits", worker_broker_unreachable: "it lost contact with the broker",
+    worker_tool_refused: "it asked for a file it may not touch", worker_broker_refused: "the broker refused a request", worker_broker_error: "the broker or the model failed",
+    worker_agent_failed: "the agent stopped without a result", worker_result_too_large: "the result was too large", worker_failed: "the worker failed",
+    worker_import_failed: "the worker could not start", worker_config_invalid: "the worker was misconfigured", worker_envelope_invalid: "the worker's input was invalid",
+    proposal_invalid: "the proposed edits were invalid", dispatch_failed: "the run could not start or finish",
+  };
+  const why = (code) => REASONS[code] || String(code || "").replace(/_/g, " ");
 
   async function get(path) {
     const r = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
@@ -33,14 +45,18 @@
     clearTimeout(timer); clearTimeout(runsTimer); clearInterval(tick); link("signed out", false);
   }
   function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; $("signout-form").hidden = false; }
+  const announce = (text) => { if (text && text !== announced) { announced = text; const a = $("announce"); if (a) a.textContent = text; } };
 
-  // What a finished run says about how it ended. A run that is still going has no outcome yet.
+  // How a run ended, said once in words. Shape and text carry the state as well as colour: ✕ failed, ✓ delivered, ● running.
   function verdict(r) {
-    if (ACTIVE.includes(r.state)) return { cls: "live", text: r.state };
-    if (r.pr) return { cls: "good", text: "delivered" };
-    if (r.outcome === "failed" || r.outcome_code) return { cls: "bad", text: "failed" + (r.outcome_code ? " · " + r.outcome_code : "") + (r.outcome_detail ? " (" + r.outcome_detail + ")" : "") };
-    if (r.outcome) return { cls: "good", text: r.outcome };
-    return { cls: "idle", text: r.state };
+    if (ACTIVE.includes(r.state)) return { cls: "live", glyph: "●", word: "Running", reason: "", code: "" };
+    if (r.pr) return { cls: "good", glyph: "✓", word: "Delivered", reason: "", code: "" };
+    if (r.outcome === "failed" || r.outcome_code) {
+      const code = r.outcome_code ? r.outcome_code + (r.outcome_detail ? " (" + r.outcome_detail + ")" : "") : "";
+      return { cls: "bad", glyph: "✕", word: "Failed", reason: r.outcome_code ? why(r.outcome_code) : "", code };
+    }
+    if (r.outcome) return { cls: "good", glyph: "✓", word: r.outcome[0].toUpperCase() + r.outcome.slice(1), reason: "", code: "" };
+    return { cls: "idle", glyph: "○", word: "Stopped", reason: "", code: "" };
   }
 
   // ---- the run list ------------------------------------------------------------------------------------
@@ -64,14 +80,14 @@
         const group = el("section", "group" + (open_ ? " open" : ""));
         const head = el("button", "group-head"); head.type = "button"; head.setAttribute("aria-expanded", String(open_));
         head.append(el("span", "g-title", "Ticket #" + ticket), el("span", "g-sub", rs.length + (rs.length === 1 ? " run" : " runs") + " · " + usd(rs.reduce((n, r) => n + Number(r.charged_microdollars ?? 0), 0))));
-        if (live) head.prepend(el("span", "dot live", ""));
+        if (live) head.prepend(el("span", "glyph live", "●"));
         head.addEventListener("click", () => { expanded = expanded === ticket ? null : ticket; loadRunsNow(); });
         group.append(head);
         if (open_) {
           const list = el("ol", "run-list");
           for (const r of rs) {
             const v = verdict(r), li = el("li"), b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button"; b.dataset.name = r.name;
-            b.append(el("span", "dot " + v.cls, ""), el("span", "ri-title", "revision " + r.revision), el("span", "ri-verdict " + v.cls, v.text),
+            b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word),
               el("span", "ri-meta", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " · " + num(r.model_calls) + " calls"));
             b.addEventListener("click", () => open(r.name, true));
             li.append(b); list.append(li);
@@ -88,43 +104,44 @@
 
   // ---- one run -------------------------------------------------------------------------------------------
   async function open(name, byTap) {
-    current = name; last = 0; trace = []; meta = null; usage = null; clearTimeout(timer); clearInterval(tick);
+    current = name; last = 0; trace = []; meta = null; usage = null; selected = null; range = 0; announced = "";
+    clearTimeout(timer); clearInterval(tick);
     const pane = $("run"); pane.replaceChildren(el("p", "empty", "Loading…"));
     for (const b of document.querySelectorAll(".run-item")) b.classList.toggle("active", b.dataset.name === name);
     await refresh(true);
-    tick = setInterval(drawLive, 1000);
-    if (byTap && window.matchMedia && window.matchMedia("(max-width:899px)").matches) pane.scrollIntoView({ block: "start" });
+    tick = setInterval(() => { ticks++; drawLive(); if (ticks % 5 === 0 && meta && ACTIVE.includes(meta.run.state)) drawTimeline(); }, 1000);
+    if (byTap && window.matchMedia && window.matchMedia("(max-width:1099px)").matches) pane.scrollIntoView({ block: "start" });
   }
 
   function skeleton(name) {
     const pane = $("run");
     const head = el("header", "run-head");
-    const title = el("div", "rh-title"); title.append(el("h2", "", ""), el("span", "pill", ""));
+    const title = el("div", "rh-title"); title.append(el("h2", "", ""), el("span", "pill", ""), el("span", "code", ""));
     const sub = el("p", "rh-sub", ""); sub.id = "rh-sub";
     const side = el("div", "rh-actions"); side.append(replayButton(name));
     head.append(title, sub, side);
     const metrics = el("div", "metrics"); metrics.id = "metrics";
-    const cols = el("div", "cols");
+    // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
+    const left = el("div", "left");
+    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox());
+    const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
+    left.append(calls);
     const feed = el("section", "feed");
-    const fh = el("div", "feed-head"); fh.append(el("h3", "", "Events · newest first"), filters());
+    const fh = el("div", "feed-head"); fh.append(el("h3", "", "Events, newest first"), filters());
     feed.append(fh, el("ol", "events hide-reads"));
-    const side2 = el("aside", "side");
-    const calls = el("details", "calls-box"); calls.append(el("summary", "", "Model calls"), el("div", "", ""));
-    calls.querySelector("div").id = "usage";
-    side2.append(calls);
-    cols.append(feed, side2);
-    pane.replaceChildren(head, metrics, el("h3", "sec", "Timeline"), timelineBox(), cols);
+    const work = el("div", "work"); work.append(left, feed);
+    pane.replaceChildren(head, metrics, work);
     if (meta?.run?.ownership === "legacy-unassigned") pane.append(el("p", "empty", "Legacy run: no initiator has been assigned. Available to admins for review."));
   }
 
-  // Show or hide kinds of event without redrawing them: a class on the list does it.
+  // Show or hide kinds of event without redrawing them: a class on the list does it. Each chip says whether it is on.
   function filters() {
-    const box = el("div", "chips"), defs = [["reads", "Reads"], ["requests", "Requests"], ["problems", "Problems only"]];
-    for (const [key, label] of defs) {
-      const b = el("button", "chip", label); b.type = "button"; b.dataset.key = key;
+    const box = el("div", "chips"), defs = [["reads", "Show file reads", true], ["requests", "Show requests", true], ["problems", "Problems only", false]];
+    for (const [key, label, inverse] of defs) {
+      const b = el("button", "chip", label); b.type = "button";
       const list = () => $("run").querySelector("ol.events");
       const on = () => key === "problems" ? list().classList.contains("only-problems") : !list().classList.contains("hide-" + key);
-      const paint = () => b.classList.toggle("on", on());
+      const paint = () => { const v = on(); b.classList.toggle("on", v); b.setAttribute("aria-pressed", String(v)); b.textContent = (v ? "✓ " : "") + label; };
       b.addEventListener("click", () => { const l = list(); if (key === "problems") l.classList.toggle("only-problems"); else l.classList.toggle("hide-" + key); paint(); });
       setTimeout(paint, 0);
       box.append(b);
@@ -150,10 +167,14 @@
   }
 
   function drawHead() {
-    const r = meta.run, row = listed.get(r.name) || {}, v = verdict({ ...row, state: r.state });
+    const r = meta.run, row = listed.get(r.name) || {};
+    const outcome = [...trace].reverse().find((e) => e.kind === "run.outcome"), od = outcome ? parse(outcome.data) : {};
+    const v = verdict({ ...row, state: r.state, outcome: od.outcome ?? row.outcome, outcome_code: od.code ?? row.outcome_code, outcome_detail: od.detail ?? row.outcome_detail });
     const pane = $("run");
     pane.querySelector(".rh-title h2").textContent = "Ticket #" + r.ticket + " · revision " + r.revision;
-    const pill = pane.querySelector(".pill"); pill.textContent = v.text; pill.className = "pill " + v.cls;
+    const pill = pane.querySelector(".pill"); pill.className = "pill " + v.cls; pill.textContent = v.glyph + " " + v.word + (v.reason ? ": " + v.reason : "");
+    pane.querySelector(".rh-title .code").textContent = v.code;
+    announce(v.word + (v.reason ? ": " + v.reason : "") + ". Ticket " + r.ticket + " revision " + r.revision + ".");
     drawLive();
   }
   // What changes every second without a request: elapsed time, how long it has been quiet.
@@ -161,12 +182,13 @@
     const sub = $("rh-sub"); if (!sub || !meta || !trace.length) return;
     const r = meta.run, live = ACTIVE.includes(r.state), first = Number(trace[0].at), lastAt = Number(trace[trace.length - 1].at);
     const quiet = Date.now() - lastAt, bits = [];
-    bits.push("started " + clock(first) + " " + zoneName());
-    bits.push((live ? "running " : "ran ") + span((live ? Date.now() : lastAt) - first));
-    if (live) bits.push("last event " + span(quiet) + " ago" + (quiet > 120000 ? " (the model may be thinking)" : ""));
+    bits.push("Started " + clock(first) + " " + zoneName());
+    bits.push((live ? "running for " : "ran for ") + span((live ? Date.now() : lastAt) - first));
     if (live && r.expires_at) bits.push("expires in " + span(Number(r.expires_at) - Date.now()));
-    sub.textContent = bits.join(" · ");
-    const q = $("m-quiet"); if (q) { q.textContent = live ? span(quiet) : "—"; q.parentNode.classList.toggle("warn", live && quiet > 120000); }
+    let text = bits.join(" · ") + ".";
+    if (live && quiet > 120000) text += " No event for " + span(quiet) + ". The model may still be working.";
+    sub.textContent = text;
+    const q = $("m-quiet"); if (q) { q.textContent = live ? span(quiet) : ago(lastAt).replace(" ago", ""); q.parentNode.classList.toggle("warn", live && quiet > 120000); }
   }
 
   function metric(id, label, value, sub, bar) {
@@ -180,25 +202,26 @@
     const box = $("metrics"), t = (usage && usage.totals) || {}, row = listed.get(current) || {};
     const calls = Number(t.calls ?? 0), left = row.calls_left, budget = row.remaining_microdollars != null ? Number(t.charged ?? 0) + Number(t.remainingMicrodollars ?? row.remaining_microdollars) : null;
     const reads = trace.filter((e) => e.kind === "repo.read").length;
-    const hidden = Number(t.reasoning ?? 0);
+    const hidden = Number(t.reasoning ?? 0), live = meta && ACTIVE.includes(meta.run.state);
+    const modelMs = trace.filter((e) => e.kind === "model.response").reduce((n, e) => n + Number(parse(e.data).latencyMs || 0), 0);
     box.replaceChildren(
-      metric("", "Model calls", num(calls) + (left != null ? " of " + num(calls + Number(left)) : ""), calls ? "avg " + span((trace.filter((e) => e.kind === "model.response").reduce((n, e) => n + Number(parse(e.data).latencyMs || 0), 0)) / Math.max(1, calls)) + " per call" : "", left != null ? (calls / Math.max(1, calls + Number(left))) * 100 : null),
-      metric("", "Spend", usd(t.charged ?? 0), budget != null ? "of " + usd(budget) : "no budget", budget ? (Number(t.charged ?? 0) / budget) * 100 : null),
-      metric("", "Output tokens", num(t.completion ?? 0), hidden ? num(hidden) + " reasoning" : "prompt " + num(t.prompt ?? 0) + " · cached " + num(t.cached ?? 0)),
-      metric("", "Repository reads", num(reads), ""),
-      metric("m-quiet", "Quiet for", "—", "since the last event"));
+      metric("", "Model calls", num(calls) + (left != null ? " of " + num(calls + Number(left)) : ""), calls ? "average " + span(modelMs / Math.max(1, calls)) + " per call" : "", left != null ? (calls / Math.max(1, calls + Number(left))) * 100 : null),
+      metric("", "Spend", usd(t.charged ?? 0), budget != null ? "of " + usd(budget) : "no budget set", budget ? (Number(t.charged ?? 0) / budget) * 100 : null),
+      metric("", "Tokens written", num(t.completion ?? 0), hidden ? num(hidden) + " of them reasoning" : "read " + num(t.prompt ?? 0) + " · cached " + num(t.cached ?? 0)),
+      metric("", "Files read", num(reads), ""),
+      metric("m-quiet", live ? "Since last event" : "Ended", "—", live ? "" : "ago"));
     drawLive();
   }
 
   function replayButton(name) {
-    const b = el("button", "replay", "Replay"); b.type = "button";
+    const b = el("button", "replay", "Replay run"); b.type = "button";
     b.addEventListener("click", async () => {
       b.disabled = true; clearTimeout(timer);
       try {
         const all = []; let after = 0;
         for (let i = 0; i < 40; i++) { const ev = await get(`/ui/api/runs/${name}/events?after=${after}&limit=200`); all.push(...ev.events); after = ev.last; if (ev.events.length < 200) break; }
         if (name !== current) return;
-        const list = $("run").querySelector("ol.events"); list.replaceChildren(); trace = [];
+        const list = $("run").querySelector("ol.events"); list.replaceChildren(); trace = []; selected = null;
         const quick = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         for (const e of all) { trace.push(e); list.prepend(drawEvent(e)); drawTimeline(); if (!quick) await new Promise((r) => setTimeout(r, 120)); if (name !== current) return; }
         last = after;
@@ -213,7 +236,7 @@
     const calls = u.calls || [];
     if (!calls.length) { box.append(el("p", "empty", "No model calls yet.")); return; }
     const wrap = el("div", "table-wrap"), tbl = el("table", "calls"), head = el("tr");
-    for (const h of ["#", "prompt", "out", "$", "time"]) head.append(el("th", "", h));
+    for (const h of ["Call", "Read", "Wrote", "Cost", "Took"]) head.append(el("th", "", h));
     tbl.append(head);
     const slowest = Math.max(...calls.map((c) => Number(c.latency_ms ?? 0)));
     for (const c of calls.slice().reverse().slice(0, 120)) {
@@ -231,100 +254,179 @@
     let target = c.path ?? "";
     if (!target && typeof c.args === "string") { const a = parse(c.args); target = typeof a === "object" ? (a.file_path ?? a.path ?? a.pattern ?? "") : ""; }
     if (target) row.append(el("span", "tc-path", String(target)));
-    if (c.edit) row.append(el("span", "tc-note", "edit " + num(c.edit.oldLength ?? 0) + " → " + num(c.edit.newLength ?? 0) + " chars"));
-    if (c.file) row.append(el("span", "tc-note", "new file " + num(c.file.length ?? c.file.contentLength ?? 0) + " chars"));
+    if (c.edit) row.append(el("span", "tc-note", "edit " + num(c.edit.oldLength ?? 0) + " → " + num(c.edit.newLength ?? 0) + " characters"));
+    if (c.file) row.append(el("span", "tc-note", "new file, " + num(c.file.length ?? c.file.contentLength ?? 0) + " characters"));
     return row;
   }
   const problem = (m) => m.role === "tool" && /^(Error|Refused)/.test(m.preview || "");
+  const fileName = (p) => String(p || "").split("/").pop();
+
+  // Long text is clamped to a few lines, with a button to read the rest.
+  function clamped(text) {
+    const wrap = el("div", "said-wrap"), t = el("div", "said clamp", text); wrap.append(t);
+    if (text.length > 360 || text.split("\n").length > 6) {
+      const b = el("button", "more", "Show all"); b.type = "button"; b.setAttribute("aria-expanded", "false");
+      b.addEventListener("click", () => { const open_ = t.classList.toggle("clamp") === false; b.textContent = open_ ? "Show less" : "Show all"; b.setAttribute("aria-expanded", String(open_)); });
+      wrap.append(b);
+    } else t.classList.remove("clamp");
+    return wrap;
+  }
 
   function describe(kind, d) {
     const body = el("div", "ev-body");
     let label = kind, text = "", bad = false;
     if (kind === "model.response") {
-      label = "model"; const bits = ["call " + d.call];
-      if (d.latencyMs != null) bits.push(span(d.latencyMs));
-      if (d.usage) bits.push(num(d.usage.completion) + " out" + (d.usage.reasoning != null ? " (" + num(d.usage.reasoning) + " reasoning)" : ""));
-      const calls = d.toolCalls || [];
-      text = bits.join(" · ") + (calls.length ? " → " + calls.map((c) => c.name + (c.path ? " " + c.path.split("/").pop() : "")).join(", ").slice(0, 160) : d.finish ? " → " + d.finish : "");
-      if (d.reasoning) { const det = el("details", "reasoning"); det.append(el("summary", "", "reasoning · " + num(d.reasoningLength ?? d.reasoning.length) + " chars" + ((d.reasoningLength ?? 0) > d.reasoning.length ? " (start shown)" : "")), el("pre", "reasoning-text", d.reasoning)); body.append(det); }
-      else if ((d.usage?.completion ?? 0) > 2000) body.append(el("div", "note", num(d.usage.completion) + " output tokens; the provider returned no reasoning text"));
-      if (d.content) body.append(el("div", "said", short(d.content, 1500)));
+      const calls = d.toolCalls || [], closing = d.finish === "stop" && !calls.length && d.content;
+      label = closing ? "closing report" : "reply";
+      const bits = ["Call " + d.call];
+      if (d.latencyMs != null) bits.push("replied in " + span(d.latencyMs));
+      if (d.usage) bits.push(num(d.usage.completion) + " tokens" + (d.usage.reasoning != null ? " (" + num(d.usage.reasoning) + " reasoning)" : ""));
+      bits.push(calls.length ? "asked for " + calls.map((c) => c.name + (c.path ? " " + fileName(c.path) : "")).join(", ").slice(0, 150) : d.finish === "stop" ? "ended its turn" : d.finish || "");
+      text = bits.filter(Boolean).join(" · ");
+      if (d.reasoning) { const det = el("details", "reasoning"); const clip = (d.reasoningLength ?? d.reasoning.length) > d.reasoning.length; det.append(el("summary", "", "Reasoning · " + (clip ? "first " + num(d.reasoning.length) + " of " + num(d.reasoningLength) : num(d.reasoning.length)) + " characters"), el("pre", "reasoning-text", d.reasoning)); body.append(det); }
+      else if ((d.usage?.completion ?? 0) > 2000) body.append(el("div", "note", "The provider sent no reasoning text for these " + num(d.usage.completion) + " tokens."));
+      if (d.content) body.append(clamped(d.content));
       for (const c of calls) body.append(callLine(c));
     } else if (kind === "model.request") {
-      label = "request"; const fresh = d.new || [], errs = fresh.filter(problem);
-      text = "call " + d.call + " · " + num(d.messages) + " messages · " + Math.round((d.bytes || 0) / 1024) + " KiB" + (errs.length ? " · " + errs.length + " refused" : "");
+      label = "sent"; const fresh = d.new || [], errs = fresh.filter(problem);
+      text = "Call " + d.call + " · " + num(d.messages) + " messages · " + Math.round((d.bytes || 0) / 1024) + " KiB" + (errs.length ? " · " + errs.length + " refused" : "");
       bad = errs.length > 0;
       for (const m of fresh) {
-        if (m.role === "tool") { const r = el("div", "tr" + (problem(m) ? " bad" : "")); r.append(el("span", "tr-role", "result"), el("span", "tr-text", short(m.preview, 300))); body.append(r); }
-        else { for (const c of m.toolCalls || []) body.append(callLine(c)); if (m.preview) body.append(el("div", "said", short(m.preview, 600))); }
+        if (m.role === "tool") { const r = el("div", "tr" + (problem(m) ? " bad" : "")); r.append(el("span", "tr-role", problem(m) ? "✕ refused" : "result"), el("span", "tr-text", short(m.preview, 300))); body.append(r); }
+        else { for (const c of m.toolCalls || []) body.append(callLine(c)); if (m.preview) body.append(clamped(short(m.preview, 600))); }
       }
-    } else if (kind === "repo.read") { label = "read"; text = d.path || ""; }
+    } else if (kind === "repo.read") { label = "file read"; text = d.path || ""; }
     else if (kind === "repo.error" || kind === "model.error") { label = "error"; text = (d.path || "") + (d.stage ? " " + d.stage : ""); bad = true; }
-    else if (kind === "run.outcome") { label = "outcome"; text = (d.outcome || "") + (d.code ? " · " + d.code : "") + (d.detail ? " (" + d.detail + ")" : "") + (d.retained ? " · lock retained" : "") + (d.released ? " · claim released" : ""); bad = d.outcome === "failed"; }
-    else if (kind === "trace.truncated") { label = "trace"; text = "the trace reached its size limit; later events are not kept"; bad = true; }
+    else if (kind === "run.outcome") {
+      label = "result"; bad = d.outcome === "failed";
+      text = (bad ? "Failed" : d.outcome || "Ended") + (d.code ? ": " + why(d.code) + "." : ".") + (d.detail ? " Stopped at: " + d.detail + "." : "") + (d.retained ? " The dispatch lock was kept." : "") + (d.released ? " The claim was given back." : "");
+      if (d.code) body.append(el("div", "note", d.code + (d.detail ? " (" + d.detail + ")" : "")));
+    } else if (kind === "trace.truncated") { label = "trace"; text = "The trace reached its size limit; later events are not kept."; bad = true; }
     return { label, text, body, bad };
   }
 
-  function drawEvent(e) {
+  function drawEvent(e, inspector) {
     const kind = String(e.kind ?? ""), d = parse(e.data ?? e.detail ?? e.payload ?? {}), at = Number(e.at ?? e.ts ?? Date.now());
     const x = typeof d === "object" && d !== null ? describe(kind, d) : { label: kind, text: String(d), body: el("div", "ev-body"), bad: false };
-    const li = el("li", "ev ev-" + kind.replace(/[^a-z]/g, "") + (x.bad ? " is-bad" : ""));
+    const li = el(inspector ? "div" : "li", "ev ev-" + kind.replace(/[^a-z]/g, "") + (x.bad ? " is-bad" : "") + (!inspector && selected === e.seq ? " sel" : ""));
     li.dataset.at = String(at); li.dataset.seq = String(e.seq ?? "");
     const w = el("span", "when", clock(at)); w.dataset.at = String(at);
-    const head = el("div", "ev-line"); head.append(w, el("span", "kind", x.label), el("span", "ev-text", x.text));
+    const head = el(inspector ? "div" : "button", "ev-line"); if (!inspector) { head.type = "button"; head.setAttribute("aria-label", "Show details: " + x.label + " " + x.text); head.addEventListener("click", () => select(e.seq)); }
+    head.append(w, el("span", "kind", (x.bad ? "✕ " : "") + x.label), el("span", "ev-text", x.text));
     li.append(head);
-    if (x.body.childNodes.length) li.append(x.body);
-    const raw = el("details", "raw"); raw.append(el("summary", "", "JSON"), el("pre", "", typeof d === "string" ? d : JSON.stringify(d, null, 2)));
-    li.append(raw);
+    if (inspector) {
+      if (x.body.childNodes.length) li.append(x.body);
+      const raw = el("details", "raw"); raw.append(el("summary", "", "Raw data"), el("pre", "", typeof d === "string" ? d : JSON.stringify(d, null, 2)));
+      li.append(raw);
+    } else if (x.body.childNodes.length && (kind === "run.outcome" || kind === "model.response")) li.append(x.body);
     return li;
   }
 
   // ---- the timeline ------------------------------------------------------------------------------------------
-  // The run laid out in time: a bar per model call (how long the model took before it answered), a tick per read,
-  // a marker where the agent proposed an edit or a file, red where something was refused. Click a mark to jump to
-  // its event. The axis follows the timezone toggle.
+  // A time axis along the top with its labels, one named lane for each kind of thing (the model, files read, edits,
+  // problems), the stretch between calls shaded when it is long, a "now" line while the run is live, and range
+  // presets. Selecting a mark shows that event in the inspector beside it; the page does not move.
+  const SELECTABLE = ["model.response", "run.outcome", "model.error", "repo.error"];
   function timelineBox() {
     const box = el("div", "timeline"); box.id = "timeline";
     const bar = el("div", "tl-bar");
-    for (const [v, label] of [["utc", "UTC"], ["local", "Local"]]) {
-      const b = el("button", "tz" + (tz === v ? " on" : ""), label); b.type = "button"; b.dataset.tz = v;
-      b.addEventListener("click", () => { tz = v; try { localStorage.setItem("symphony.tz", v); } catch {} for (const x of document.querySelectorAll("button.tz")) x.classList.toggle("on", x.dataset.tz === tz); for (const w of document.querySelectorAll(".ev .when")) w.textContent = clock(Number(w.dataset.at)); drawTimeline(); drawLive(); });
-      bar.append(b);
+    const rg = el("div", "seg"); rg.setAttribute("role", "group"); rg.setAttribute("aria-label", "Range");
+    for (const [ms, label] of [[0, "Whole run"], [300000, "Last 5 min"], [60000, "Last 1 min"]]) {
+      const b = el("button", "tz" + (range === ms ? " on" : ""), label); b.type = "button"; b.dataset.range = String(ms); b.setAttribute("aria-pressed", String(range === ms));
+      b.addEventListener("click", () => { range = ms; for (const x of box.querySelectorAll("button[data-range]")) { const on = Number(x.dataset.range) === range; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on)); } drawTimeline(); });
+      rg.append(b);
     }
-    bar.append(el("span", "tl-note", ""));
-    box.append(bar, el("div", "tl-svg"), el("div", "tl-legend", "bars: model calls (length = time to answer) · ticks: reads · ◆ proposed edit or file · red: refused"));
+    const tzg = el("div", "seg"); tzg.setAttribute("role", "group"); tzg.setAttribute("aria-label", "Times shown in");
+    tzg.append(el("span", "seg-label", "Times:"));
+    for (const [v, label] of [["utc", "UTC"], ["local", "Local"]]) {
+      const b = el("button", "tz" + (tz === v ? " on" : ""), label); b.type = "button"; b.dataset.tz = v; b.setAttribute("aria-pressed", String(tz === v));
+      b.addEventListener("click", () => { tz = v; try { localStorage.setItem("symphony.tz", v); } catch {} for (const x of document.querySelectorAll("button[data-tz]")) { x.classList.toggle("on", x.dataset.tz === tz); x.setAttribute("aria-pressed", String(x.dataset.tz === tz)); } for (const w of document.querySelectorAll(".ev .when")) w.textContent = clock(Number(w.dataset.at)); drawTimeline(); drawLive(); });
+      tzg.append(b);
+    }
+    bar.append(rg, tzg);
+    box.append(bar, el("div", "tl-svg"), el("p", "tl-sum", ""));
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => drawTimeline()).observe(box);
     return box;
   }
+
   function drawTimeline() {
     const box = $("timeline"); if (!box || !trace.length) return;
-    const NS = "http://www.w3.org/2000/svg", W = 1000, H = 150;
-    const t0 = Math.min(...trace.map((e) => Number(e.at) - (parse(e.data).latencyMs || 0)));
-    const running = meta && ACTIVE.includes(meta.run.state);
-    const t1 = Math.max(running ? Date.now() : 0, ...trace.map((e) => Number(e.at)));
-    const x = (t) => 6 + ((t - t0) / Math.max(1, t1 - t0)) * (W - 12);
-    const mk = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) { const t = document.createElementNS(NS, "title"); t.textContent = text; n.append(t); } return n; };
-    const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, class: "tl", role: "img", "aria-label": "Run timeline" });
-    const go = (seq) => { const li = document.querySelector(`.ev[data-seq="${seq}"]`); if (li) { li.scrollIntoView({ block: "center" }); li.classList.add("flash"); setTimeout(() => li.classList.remove("flash"), 1200); } };
-    for (let i = 0; i <= 5; i++) { const t = t0 + ((t1 - t0) * i) / 5, px = x(t); svg.append(mk("line", { x1: px, x2: px, y1: 18, y2: 118, class: "grid" }), mk("text", { x: Math.min(W - 30, Math.max(30, px)), y: 140, class: "axis", "text-anchor": "middle" }, clock(t))); }
-    const lane = { model: 28, read: 82, prop: 100 };
+    const NS = "http://www.w3.org/2000/svg", wrap = box.querySelector(".tl-svg");
+    const W = Math.max(360, Math.floor(wrap.clientWidth || 1000)), GUT = W < 520 ? 66 : 96, H = 214, L = GUT + 4, R = W - 10;
+    const first = Math.min(...trace.map((e) => Number(e.at) - (parse(e.data).latencyMs || 0)));
+    const running = !!meta && ACTIVE.includes(meta.run.state), now = Date.now();
+    const end = Math.max(running ? now : 0, ...trace.map((e) => Number(e.at)));
+    const t0 = range ? Math.max(first, end - range) : first, t1 = end;
+    const x = (t) => L + ((Math.min(Math.max(t, t0), t1) - t0) / Math.max(1, t1 - t0)) * (R - L);
+    const mk = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text !== undefined) n.textContent = text; return n; };
+    const tip = (node, text) => { const t = document.createElementNS(NS, "title"); t.textContent = text; node.append(t); return node; };
+    const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, width: String(W), height: String(H), class: "tl", role: "group", "aria-label": "Run timeline" });
+    const lanes = { model: [44, 84, "Model"], read: [96, 118, "Files read"], edit: [130, 152, "Edits"], bad: [164, 186, "Problems"] };
+    // lane names and rules
+    for (const [, [y0, y1, name]] of Object.entries(lanes)) svg.append(mk("rect", { x: L, y: y0, width: R - L, height: y1 - y0, class: "lane" }), mk("text", { x: 4, y: (y0 + y1) / 2 + 4, class: "lane-name" }, name));
+    // the time axis: labelled ticks along the top, each with the time and how far into the run it is
+    const n = Math.max(3, Math.min(8, Math.floor((R - L) / 150)));
+    for (let i = 0; i <= n; i++) {
+      const t = t0 + ((t1 - t0) * i) / n, px = x(t), anchor = i === 0 ? "start" : i === n ? "end" : "middle";
+      svg.append(mk("line", { x1: px, x2: px, y1: 34, y2: 190, class: "grid" }),
+        mk("text", { x: px, y: 14, class: "axis", "text-anchor": anchor }, clock(t)),
+        mk("text", { x: px, y: 28, class: "axis2", "text-anchor": anchor }, "+" + span(t - first)));
+    }
+    // the stretches with no model call, when they are long enough to matter
+    const spans = trace.filter((e) => e.kind === "model.response").map((e) => [Number(e.at) - (parse(e.data).latencyMs || 0), Number(e.at)]).sort((a, b) => a[0] - b[0]);
+    let cursor = first;
+    for (const [a, b] of spans) { if (a - cursor > 5000 && a > t0 && cursor < t1) svg.append(tip(mk("rect", { x: x(cursor), y: lanes.model[0], width: Math.max(1, x(a) - x(cursor)), height: lanes.model[1] - lanes.model[0], class: "gap" }), "No model call for " + span(a - cursor))); cursor = Math.max(cursor, b); }
+    if (running && now - cursor > 5000) svg.append(tip(mk("rect", { x: x(cursor), y: lanes.model[0], width: Math.max(1, x(now) - x(cursor)), height: lanes.model[1] - lanes.model[0], class: "gap" }), "No model call for " + span(now - cursor)));
+    const marks = [], mark = (node, e, name) => { node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.setAttribute("aria-label", name); if (selected === e.seq) node.classList.add("sel"); node.addEventListener("click", () => select(e.seq)); node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(e.seq); } else if (ev.key === "ArrowRight") { ev.preventDefault(); step(e.seq, 1); } else if (ev.key === "ArrowLeft") { ev.preventDefault(); step(e.seq, -1); } }); svg.append(node); marks.push(node); };
+    let modelMs = 0;
     for (const e of trace) {
-      const d = parse(e.data), at = Number(e.at), seq = e.seq;
+      const d = parse(e.data), at = Number(e.at);
       if (e.kind === "model.response") {
-        const lat = d.latencyMs || 0, a = x(at - lat), b = Math.max(a + 1.5, x(at));
-        const r = mk("rect", { x: a, y: lane.model, width: b - a, height: 36, class: "mcall" + (lat > 60000 ? " slow" : "") }, `call ${d.call} · ${span(lat)} · ${num(d.usage?.completion ?? 0)} out` + (d.usage?.reasoning != null ? ` (${num(d.usage.reasoning)} reasoning)` : ""));
-        r.addEventListener("click", () => go(seq)); svg.append(r);
-        for (const c of d.toolCalls || []) if (c.name === "propose_edit" || c.name === "propose_new_file") { const m = mk("path", { d: `M${b} ${lane.prop - 7} l6 7 l-6 7 l-6 -7 z`, class: "prop" }, `${c.name} ${c.path ?? ""}`); m.addEventListener("click", () => go(seq)); svg.append(m); }
+        const lat = d.latencyMs || 0, a = x(at - lat), b = x(at); modelMs += lat;
+        if (at < t0) continue;
+        const w = Math.max(2, b - a - 1), slow = lat > 60000;
+        const name = `Call ${d.call}, replied in ${span(lat)}, ${num(d.usage?.completion ?? 0)} tokens`;
+        const r = tip(mk("rect", { x: a, y: lanes.model[0] + 2, width: w, height: lanes.model[1] - lanes.model[0] - 4, class: "mcall" + (slow ? " slow" : "") }), name + (d.usage?.reasoning != null ? ` (${num(d.usage.reasoning)} reasoning)` : ""));
+        mark(r, e, name);
+        if (w > 86) svg.append(mk("text", { x: a + 6, y: (lanes.model[0] + lanes.model[1]) / 2 + 4, class: "bar-label" }, `#${d.call} · ${span(lat)}`));
+        else if (w > 30) svg.append(mk("text", { x: a + 4, y: (lanes.model[0] + lanes.model[1]) / 2 + 4, class: "bar-label" }, `#${d.call}`));
+        for (const c of d.toolCalls || []) if (c.name === "propose_edit" || c.name === "propose_new_file") { const cy = (lanes.edit[0] + lanes.edit[1]) / 2, m = tip(mk("path", { d: `M${b} ${cy - 8} l7 8 l-7 8 l-7 -8 z`, class: "prop" }), `${c.name} ${c.path ?? ""}`); mark(m, e, `${c.name === "propose_edit" ? "Edit" : "New file"}: ${fileName(c.path)}, in call ${d.call}`); }
       } else if (e.kind === "repo.read") {
-        svg.append(mk("line", { x1: x(at), x2: x(at), y1: lane.read - 8, y2: lane.read + 8, class: "read" }, `read ${d.path ?? ""}`));
+        if (at >= t0) svg.append(tip(mk("line", { x1: x(at), x2: x(at), y1: lanes.read[0] + 3, y2: lanes.read[1] - 3, class: "read" }), `Read ${d.path ?? ""}`));
       } else if (e.kind === "model.error" || e.kind === "repo.error" || e.kind === "run.outcome") {
-        const m = mk("circle", { cx: x(at), cy: 70, r: 5, class: "bad" }, e.kind + (d.code ? " " + d.code : "")); m.addEventListener("click", () => go(seq)); svg.append(m);
+        if (at >= t0) mark(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), e.kind + (d.code ? " " + d.code : "")), e, e.kind === "run.outcome" ? "Result: " + (d.outcome || "ended") : "Error: " + e.kind);
       } else if (e.kind === "model.request") {
-        for (const m of d.new || []) if (problem(m)) svg.append(mk("circle", { cx: x(at), cy: 70, r: 3.5, class: "bad" }, "refused: " + String(m.preview).slice(0, 80)));
+        for (const m of d.new || []) if (problem(m) && at >= t0) svg.append(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), "Refused: " + String(m.preview).slice(0, 90)));
       }
     }
-    box.querySelector(".tl-svg").replaceChildren(svg);
-    box.querySelector(".tl-note").textContent = `${zoneName()} · ${span(t1 - t0)} elapsed${running ? " · live" : ""} · ${trace.length} events`;
+    if (running) svg.append(mk("line", { x1: x(now), x2: x(now), y1: 34, y2: 190, class: "now" }), mk("text", { x: Math.min(x(now), R - 4), y: 205, class: "now-label", "text-anchor": "end" }, "now"));
+    wrap.replaceChildren(svg);
+    const busy = Math.min(modelMs, end - first), pct = Math.round((busy / Math.max(1, end - first)) * 100);
+    box.querySelector(".tl-sum").textContent = `${zoneName()} · ${span(end - first)} in all · the model was working for ${span(busy)} (${pct}%) · ${trace.length} events${running ? " · live" : ""}`;
   }
+
+  // ---- what is selected --------------------------------------------------------------------------------------
+  function inspectorBox() {
+    const box = el("section", "inspector"); box.id = "inspector"; box.hidden = true; box.setAttribute("aria-label", "Selected event");
+    return box;
+  }
+  function select(seq) {
+    selected = seq;
+    const e = trace.find((x) => x.seq === seq), box = $("inspector"); if (!e || !box) return;
+    const bar = el("div", "insp-bar"), title = el("h3", "", "Selected event");
+    const btn = (label, aria, fn) => { const b = el("button", "insp-btn", label); b.type = "button"; b.setAttribute("aria-label", aria); b.addEventListener("click", fn); return b; };
+    bar.append(title, btn("◀", "Previous event", () => step(seq, -1)), btn("▶", "Next event", () => step(seq, 1)), btn("Close", "Close the selected event", () => deselect()));
+    box.replaceChildren(bar, drawEvent(e, true)); box.hidden = false;
+    for (const n of document.querySelectorAll("#run .sel")) n.classList.remove("sel");
+    const li = document.querySelector(`ol.events .ev[data-seq="${seq}"]`); if (li) li.classList.add("sel");
+    drawTimeline();
+  }
+  function deselect() { selected = null; const box = $("inspector"); if (box) { box.hidden = true; box.replaceChildren(); } for (const n of document.querySelectorAll("#run .sel")) n.classList.remove("sel"); drawTimeline(); }
+  function step(seq, dir) {
+    const list = trace.filter((e) => SELECTABLE.includes(e.kind)), i = list.findIndex((e) => e.seq === seq);
+    const next = list[Math.min(list.length - 1, Math.max(0, (i < 0 ? 0 : i) + dir))]; if (next) select(next.seq);
+  }
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && selected !== null) deselect(); });
 
   (async () => {
     try {

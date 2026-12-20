@@ -45,7 +45,12 @@ export function summarizeCompletion(completion){
  const out={finish:typeof choice?.finish_reason==="string"?choice.finish_reason.slice(0,32):undefined,content:c.text,contentLength:c.length};
  // Providers name the field differently; take the first that is text. Absent means the provider did not send any,
  // which the viewer shows as such rather than as an empty thought.
- const thought=[m.reasoning_content,m.reasoning].find(v=>typeof v==="string"&&v.length>0);
+ let thought=[m.reasoning_content,m.reasoning].find(v=>typeof v==="string"&&v.length>0),said=c;
+ // One of Subconscious's pages describes the reasoning as <think> tags at the start of the content instead.
+ if(thought===undefined&&typeof m.content==="string"){
+  const t=/^\s*<think>([\s\S]*?)<\/think>\s*/.exec(m.content);
+  if(t){thought=t[1];said=clip(m.content.slice(t[0].length));out.content=said.text;out.contentLength=said.length;}
+ }
  if(thought!==undefined){const r=clip(thought,REASONING_PREVIEW);out.reasoning=r.text;out.reasoningLength=r.length;}
  if(Array.isArray(m.tool_calls))out.toolCalls=m.tool_calls.slice(0,16).map(summarizeCall);
  const u=completion?.usage;

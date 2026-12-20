@@ -166,7 +166,10 @@ const briefCall=c=>{
 
 // Subconscious-specific adapter. No worker-supplied endpoint or credentials.
 // Pricing must be verified and supplied by the trusted controller.
-export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,settleSpend,settle=true,fetcher=fetch}){
+export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,settleSpend,settle=true,thinking,fetcher=fetch}){
+ // thinking: "on" or "off" sends Subconscious's chat_template_kwargs.enable_thinking; unset leaves the provider's default.
+ // It is the operator's setting, never the worker's: the worker's chat is validated against a strict subset.
+ if(thinking!==undefined&&!(["on","off"].includes(thinking)))throw Error("invalid Subconscious configuration");
  if(typeof token!=="string"||!token||typeof baseURL!=="string"||!baseURL.startsWith("https://")||baseURL.endsWith("/")||/[@?#\s]/.test(baseURL)||
     typeof model!=="string"||!model||typeof reserveSpend!=="function"||!tariff)throw Error("invalid Subconscious configuration");
  for(const n of [tariff.inputPerMillion,tariff.outputPerMillion,tariff.overheadTokens])
@@ -182,7 +185,8 @@ export function subconsciousInference({token,baseURL,model,tariff,reserveSpend,s
   const started=Date.now();
   const data=await jsonResponse(fetcher,baseURL+"/chat/completions",{
    method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
-   body:JSON.stringify({...chat,model,max_tokens:op.maxOutputTokens,stream:false})
+   body:JSON.stringify({...chat,model,max_tokens:op.maxOutputTokens,stream:false,
+    ...(thinking===undefined?{}:{chat_template_kwargs:{enable_thinking:thinking==="on"}})})
   },{max:MODEL_MAX,timeoutMs:MODEL_TIMEOUT_MS});
   if(data.model!==model||!Array.isArray(data.choices)||data.choices.length!==1)throw Error("invalid completion");
   const m=data.choices[0].message;

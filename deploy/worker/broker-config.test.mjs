@@ -35,3 +35,9 @@ test("the cached-input rate is optional, positive and never above the input rate
    {SYMPHONY_SPEND_SETTLE:"yes"},{SYMPHONY_SPEND_SETTLE:""},{SYMPHONY_SPEND_SETTLE:"OFF"},{SYMPHONY_SPEND_SETTLE:"1"}])
   assert.throws(()=>configuredProviders(store,{...env,...bad}),/./,JSON.stringify(bad));
 });
+test("the thinking switch is on, off or unset, and nothing else",()=>{
+ const store={reserveSpend(){},settleSpend(){}};
+ for(const ok of [{},{SYMPHONY_MODEL_THINKING:"on"},{SYMPHONY_MODEL_THINKING:"off"}])assert.equal(configuredProviders(store,{...env,...ok}).mode,"configured");
+ for(const bad of [{SYMPHONY_MODEL_THINKING:"yes"},{SYMPHONY_MODEL_THINKING:""},{SYMPHONY_MODEL_THINKING:"ON"},{SYMPHONY_MODEL_THINKING:"high"}])
+  assert.throws(()=>configuredProviders(store,{...env,...bad}),/./,JSON.stringify(bad));
+});

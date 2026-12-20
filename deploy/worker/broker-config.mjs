@@ -29,6 +29,10 @@ export function configuredProviders(store,env=process.env){
  // Settling a call to its reported usage is on unless the operator turns it off (the reservation then stands, as before).
  const switchValue=env.SYMPHONY_SPEND_SETTLE;
  if(switchValue!==undefined&&!["on","off"].includes(switchValue))throw Error("invalid broker configuration");
+ // Whether the model's reasoning is switched on at the provider (Subconscious's chat_template_kwargs.enable_thinking).
+ // Unset leaves the provider's own default, which is what runs before this setting existed did.
+ const thinking=env.SYMPHONY_MODEL_THINKING;
+ if(thinking!==undefined&&!["on","off"].includes(thinking))throw Error("invalid broker configuration");
  if(typeof store?.reserveSpend!=="function")throw Error("missing spend ledger");
- return {mode:"configured",...controllerProviders({store,githubToken,discoveryToken:env.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN,provider:{token,baseURL,model,tariff,settle:switchValue!=="off"}})};
+ return {mode:"configured",...controllerProviders({store,githubToken,discoveryToken:env.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN,provider:{token,baseURL,model,tariff,settle:switchValue!=="off",...(thinking===undefined?{}:{thinking})}})};
 }
