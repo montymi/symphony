@@ -381,23 +381,42 @@
   // The checks the agent asked for during the run, one receipt per round, each describing only the candidate it ran on.
   function roundsSection(rounds) {
     const sec = el("div", "qa-sub");
-    sec.append(el("h4", "", "Checks run during the run"),
+    sec.append(el("h4", "", "Validation rounds"),
       el("p", "qa-muted", "Each round validated the agent's edits as they stood, in the trusted check sandbox. A round describes that candidate only, not the final one."));
     rounds.forEach((rd, i) => {
       const bad = Array.isArray(rd.checks) ? rd.checks.find(c => !["passed", "not_run"].includes(c.outcome)) : undefined;
       const word = {passed: "passed", failed: "failed", incomplete: "incomplete"}[rd.status] || "unavailable";
-      const details = el("details", "qa-round"); details.open = i === rounds.length - 1;
+      const details = el("details", "qa-round");
+      details.dataset.round = String(rd.round);
+      const previous = [...$("quality").querySelectorAll(".qa-round")].find(node => node.dataset.round === details.dataset.round);
+      details.open = previous?.open ?? (i === rounds.length - 1);
       details.append(el("summary", "", "Round " + rd.round + " · " + word + (bad ? " · " + bad.name + " on the " + (bad.on === "base" ? "baseline" : "candidate") : "") +
         (Number.isSafeInteger(rd.at) ? " · " + new Date(rd.at).toISOString() : "")));
       if (Array.isArray(rd.checks)) details.append(checkTable(rd));
-      if (rd.head) { const line = el("div", "qa-hash"); line.append(el("span", "", "Candidate commit"), el("code", "", rd.head)); details.append(line); }
+      if (rd.cleanup === "unconfirmed") details.append(el("p", "qa-fail", "Validation environment cleanup unconfirmed."));
+      for (const [label, value] of [["Candidate commit", rd.head], ["Receipt", rd.id]]) {
+        if (!value) continue;
+        const line = el("div", "qa-hash"); line.append(el("span", "", label), el("code", "", value)); details.append(line);
+      }
       sec.append(details);
     });
     return sec;
   }
+  // Progress is a trace observation. Only the controller's receipt can establish a pass.
+  function pendingRound(run, validation) {
+    if (validation.status !== "unrecorded" || run.state !== "running" || historyLoading ||
+        listed.get(run.name)?.outcome || trace.some(e => e.kind === "run.outcome" || e.kind === "trace.truncated")) return null;
+    const latest = [...trace].reverse().find(e => e.kind === "checks.started" || e.kind === "checks.finished");
+    if (latest?.kind !== "checks.started") return null;
+    const round = parse(latest.data)?.round;
+    if (!Number.isSafeInteger(round) || round < 1 || meta.rounds?.some(r => r.round >= round)) return null;
+    return round;
+  }
+
   function drawQuality() {
     const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
-    const status = {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
+    const pending = pendingRound(r, v);
+    const status = pending ? ["live", "Round " + pending + " · awaiting results"] : {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
       incomplete: ["idle", "Validation incomplete"], unrecorded: ["idle", "No validation receipt"], unavailable: ["bad", "Validation evidence unavailable"]}[v.status] || ["idle", "Validation evidence unavailable"];
     const head = el("div", "qa-head");
     head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
@@ -416,8 +435,10 @@
       const outcome = [...trace].reverse().find(e => e.kind === "run.outcome");
       const od = outcome ? parse(outcome.data) : {}, row = listed.get(r.name) || {};
       const code = od?.code ?? row.outcome_code, detail = od?.detail ?? row.outcome_detail;
-      if (code === "validation_check_failed" && /^verify_/.test(detail || ""))
-        content.push(el("p", "qa-fail", "Blocked before checks: validator could not verify the pinned baseline (" + detail + ")."));
+      if (pending) content.push(el("p", "qa-muted", "The controller started a check round. No result has been recorded for this round yet."));
+      else if (["validation_failed", "validation_check_failed", "validation_commit_mismatch"].includes(code) &&
+               ["verify_root", "verify_base", "verify_head", "verify_tree", "verify_diff"].includes(detail))
+        content.push(el("p", "qa-fail", "Validation stopped while verifying the pinned baseline (" + detail + ")."));
       else content.push(el("p", "qa-muted", Array.isArray(meta.rounds) && meta.rounds.length
         ? "No final validation receipt is recorded for this run. The rounds below ran while it was live."
         : "No independently recorded check results are available. Test execution and outcomes are unverified."));
@@ -593,6 +614,17 @@
       }
     } else if (kind === "repo.read") { label = "file read"; text = d.path || ""; }
     else if (kind === "repo.error" || kind === "model.error") { label = "error"; text = (d.path || "") + (d.stage ? " " + d.stage : ""); bad = true; }
+    else if (kind === "checks.started") { label = "checks started"; text = "Round " + d.round; }
+    else if (kind === "checks.finished") {
+      label = "checks ended";
+      bad = d.passed === false;
+      text = "Round " + d.round + (d.incomplete ? " · incomplete" : bad ? " · failed" : " · see QA for recorded evidence");
+    }
+    else if (kind === "context.request" || kind === "context.read" || kind === "context.failed") {
+      bad = kind === "context.failed";
+      label = bad ? "graph error" : kind === "context.request" ? "graph query" : "graph result";
+      text = "Ariadne · " + d.verb + " · " + d.name + (kind === "context.read" ? " · " + num(d.bytes) + " bytes" + (d.clipped ? " · clipped" : "") : "");
+    }
     else if (kind === "proposal.saved") { label = "proposal saved"; text = "Durable proposal #" + d.seq + " · " + short(d.head, 12); }
     else if (kind === "proposal.resumed") { label = "resumed proposals"; text = num(d.inherited) + " inherited · " + num(d.dropped) + " conflicting edits dropped · from " + short(d.sourceRun, 19); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }

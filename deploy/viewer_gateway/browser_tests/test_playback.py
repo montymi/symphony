@@ -159,6 +159,25 @@ class PlaybackTest(unittest.TestCase):
         events.append(event(8, now + 25000, "checkpoint.reused", {"sourceRun": "previous-run", "id": "a" * 64}))
         expect(feed.locator('[data-seq="8"]')).to_contain_text("fresh validation required", timeout=8000)
 
+        # A live start is progress only. A round terminal event without a receipt cannot be presented as a pass.
+        qa.locator(".qa-round").first.locator("summary").click()
+        events.extend([
+            event(9, now + 26000, "context.read", {"verb": "query", "name": "Ticket", "bytes": 73}),
+            event(10, now + 27000, "checks.started", {"round": 3}),
+        ])
+        expect(qa).to_contain_text("Round 3 · awaiting results", timeout=8000)
+        expect(qa.locator(".qa-round").first).to_have_attribute("open", "")
+        expect(feed.locator('[data-seq="9"]')).to_contain_text("Ariadne · query · Ticket · 73 bytes")
+        events.append(event(11, now + 28000, "checks.finished", {"round": 3, "passed": True}))
+        expect(qa).to_contain_text("No validation receipt", timeout=8000)
+        expect(qa).not_to_contain_text("Recorded checks passed")
+        events.extend([
+            event(12, now + 29000, "checks.started", {"round": 4}),
+            event(13, now + 30000, "run.outcome", {"outcome": "failed", "code": "validation_failed", "detail": "verify_base"}),
+        ])
+        expect(qa).to_contain_text("verifying the pinned baseline (verify_base)", timeout=8000)
+        expect(qa).not_to_contain_text("awaiting results")
+
         # Opening a different run clears the old cursor/timers and disables seeking.
         page.locator('[data-name="old-run"]').click()
         expect(status).to_have_text("Waiting for events")
