@@ -167,7 +167,7 @@ TRANSPORT_ERRORS = ("ConnectError", "ReadTimeout", "ConnectTimeout", "APIConnect
 CHECK_POLL_SECONDS = 10
 CHECK_WAIT_SECONDS = 30 * 60
 CHECK_REFUSALS = {"rounds": "You have used all of your check rounds. Finish with your best proposal.",
-                  "time": "There is not enough time left for another check run. Finish with your best proposal.",
+                  "time": "There is not enough time left for another check run. Finish with your best proposal now; the controller validates it after you stop.",
                   "busy": "A check run is already in progress.",
                   "unavailable": "The checks are not available for this run."}
 

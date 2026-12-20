@@ -48,3 +48,16 @@ test("the repair report stays within its byte cap for multibyte output",()=>{
  assert.ok(text.endsWith("[output clipped]"));
  assert.ok(!text.includes("\uFFFD"));
 });
+
+test("a round starts only if the previous round's length still fits before the worker's end",async()=>{
+ const END=3000000,ROUND=300000,NEED=Math.ceil(ROUND*1.25)+30000; // 5 min round: 6.25 min + 30 s
+ const make=(t0)=>{const clock={t:t0};const rc=createRepairChecks({now:()=>clock.t,minRemainingMs:900000});
+  rc.register(run,{deadline:END,check:async()=>{clock.t+=ROUND;return {passed:false};}});return {clock,rc};};
+ // the first round needs the conservative 15-minute default
+ let {clock,rc}=make(END-899999);assert.equal(rc.start(run,{}).reason,"time","no previous round yet");
+ ({clock,rc}=make(END-900000));assert.equal(rc.start(run,{}).status,"started");await tick();
+ // then the estimate is what that round took: it fits at the boundary and not a millisecond later
+ clock.t=END-NEED;assert.equal(rc.start(run,{}).status,"started");await tick();
+ ({clock,rc}=make(END-900000));rc.start(run,{});await tick();
+ clock.t=END-NEED+1;assert.equal(rc.start(run,{}).reason,"time");
+});
