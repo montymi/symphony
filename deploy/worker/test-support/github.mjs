@@ -48,6 +48,10 @@ export function gitMock({repo="montymi/sesh",base="main",read="read",write="writ
    const number=prs.length+7;data={...body,number,state:"open",html_url:"https://github.com/"+repo+"/pull/"+number,
     head:{sha:refs.get(body.head),ref:body.head,repo:{full_name:repo}},base:{sha:refs.get(body.base),ref:body.base,repo:{full_name:repo}}};prs.push(data);
   }else if(/^\/pulls\/\d+$/.test(path)&&method==="GET"){data=prs.find(p=>p.number===Number(path.split("/").at(-1)));if(!data)status=404;}
+  else if(path.startsWith("/compare/")&&method==="GET"){
+   const [from,to]=path.slice("/compare/".length).split("?")[0].split("...");
+   data=state.compare?.(from,to);if(!data)status=404;
+  }
   else throw Error("unexpected "+method+" "+path);
   const override=await state.hook?.(call,data,status);
   return override??response(data??{},status);

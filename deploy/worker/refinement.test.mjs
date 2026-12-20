@@ -92,3 +92,46 @@ test("real Git accepts the exact child but atomically refuses an intervening rew
  await advanceRef(plan,"test",send);
  assert.equal(git(["rev-parse",ref]),prev);
 });
+
+const MOVED="e".repeat(40);
+const ahead=(files,extra={})=>(from,to)=>from===commit&&to===MOVED?{status:"ahead",behind_by:0,total_commits:1,files,...extra}:undefined;
+const named=names=>names.map(filename=>({filename}));
+test("a refinement of an unmerged draft still delivers when main moved on elsewhere",async()=>{
+ const {adapter,p,child,url,git}=await setup();
+ git.refs.set("main",MOVED);
+ git.compare=ahead(named(["backend/authkit/kits.py","requirements.txt"]));
+ const prepared=await adapter.prepare(child);
+ assert.equal(prepared.base,commit,"the signed base is still the base the draft was built on");
+ assert.deepEqual(prepared.commit.parents,[p.head]);
+ await assert.rejects(adapter({...child,prepared,validation:passingReceipt(p)}));
+ assert.equal(await validatedWrite(adapter,child),url);
+ assert.equal(git.prs.length,1);assert.equal(git.prs[0].head.sha,prepared.head);
+ const compares=git.calls.filter(c=>c.path.startsWith("/compare/"));
+ assert.ok(compares.length>0&&compares.every(c=>c.method==="GET"&&c.path.startsWith("/compare/"+commit+"..."+MOVED)));
+});
+test("it is refused when main moved under a file the run may write, or the comparison cannot be trusted",async()=>{
+ const cases={
+  "a written file changed":ahead(named(["other.py","a.py"])),
+  "a written file was renamed away":ahead([{filename:"b.py",previous_filename:"a.py"}]),
+  "the base is no longer in main's history":(from,to)=>({status:"diverged",behind_by:2,total_commits:3,files:[]}),
+  "main was rewound":(from,to)=>({status:"behind",behind_by:1,total_commits:0,files:[]}),
+  "the file list may be truncated":ahead(named(Array.from({length:100},(_,i)=>"f"+i+".py"))),
+  "too many commits to judge":ahead(named(["x.py"]),{total_commits:251}),
+  "the comparison is unavailable":()=>undefined
+ };
+ for(const [why,compare] of Object.entries(cases)){
+  const {adapter,child,git}=await setup();
+  const before=git.calls.length;
+  git.refs.set("main",MOVED);git.compare=compare;
+  await assert.rejects(adapter.prepare(child),e=>["delivery_base_changed","delivery_github_refused"].includes(e.code),why);
+  assert.ok(git.calls.slice(before).every(c=>c.method==="GET"),why+": nothing was written");
+ }
+});
+test("a new PR, unlike a refinement, still requires main exactly where its tree was built",async()=>{
+ const {adapter,child,git}=await setup();
+ const before=git.calls.length;
+ git.refs.set("main",MOVED);git.compare=ahead(named(["unrelated.py"]));
+ const {target,...fresh}=child;
+ await assert.rejects(adapter.prepare(fresh),e=>e.code==="delivery_base_changed");
+ assert.ok(git.calls.slice(before).every(c=>!c.path.startsWith("/compare/")),"no comparison is even asked for");
+});

@@ -55,7 +55,20 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const get=path=>request("GET",path),post=(path,body)=>request("POST",path,body);
  const maybe=async path=>{try{return await get(path);}catch(e){if(e.status===404)return undefined;throw e;}};
  const fresh=p=>{if(!Number.isSafeInteger(p.expiresAt)||now()>=p.expiresAt-30000)throw fail("delivery_claim_expired");};
- const assertBase=async p=>{if((await get("/git/ref/heads/"+p.baseName)).object?.sha!==p.base)throw fail("delivery_base_changed");};
+ // A new PR must find the base branch exactly where its tree was built. A refinement edits a draft that is not merged, so the
+ // branch moving on is not what it must refuse: losing the base the draft was built on, or a change under a file it may write, is.
+ // Anything it cannot establish (a rewound or diverged branch, a long or truncated comparison) is refused as before.
+ const assertBase=async p=>{
+  const head=(await get("/git/ref/heads/"+p.baseName)).object?.sha;
+  if(head===p.base)return;
+  if(!p.target||typeof head!=="string"||!SHA.test(head))throw fail("delivery_base_changed");
+  const cmp=await get("/compare/"+p.base+"..."+head+"?per_page=100");
+  const files=cmp?.files;
+  if(cmp?.status!=="ahead"||cmp.behind_by!==0||!Number.isSafeInteger(cmp.total_commits)||cmp.total_commits>250||!Array.isArray(files)||files.length>=100)
+   throw fail("delivery_base_changed");
+  const owned=new Set([...scope.files,...scope.newFiles]);
+  if(files.some(f=>owned.has(f?.filename)||(f?.previous_filename&&owned.has(f.previous_filename))))throw fail("delivery_base_changed");
+ };
  const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
  const bodyFor=p=>(p.target?p.target.priorBody+"\n\n## Refinement from "+p.target.head+"\n\nTechnical contract \`"+p.target.contract+"\`\n\n":"")+`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
   (p.validation?receiptBlock(p.validation):"")+"\n\n"+marker(p);
