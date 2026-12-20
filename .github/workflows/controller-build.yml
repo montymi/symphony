@@ -57,3 +57,21 @@ jobs:
           python -m pip install --require-hashes -r deploy/viewer_gateway/requirements.lock
           python -m pip install pytest==9.2.0
           python -m pytest -q ops/zeus scripts/test_release.py
+
+  viewer-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the isolated browser test runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/viewer-browser"
+          source "$RUNNER_TEMP/viewer-browser/bin/activate"
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise the run history at desktop, tablet and phone sizes
+        run: |
+          source "$RUNNER_TEMP/viewer-browser/bin/activate"
+          python deploy/viewer_gateway/browser_tests/test_run_history.py
