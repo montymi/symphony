@@ -198,3 +198,18 @@ class Promotion(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "moved"):
                 release.release(self.args)
         self.assertEqual(self.count("git push"), 0)
+
+    def test_operator_exit_code_distinguishes_refusal_from_ambiguous_push(self):
+        self.assertEqual(release.main(["--sha", self.previous]), 3)
+        self.deployment_states = ["FAILED", "CRASHED"]
+        self.assertEqual(release.main(["--sha", self.target]), 1)
+        self.assertEqual(release.main(["--sha", self.target]), 1)
+        self.assertEqual(self.count("git push"), 1)
+
+    def test_push_timeout_is_ambiguous(self):
+        def lost(cmd):
+            if cmd[:2] == ["git", "push"]:
+                raise subprocess.TimeoutExpired(cmd, 90)
+            return self.command(cmd)
+        with patch.object(release, "sh", side_effect=lost):
+            self.assertEqual(release.main(["--sha", self.target]), 1)

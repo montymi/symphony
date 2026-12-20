@@ -4,3 +4,4 @@ elixir/deps
 elixir/log
 **/.env
 **/.env.*
+ops/zeus

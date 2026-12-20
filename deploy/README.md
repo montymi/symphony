@@ -228,6 +228,8 @@ A call with no usage report, an odd one (negative or fractional counts, a total 
 
 ## Releasing
 
+[Zeus](../ops/zeus/README.md) can queue this operation for a separate operator on a trusted host. Installing Symphony does not start Zeus or authorize a release.
+
 Railway follows `release`. Merging to `main` leaves the controller running. A restart during a run can cost the remaining 30-minute claim lease.
 
 ### See why a release is waiting

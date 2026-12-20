@@ -36,3 +36,24 @@ jobs:
         run: python -m unittest discover -p 'test_*.py'
       - name: Verify the production release guard
         run: python -m unittest discover -s ../../scripts -p test_release.py
+  zeus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          install: true
+          cache: true
+          working_directory: deploy/worker
+      - name: Exercise the private Zeus API and operator with fake providers
+        working-directory: deploy/worker
+        run: |
+          python -m venv "$RUNNER_TEMP/zeus"
+          source "$RUNNER_TEMP/zeus/bin/activate"
+          cd ../..
+          python -m pip install --require-hashes -r deploy/viewer_gateway/requirements.lock
+          python -m pip install pytest==9.2.0
+          python -m pytest -q ops/zeus scripts/test_release.py
