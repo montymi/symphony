@@ -57,7 +57,7 @@ export function createDispatcher({store,client,seams,dispatch=dispatchOnce,owner
    const scope=await resolved.scope.resolve(binding);
    const runtime=await resolved.runtime.build(scope);
    const result=await dispatch({...runtime,store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,...(scope.readMode===undefined?{}:{readMode:scope.readMode}),
-    readTicket:read,admit:resolved.admission.admit,validate:resolved.validation.validate,
+    readTicket:read,admit:resolved.admission.admit,preflight:resolved.validation.preflight,validate:resolved.validation.validate,
     claimTicket:async b=>{
      try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
      catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}

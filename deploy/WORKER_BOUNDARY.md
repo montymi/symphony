@@ -51,3 +51,11 @@ Fail-closed seams (`dispatch-seams.mjs`, codes `admission_not_configured`, `scop
 - Wiring (`dispatch-wiring.mjs`): as for scope and admission, an injected `validation`/`runtime` seam always wins; with no `SYMPHONY_VALIDATION_*` / `SYMPHONY_RUNTIME_*` variables the fail-closed default stays; present-but-partial or invalid config refuses startup with `invalid_validation_config` / `invalid_runtime_config`. Tests inject fakes only: no live Vercel, GitHub or network access.
 
 Tests: `node --test deploy/worker/*.test.mjs` and `mix test test/sesh_bridge_test.exs`.
+
+### Independent validator smoke (#118)
+
+An operator can run `node /app/worker/validator-smoke.mjs OWNER/FIXTURE FULL_COMMIT_SHA` inside the controller image with an approved disposable fixture in policy. This creates one billable, nonpersistent validator with the same checkout credentials, image and network policy as validation. It never starts the controller server, opens the run store, calls a model, runs repository scripts, claims tickets or writes to GitHub. Run only with operator approval. Preserve its single JSON receipt and exit status. A production proof needs a known release SHA and the correct environment class.
+
+Dispatch also runs the smoke on a disposable checkout of the admitted base after consuming the single-use statement and before creating a nonce. It verifies the git root, exact HEAD, readable tree and clean tracked diff. A confirmed stopped session is required. The live binding and statement expiry are checked again before claiming. A failed smoke leaves the ticket unclaimed and requires a fresh admission. This prevents repeated provisioning by the poller. The standalone smoke never authorizes dispatch or replaces base and candidate checks.
+
+The controller logs a bounded VALIDATOR_PREFLIGHT receipt. A null provider status means no usable HTTP error status. An unconfirmed cleanup requires provider reconciliation, including after a create timeout. Sandbox lifetime is capped at the lower of the operator limit and 120 seconds. No exception text, checkout content or credential is included.

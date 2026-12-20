@@ -69,9 +69,99 @@ async function run(vm,spec,ms){
  if(r.exitCode!==0)throw Object.assign(refused("check_failed"),{output:scrubOutput(out+(out&&err?"\n":"")+err)});
  return out;
 }
-export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.now}){
+// Common provisioning for the independent smoke and the candidate validator.
+function sandboxOptions(c,profile,repo,timeout){
+ return {token:c.token,teamId:c.teamId,projectId:c.projectId,
+  ...(profile.image?{image:profile.image}:{}),
+  source:{type:"git",url:repoUrl(repo.name),revision:repo.commit,depth:1,...(c.gitToken?{username:"x-access-token",password:c.gitToken}:{})},
+  persistent:false,timeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}};
+}
+
+async function cloneRoot(vm,repo,ms){
+ for(const cwd of [`/vercel/${repo.name.split("/")[1]}`,"/vercel/sandbox"]){
+  try{await run(vm,{cmd:"git",args:["rev-parse","--show-toplevel"],cwd},ms);return cwd;}catch{}
+ }
+}
+
+function providerStatus(error){
+ const status=error?.response?.status??error?.status??error?.statusCode;
+ return Number.isInteger(status)&&status>=400&&status<600?status:null;
+}
+function category(error,status,stage){
+ if(status===401||status===403)return "authentication";
+ if(status===429||status===402)return "quota";
+ if(status===408||error?.code==="validation_timeout"||error?.name==="TimeoutError")return "timeout";
+ if(status>=500)return "provider_outage";
+ if(status!==null||stage==="configuration")return "configuration";
+ if(stage==="cleanup")return "cleanup_failed";
+ if(error instanceof SeamError)return "test_failed";
+ return "provider_error";
+}
+
+// This path has no store, broker, claim, candidate, or writer. Output is an allowlist,
+// even for SDK errors, and the timeout of the VM itself bounds any lost create.
+export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,now=Date.now}){
+ const started=now(),timeout=Math.min(120000,maxSandboxMs(env));
+ const release=env.RAILWAY_GIT_COMMIT_SHA;
+ const receipt={version:1,release:typeof release==="string"&&SHA.test(release)?release:null,
+  project:"validation",environment:["production","staging","development"].includes(env.RAILWAY_ENVIRONMENT_NAME)?env.RAILWAY_ENVIRONMENT_NAME:"other",
+  stage:"configuration",category:null,providerStatus:null,cleanup:"not_created",passed:false};
+ let vm;
+ try{
+  const c=parseValidation(env);
+  if(!isRepo(repo?.name)||typeof repo.commit!=="string"||!SHA.test(repo.commit))throw invalid();
+  const profile=policy().profileFor(repo.name);
+  const Sandbox=await bounded(load(),5000);
+  if(typeof Sandbox?.create!=="function")throw invalid();
+  receipt.stage="create";
+  receipt.cleanup="unconfirmed";
+  const pending=Promise.resolve(Sandbox.create({...sandboxOptions(c,profile,repo,timeout),signal:AbortSignal.timeout(45000)}));
+  try{vm=await bounded(pending,45000);}
+  catch(e){
+   // An SDK ignoring cancellation may still return a handle after our deadline.
+   pending.then(late=>late.stop({signal:AbortSignal.timeout(10000)})).catch(()=>{});
+   throw e;
+  }
+  receipt.stage="verify_root";
+  const cwd=await bounded(cloneRoot(vm,repo,5000),12000);
+  if(!cwd)throw refused("missing_checkout");
+  const git=args=>bounded(run(vm,{cmd:"git",args,cwd},5000),6000);
+  receipt.stage="verify_head";
+  if((await git(["rev-parse","HEAD"])).trim()!==repo.commit)throw refused("commit_mismatch");
+  receipt.stage="verify_tree";
+  if(!SHA.test((await git(["rev-parse","HEAD^{tree}"])).trim()))throw refused("tree_mismatch");
+  receipt.stage="verify_diff";
+  await git(["diff","--exit-code","HEAD","--"]);
+  receipt.stage="cleanup";
+ }catch(error){
+  receipt.providerStatus=providerStatus(error);
+  receipt.category=category(error,receipt.providerStatus,receipt.stage);
+ }finally{
+  if(vm){
+   try{
+    const stopped=await bounded(vm.stop({signal:AbortSignal.timeout(10000)}),10000);
+    if(stopped?.status!=="stopped")throw refused("cleanup_failed");
+    receipt.cleanup="stopped";
+   }catch(error){
+    if(!receipt.category){
+     receipt.providerStatus=providerStatus(error);
+     receipt.category=category(error,receipt.providerStatus,"cleanup");
+    }
+   }
+  }
+ }
+ receipt.passed=receipt.category===null&&receipt.cleanup==="stopped";
+ receipt.durationMs=Math.max(0,now()-started);
+ return Object.freeze(receipt);
+}
+export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.now,log=console.log}){
  const c=parseValidation(env);
  return Object.freeze({configured:true,
+  async preflight(repo){
+   const receipt=await validatorPreflight({env,repo,loadSandbox:load,now});
+   log("VALIDATOR_PREFLIGHT "+JSON.stringify(receipt));
+   return receipt;
+  },
   async validate({repo,replacements,claim,plan,onFailure}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
@@ -89,16 +179,10 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
    let vm,passed=false,failure,stage="create";
    try{
-    vm=await Sandbox.create({token:c.token,teamId:c.teamId,projectId:c.projectId,
-     ...(profile.image?{image:profile.image}:{}),
-     source:{type:"git",url:repoUrl(repo.name),revision:repo.commit,depth:1,...(c.gitToken?{username:"x-access-token",password:c.gitToken}:{})},
-     persistent:false,timeout:sandboxTimeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}});
+    vm=await Sandbox.create(sandboxOptions(c,profile,repo,sandboxTimeout));
     // Where the clone is. The universal image clones into /vercel/<repo> while commands start in /vercel, so a command with no
     // directory finds no repository; an older image clones into its default directory. Commands and writes use the clone's own path.
-    let root;
-    for(const d of [`/vercel/${repo.name.split("/")[1]}`,"/vercel/sandbox"]){
-     try{await run(vm,{cmd:"git",args:["rev-parse","--show-toplevel"],cwd:d},30000);root=d;break;}catch{}
-    }
+    const root=await cloneRoot(vm,repo,30000);
     const at=cwd=>root?(cwd&&cwd!=="."?`${root}/${cwd}`:root):cwd;
     const inRoot=(spec,ms)=>run(vm,root?{...spec,cwd:at(spec.cwd)}:spec,ms);
     stage="verify_base";

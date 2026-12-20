@@ -43,7 +43,7 @@ test("valid env configures both seams; dispatch is still gated by the flag and n
  assert.deepEqual(startSeshDispatch({env:{...runtimeEnv,...validationEnv},store:storeFor(t),seams:{}}),{status:"disabled"});
 });
 test("an injected seam wins over env; present-but-invalid or partial config refuses startup",async t=>{
- const real={configured:true,validate(){},build(){}};
+ const real={configured:true,preflight(){},validate(){},build(){}};
  const d=await wake({...base,SYMPHONY_BRIDGE_CONTROLLER_PORT:"39034",...runtimeEnv,...validationEnv,SYMPHONY_VALIDATION_CHECKS:"garbage"},{admission:ok,scope:ok,validation:real,runtime:real},t);
  assert.equal(d.status,"enabled");
  const partialRuntime={...runtimeEnv};delete partialRuntime.SYMPHONY_RUNTIME_SPEND_MICRODOLLARS;

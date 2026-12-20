@@ -144,7 +144,7 @@ test("wiring end to end: scope seam is built from the verified statement; missin
  const fetcher=async()=>({status:200,text:async()=>JSON.stringify(ticket)});
  const seen=[];
  const stop={configured:true,async build(scope){seen.push(scope);throw new SeamError("probe_stop");}};
- const ok={configured:true,validate:async()=>true};
+ const ok={configured:true,preflight(){},validate:async()=>true};
  const env=base(sdir,["39211","39212"]);
  const d=startSeshDispatch({env,store,seams:{validation:ok,runtime:stop},fetcher,log:()=>{}});
  t.after(()=>d.server.close());

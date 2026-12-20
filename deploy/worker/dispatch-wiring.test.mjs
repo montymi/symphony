@@ -22,11 +22,11 @@ test("default seams refuse with explicit codes; injected seams must be configure
  await assert.rejects(failClosedSeams.validation.validate(),{code:"validation_not_configured"});
  await assert.rejects(failClosedSeams.runtime.build(),{code:"runtime_not_configured"});
  assert.equal(firstUnconfigured(resolveSeams()),"admission_not_configured");
- const real={configured:true,admit(){},resolve(){},validate(){},build(){}};
+ const real={configured:true,admit(){},resolve(){},preflight(){},validate(){},build(){}};
  const all=resolveSeams({admission:real,scope:real,validation:real,runtime:real});
  assert.equal(firstUnconfigured(all),null);
  assert.equal(firstUnconfigured(resolveSeams({admission:real,scope:real,validation:real})),"runtime_not_configured");
- for(const bad of [{admission:{admit(){}}},{admission:{configured:true}},{scope:null},{validation:{configured:"yes",validate(){}}}])
+ for(const bad of [{admission:{admit(){}}},{admission:{configured:true}},{scope:null},{validation:{configured:"yes",validate(){}}},{validation:{configured:true,validate(){}}}])
   assert.throws(()=>resolveSeams(bad),SeamError);
  assert.throws(()=>resolveSeams({other:real}),{code:"unknown_seam"});
  assert.throws(()=>{failClosedSeams.admission.configured=true;"use strict"},TypeError);

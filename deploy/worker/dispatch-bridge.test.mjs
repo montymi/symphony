@@ -47,7 +47,7 @@ function setup(t,over={}){
   admission:{configured:true,admit:async(b,r,sc)=>{events.push("admit");return {...b,repo:r.name,commit:r.commit,fileScopeHash:sc.fileScopeHash,subject:"owner-1",userAuthorized:true,serviceAuthorized:true,
    ariadne:{status:"unavailable",reason:"user_not_entitled",sourceVerified:true}}}},
   scope:{configured:true,resolve:async()=>({repo,files:["a.py"],newFiles:[]})},
-  validation:{configured:true,validate:async({plan})=>{events.push("validate");return passingReceipt(plan)}},
+  validation:{configured:true,preflight:async()=>({passed:true,cleanup:"stopped",stage:"cleanup",category:null}),validate:async({plan})=>{events.push("validate");return passingReceipt(plan)}},
   runtime:{configured:true,build:async()=>({broker:"https://symphony.montymi.com",limits:{models:["m"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
    preparePR:async a=>prepareFake(store,a),verifyPR:async()=>true,
    create:async()=>({stop:async()=>events.push("stop")}),
@@ -220,7 +220,7 @@ test("recovery without a durable preclaim or after a run row exists is refused",
 });
 
 test("trusted validation refusal after the claim keeps the lock and writes no PR",async t=>{
- const k=setup(t,{validation:{configured:true,validate:async()=>false}});
+ const k=setup(t,{validation:{configured:true,preflight:async()=>({passed:true,cleanup:"stopped",stage:"cleanup",category:null}),validate:async()=>false}});
  const r=await finish(await k.make().handle(payload));
  assert.deepEqual(r,{outcome:"failed",code:"validation_receipt_mismatch",retained:true});
  assert.equal(k.events.includes("pr"),false);assert.equal(k.eng.submits.length,0);
@@ -412,4 +412,24 @@ test("dispatch waits for boot recovery and overlapping wake-ups cannot race the 
  assert.equal(reads,0);assert.equal(k.eng.claims.length,0);
  resume();
  assert.deepEqual(await finish(await pending),{outcome:"submitted"});
+});
+
+test("a failed or incomplete preflight cannot mint a nonce, claim, launch or deliver",async t=>{
+ for(const result of [undefined,{passed:false},{passed:true,cleanup:"unconfirmed"},{passed:true,cleanup:"stopped",category:"test_failed",stage:"cleanup"}]){
+  const k=setup(t);
+  k.seams.validation.preflight=async r=>{assert.deepEqual(r,repo);return result;};
+  const done=await finish(await k.make().handle(payload));
+  assert.deepEqual(done,{outcome:"failed",code:"validation_preflight_failed",retained:false});
+  assert.equal(k.store.getPreclaim(30,1),undefined);
+  assert.equal(k.store.hasRun(30,1),false);
+  assert.deepEqual([k.eng.claims,k.eng.submits,k.events],[[],[],["admit"]]);
+ }
+});
+
+test("the live ticket is rechecked after a successful preflight",async t=>{
+ const k=setup(t),pass=k.seams.validation.preflight;
+ k.seams.validation.preflight=async()=>{k.eng.revision++;return pass();};
+ const done=await finish(await k.make().handle(payload));
+ assert.equal(done.code,"stale_notification");
+ assert.deepEqual([k.eng.claims,k.eng.submits,k.events],[[],[],["admit"]]);
 });

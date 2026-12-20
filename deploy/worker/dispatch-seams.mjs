@@ -29,7 +29,7 @@
 //   Trusted, operator-owned run scope (pinned main commit, admitted paths <=16). Ticket text
 //   must never choose paths or commit. Implemented by scope-resolver.mjs: read from the verified, signed admission statement (not env).
 //
-// VALIDATION  {configured:true, validate({repo,replacements,claim}):Promise<true>}
+// VALIDATION  {configured:true, preflight(repo), validate({repo,replacements,claim,plan})}
 //   Real trusted validator (outside the worker). Returns a bounded validation receipt for
 //   every configured check on both pinned base and exact planned candidate commit. Missing,
 //   failed or mismatched evidence refuses PR creation and Sesh submission.
@@ -44,7 +44,7 @@ const refuse=code=>async()=>{throw new SeamError(code);};
 export const failClosedSeams=Object.freeze({
  admission:Object.freeze({configured:false,admit:refuse("admission_not_configured")}),
  scope:Object.freeze({configured:false,resolve:refuse("scope_not_configured")}),
- validation:Object.freeze({configured:false,validate:refuse("validation_not_configured")}),
+ validation:Object.freeze({configured:false,preflight:refuse("validation_not_configured"),validate:refuse("validation_not_configured")}),
  runtime:Object.freeze({configured:false,build:refuse("runtime_not_configured")})
 });
 const method={admission:"admit",scope:"resolve",validation:"validate",runtime:"build"};
@@ -54,6 +54,7 @@ export function resolveSeams(provided={}){
   const seam=provided[name];
   if(seam===undefined){out[name]=failClosedSeams[name];continue;}
   if(seam?.configured!==true||typeof seam[method[name]]!=="function")throw new SeamError("invalid_"+name+"_seam");
+  if(name==="validation"&&typeof seam.preflight!=="function")throw new SeamError("invalid_validation_seam");
   out[name]=seam;
  }
  for(const name of Object.keys(provided))if(!(name in failClosedSeams))throw new SeamError("unknown_seam");

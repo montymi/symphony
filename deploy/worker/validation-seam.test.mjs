@@ -2,7 +2,7 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {SeamError} from "./dispatch-seams.mjs";
-import {createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS,scrubOutput} from "./validation-seam.mjs";
+import {validatorPreflight,createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS,scrubOutput} from "./validation-seam.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {fakePlan} from "./test-support/validation.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
@@ -31,7 +31,7 @@ function fakeSandbox(over={}){
  const vm={
   writeFiles:async f=>{log.files.push(f)},
   runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args,c.cwd)},
-  stop:async()=>{log.stopped++;if(over.stopFails)throw Error("stop")}};
+  stop:async()=>{log.stopped++;if(over.stopFails)throw Error("stop");return {status:over.status??"stopped"};}};
  return {log,load:async()=>({create:async o=>{log.created=o;if(over.createFails)throw Object.assign(Error("create https://x:secret@host"),over.createError??{});return vm}})};
 }
 const seamFor=(sb,env=good)=>createValidationSeam({env,loadSandbox:sb.load});
@@ -207,4 +207,67 @@ test("a failing check's output reaches the callback, scrubbed and bounded, and n
  const again=await seamFor(fakeSandbox({result:(c,a)=>c==="python3"&&a[0]==="manage.py"?{exitCode:1,stdout:async()=>"",stderr:async()=>"boom"}:undefined})).validate({...args,onFailure:()=>{throw Error("x");}});
  assert.equal(again.checks.find(c=>c.outcome==="failed").name,"backend-tests");
  assert.equal(scrubOutput("plain"),"plain");
+});
+
+test("independent preflight uses the pinned validation profile, runs only git and records cleanup",async()=>{
+ const sb=fakeSandbox(),logs=[];
+ const env={...good,RAILWAY_GIT_COMMIT_SHA:"f".repeat(40),RAILWAY_ENVIRONMENT_NAME:"staging",SYMPHONY_RUNTIME_MAX_SANDBOX_MS:"60000"};
+ const seam=createValidationSeam({env,loadSandbox:sb.load,log:l=>logs.push(l)});
+ const r=await seam.preflight(args.repo);
+ assert.equal(r.passed,true);
+ assert.equal(r.release,env.RAILWAY_GIT_COMMIT_SHA);
+ assert.equal(r.environment,"staging");
+ assert.equal(r.cleanup,"stopped");
+ assert.equal(sb.log.stopped,1);
+ assert.equal(sb.log.created.source.revision,commit);
+ assert.equal(sb.log.created.projectId,good.SYMPHONY_VALIDATION_VERCEL_PROJECT_ID);
+ assert.deepEqual(sb.log.created.networkPolicy.allow,TEST_POLICY.profileFor(args.repo.name).hosts);
+ assert.equal(sb.log.created.timeout,60000);
+ assert.equal(sb.log.created.persistent,false);
+ assert.deepEqual(sb.log.created.ports,[]);
+ assert.deepEqual(sb.log.files,[]);
+ assert.ok(sb.log.commands.every(c=>c.cmd==="git"));
+ assert.deepEqual(sb.log.commands.map(c=>c.args[1]),["--show-toplevel","HEAD","HEAD^{tree}","--exit-code"]);
+ assert.deepEqual(logs,["VALIDATOR_PREFLIGHT "+JSON.stringify(r)]);
+ assert.doesNotMatch(logs[0],/montymi|validation-vercel-token|prj_2|bbbbbbbb/);
+});
+
+test("preflight categorizes failures without exception strings, credentials or private labels",async()=>{
+ for(const [status,category] of [[401,"authentication"],[403,"authentication"],[402,"quota"],[429,"quota"],[400,"configuration"],[503,"provider_outage"],[null,"provider_error"]]){
+  const sb=fakeSandbox({createFails:true,createError:{response:{status}}});
+  const env={...good,RAILWAY_ENVIRONMENT_NAME:"private",RAILWAY_GIT_COMMIT_SHA:"secret"};
+  const r=await validatorPreflight({env,repo:args.repo,loadSandbox:sb.load});
+  assert.deepEqual([r.passed,r.stage,r.category,r.providerStatus,r.cleanup],[false,"create",category,status,"unconfirmed"]);
+  assert.doesNotMatch(JSON.stringify(r),/secret|private|host|https/);
+ }
+ const bad=await validatorPreflight({env:{},repo:args.repo});
+ assert.deepEqual([bad.category,bad.cleanup],["configuration","not_created"]);
+});
+
+test("preflight refuses a wrong checkout, dirty diff and failed or uncertain cleanup",async()=>{
+ for(const [arg,stage] of [["HEAD","verify_head"],["HEAD^{tree}","verify_tree"],["--exit-code","verify_diff"]]){
+  const sb=fakeSandbox({result:(_,a)=>a[1]===arg?{exitCode:arg==="--exit-code"?1:0,stdout:async()=>"private output"}:undefined});
+  const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+  assert.deepEqual([r.stage,r.passed,r.category,r.cleanup],[stage,false,"test_failed","stopped"]);
+  assert.equal(sb.log.stopped,1);
+  assert.doesNotMatch(JSON.stringify(r),/private output/);
+ }
+ for(const o of [{stopFails:true},{status:"stopping"}]){
+  const sb=fakeSandbox(o);
+  const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+  assert.deepEqual([r.passed,r.category,r.cleanup],[false,"cleanup_failed","unconfirmed"]);
+ }
+});
+
+test("create timeout refuses even if the SDK ignores abort and the late VM is stopped",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ let resolve,stopped=0;
+ const p=validatorPreflight({env:good,repo:args.repo,loadSandbox:async()=>({create:()=>new Promise(r=>{resolve=r;})})});
+ await new Promise(setImmediate);
+ t.mock.timers.tick(45001);
+ const r=await p;
+ assert.deepEqual([r.passed,r.category,r.cleanup],[false,"timeout","unconfirmed"]);
+ resolve({stop:async()=>{stopped++;}});
+ await new Promise(setImmediate);
+ assert.equal(stopped,1);
 });

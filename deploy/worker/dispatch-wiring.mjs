@@ -34,7 +34,7 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
   const scope=admission&&seams.scope===undefined?createScopeSeam({reader:admission}):undefined;
   // Same rule for validation and runtime: injected wins, absent config stays fail-closed, invalid config refuses startup.
   const sdk=loadSandbox?{loadSandbox}:{};
-  const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,...sdk}):undefined;
+  const validation=injected&&seams.validation===undefined&&hasValidationEnv(env)?createValidationSeam({env,log,...sdk}):undefined;
   const runtime=injected&&seams.runtime===undefined&&hasRuntimeEnv(env)?createRuntimeSeam({env,...sdk}):undefined;
   const wired=injected?{...seams,...(admission?{admission}:{}),...(scope?{scope}:{}),...(validation?{validation}:{}),...(runtime?{runtime}:{})}:seams;
   const dispatcher=createDispatcher({store,client,seams:wired,log,bootRecovery});

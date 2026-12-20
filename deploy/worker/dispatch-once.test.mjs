@@ -17,6 +17,7 @@ function setup(t,ariadne={}){
  let active=store;t.after(()=>{active.close();rmSync(dir,{recursive:true,force:true})});
  const claims=[],runs=[];
  const args={store,repo,files:["a.py"],newFiles:["migration.py"],readTicket:async()=>ticket,
+  preflight:async()=>({passed:true,cleanup:"stopped",stage:"cleanup",category:null}),
   admit:async(b,r,s)=>({...b,repo:r.name,commit:r.commit,fileScopeHash:s.fileScopeHash,subject:"user-1",
     userAuthorized:true,serviceAuthorized:true,ariadne:{status:"available",serviceAuthorized:true,userRepoVisible:true,
      snapshot:"graph-1",asOf:repo.commit,queries:["repos","query","neighbors","connections","decisions"],
@@ -64,4 +65,11 @@ test("not ready, changed approval text, invalid paths and mismatched claims cann
  args.files=["a.py"];args.claimTicket=async()=>({id:31});
  await assert.rejects(dispatchOnce(args),/claim response/);
  assert.equal(runs.length,0);
+});
+
+test("an admission that expires during preflight cannot claim",async t=>{
+ const {args,claims}=setup(t),admit=args.admit;
+ args.admit=async(...a)=>({...await admit(...a),expiresAt:Date.now()});
+ await assert.rejects(dispatchOnce(args),{code:"admission_expired"});
+ assert.equal(claims.length,0);
 });

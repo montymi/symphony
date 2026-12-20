@@ -2,6 +2,7 @@
 // The admission adapter must resolve current user entitlement and repository
 // visibility via Charon; it must never trust ticket text or model assertions.
 import {createHash} from "node:crypto";
+import {SeamError} from "./dispatch-seams.mjs";
 import {executeApproved} from "./controller.mjs";
 import {isRepo,isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
@@ -49,7 +50,7 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
  throw Error("Ariadne entitlement unknown or required integration unavailable");
 }
 
-export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,files,newFiles=[],readMode,execute=executeApproved,recover=false,...runtime}){
+export async function dispatchOnce({store,readTicket,admit,preflight,claimTicket,repo,files,newFiles=[],readMode,execute=executeApproved,recover=false,...runtime}){
  const item=await readTicket();
  if(item?.status!=="ready"&&!(recover&&item?.status==="doing"))return {status:"not_ready"};
  const binding=approvedTicket(item,{recover});
@@ -68,6 +69,16 @@ export async function dispatchOnce({store,readTicket,admit,claimTicket,repo,file
  const admission=await admit(binding,repo,{...scope,fileScopeHash});
  if(admission?.readMode!==readMode)throw Error("read discovery admission refused");
  const evidence=checkAdmission(admission,binding,repo,fileScopeHash);
+ // Only a consumed, authorized statement may provision a VM. A repeated poll
+ // cannot spend against that statement again, even when provisioning fails.
+ const smoke=await preflight(repo);
+ if(smoke?.passed!==true||smoke.cleanup!=="stopped"||smoke.stage!=="cleanup"||smoke.category!==null)
+   throw new SeamError("validation_preflight_failed");
+ const current=await readTicket();
+ const live=approvedTicket(current,{recover});
+ if(current.status!==item.status||live.ticketId!==binding.ticketId||live.revision!==binding.revision||
+    live.session!==binding.session||live.textHash!==binding.textHash)throw new SeamError("stale_notification");
+ if(admission.expiresAt!==undefined&&Date.now()>=admission.expiresAt)throw new SeamError("admission_expired");
  const digest=hash(JSON.stringify({evidence,fileScopeHash}));
  const {context,...metadata}=evidence;
  const recorded=JSON.stringify({...metadata,fileScopeHash,...(readMode===undefined?{}:{readMode}),...(context?{contextHash:hash(context)}:{})});

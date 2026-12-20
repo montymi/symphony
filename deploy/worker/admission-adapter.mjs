@@ -102,7 +102,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     catch { return fail("admission_replay_store_failed"); }
     if (first !== true) fail("admission_replayed");
     return {ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash,repo:repo.name,commit:repo.commit,
-      fileScopeHash,...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
+      fileScopeHash,...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),expiresAt:s.expires_at*1000,subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
   }
   return Object.freeze({configured:true,admit,readStatement});
 }
