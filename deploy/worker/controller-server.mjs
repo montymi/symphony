@@ -1,3 +1,4 @@
+import {createReviewReader} from "./quality-review.mjs";
 // Controller-only listener. No public minting, claim, dispatch or administrative route.
 import {openRunStore} from "./run-store.mjs";
 import {createLoopbackBroker} from "./broker-http.mjs";
@@ -21,7 +22,8 @@ const orphans=store.unresolved().filter(r=>["starting","running","stopping"].inc
 const {mode,readFile,infer}=configuredProviders(store);
 // The run viewer's read API exists only when the operator sets SYMPHONY_UI_TOKEN; the gateway holds it.
 const uiToken=process.env.SYMPHONY_UI_TOKEN;
-const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken,visibility,issuer:hasPolicy()?policy().connect.issuer:undefined}):undefined;
+const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken,visibility,
+ reviewReader:createReviewReader({token:process.env.SYMPHONY_RUNTIME_GITHUB_READ_TOKEN}),issuer:hasPolicy()?policy().connect.issuer:undefined}):undefined;
 
 // Off unless SYMPHONY_SESH_DISPATCH=enabled. Admission is real but verifies Charon-signed
 // statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still

@@ -413,15 +413,102 @@
     return round;
   }
 
+  function reviewSections(q, v, proposed) {
+    const parity = el("div", "qa-sub"), review = el("div", "qa-sub"), matrix = q.matrix;
+    parity.append(el("h4", "", "Business requirements & edge cases"));
+    review.append(el("h4", "", "Independent code review"));
+    const reviews = q.status === "matched" ? q.reviews : undefined;
+    if (!matrix) {
+      parity.append(el("p", "qa-muted", "Criterion-to-test mapping not recorded. Functional parity and edge-case coverage remain unverified."));
+    } else {
+      const links = (reviews || []).flatMap(r => r.links.map(link => ({...link, review: r.id})));
+      const details = el("details", "qa-matrix");
+      details.open = $("quality").querySelector(".qa-matrix")?.open ?? (matrix.criteria.length <= 5);
+      const linked = matrix.criteria.filter(c => links.some(l => l.criterion === c.id && l.spec >= 0)).length;
+      details.append(el("summary", "", linked + " of " + matrix.criteria.length + " source rows linked to tests · coverage unverified"));
+      details.append(el("p", "qa-muted", "T is the approved title. L numbers refer to description lines. Topic labels are inferred. A suite result cannot prove an individual requirement."));
+      const hash = el("div", "qa-hash");
+      hash.append(el("span", "", matrix.repo + " · Approved text hash"), el("code", "", matrix.textHash));
+      details.append(hash);
+      const fileLabel = i => {
+        const f = matrix.files[i];
+        const kind = f.test ? (f.added ? "New test" : "Existing test") : (f.added ? "New file" : "Existing file");
+        const state = f.blob ? (f.added ? "created" : "changed") : proposed.has(f.path) ? "proposed" : "in scope";
+        return kind + " · " + f.path + " · " + state;
+      };
+      const renderRow = (id, label, refs) => {
+        const row = el("div", "qa-criterion");
+        row.append(el("strong", "", label));
+        for (const i of refs) row.append(el("div", "qa-muted", "Mentioned · " + fileLabel(i)));
+        const findings = links.filter(l => l.criterion === id);
+        if (!findings.length) row.append(el("div", "qa-muted", "No review mapping"));
+        for (const l of findings) {
+          const result = v.checks[l.step];
+          const line = el("div", "qa-finding");
+          line.append(el("strong", l.state === "open" || l.state === "blocked" ? "qa-fail" : "",
+            "Review #" + l.review + " · " + l.severity + " · " + l.state),
+            el("div", "", fileLabel(l.file)),
+            el("div", "", l.spec >= 0 ? fileLabel(l.spec) : "No test linked"),
+            el("div", "", result ? "Candidate suite · " + result.name + " · " + result.outcome.replace("_", " ") : "No check linked"));
+          row.append(line);
+        }
+        details.append(row);
+      };
+      for (const c of matrix.criteria) renderRow(c.id, c.id + " · " + (c.topics.join(", ") || "Approved text"), c.refs);
+      if (matrix.truncated) details.append(el("p", "qa-fail", "Only the first 64 nonempty rows are shown."));
+      parity.append(details);
+      const extras = new Set(links.map(l => l.criterion).filter(id => /^(edge|inferred)-/.test(id)));
+      if (extras.size) {
+        details.append(el("h4", "", "Outside approved requirements"),
+          el("p", "qa-muted", "These suggestions require human approval before they change the ticket’s intent."));
+        for (const id of extras) renderRow(id, (id.startsWith("edge-") ? "Proposed edge case" : "Inferred requirement") + " · " + id.split("-")[1], []);
+      }
+      if (matrix.hasCandidate) {
+        const files = el("details", "qa-files");
+        files.open = $("quality").querySelector(".qa-files")?.open ?? false;
+        const changed = matrix.files.filter(f => f.blob);
+        files.append(el("summary", "", "Candidate files · " + changed.length + " changed · " + changed.filter(f => f.test).length + " test-like"));
+        files.append(el("p", "qa-muted", "File types are inferred from paths. Test-only scope and individual test execution require independent verification."));
+        matrix.files.forEach((f, i) => {
+          if (!f.blob) return;
+          const line = el("div", "qa-hash");
+          line.append(el("span", "", fileLabel(i)), el("code", "", f.blob));
+          files.append(line);
+        });
+        parity.append(files);
+      }
+    }
+    if (reviews?.length) {
+      if (q.conflict) review.append(el("p", "qa-fail", "Conflicting review evidence · human review required"));
+      review.append(el("p", "qa-muted", "GitHub submissions on the recorded head from repository collaborators other than the PR author."));
+      for (const r of reviews) {
+        const state = {APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", COMMENTED: "Commented"}[r.state];
+        review.append(el("div", "qa-review", "Review #" + r.id + " · GitHub user #" + r.reviewer + " · " + state + " · " + new Date(r.at).toISOString()));
+      }
+    } else if (q.status === "matched" && !reviews) {
+      review.append(el("p", "qa-muted", "Review history unavailable or incomplete."));
+    } else {
+      review.append(el("p", "qa-muted", "No independent reviewer findings verified for the current head."));
+    }
+    review.append(el("p", "qa-muted", "No owner decision recorded. Checks and review submissions do not authorize delivery."));
+    return [parity, review];
+  }
+
   function drawQuality() {
     const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
-    const pending = pendingRound(r, v);
+    const pending = pendingRound(r, v), q = meta.quality || {};
+    const historical = ["stale", "policy_changed", "closed", "unavailable"].includes(q.status);
     const status = pending ? ["live", "Round " + pending + " · awaiting results"] : {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
       incomplete: ["idle", "Validation incomplete"], unrecorded: ["idle", "No validation receipt"], unavailable: ["bad", "Validation evidence unavailable"]}[v.status] || ["idle", "Validation evidence unavailable"];
+    if (historical && v.status === "passed") status.splice(0, 2, "idle", "Historical checks only");
     const head = el("div", "qa-head");
     head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
     const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
     const content = [head, note];
+    const freshness = {matched: "PR head, base and check configuration matched", stale: "PR changed · fresh validation required",
+      policy_changed: "Check configuration changed · fresh validation required", closed: "PR closed · historical evidence only",
+      unavailable: "Current evidence unavailable", no_pr: "No recorded pull request", unverified: "Current PR head and policy not verified"}[q.status];
+    if (freshness && v.id) content.push(el("p", historical ? "qa-fail" : "qa-muted", freshness + (q.at ? " · " + new Date(q.at).toISOString() : "")));
     if (["passed", "failed", "incomplete"].includes(v.status) && Array.isArray(v.checks)) {
       content.push(checkTable(v));
       if (v.cleanup !== "stopped") content.push(el("p", "qa-fail", "Validation environment cleanup unconfirmed."));
@@ -429,7 +516,7 @@
       for (const [label, value] of [["Receipt", v.id], ["Base commit", v.base], ["Base tree", v.baseTree], ["Candidate commit", v.head], ["Candidate tree", v.tree], ["Check configuration", v.configHash]]) {
         const line = el("div", "qa-hash"); line.append(el("span", "", label), el("code", "", value)); details.append(line);
       }
-      details.append(el("p", "qa-muted", "Finished " + new Date(v.finishedAt).toISOString() + " · Checks apply to the recorded candidate only. Current PR head and policy not verified."));
+      details.append(el("p", "qa-muted", "Finished " + new Date(v.finishedAt).toISOString() + " · Checks apply to the recorded candidate only." + (freshness ? "" : " Current PR head and policy not verified.")));
       content.push(details);
     } else {
       const outcome = [...trace].reverse().find(e => e.kind === "run.outcome");
@@ -445,12 +532,16 @@
     }
     if (Array.isArray(meta.rounds) && meta.rounds.length) content.push(roundsSection(meta.rounds));
     const proposed = new Set();
+    const admitted = q.matrix && new Set(q.matrix.files.map(f => f.path));
     for (const event of trace) {
       if (event.kind !== "model.response") continue;
       const calls = parse(event.data)?.toolCalls;
       if (!Array.isArray(calls)) continue;
       for (const c of calls) {
         if (!["propose_edit", "propose_new_file"].includes(c?.name) || typeof c.path !== "string") continue;
+        // A model can put arbitrary prose into a path. Prefer the signed scope.
+        if (admitted ? !admitted.has(c.path) : c.path.length > 512 ||
+            !c.path.split("/").every(part => /^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$/.test(part) && !/\.(key|pem)$/i.test(part))) continue;
         if (/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(c.path)) proposed.add(c.path);
       }
     }
@@ -464,11 +555,7 @@
     }
     if (historyLoading || trace.some(e => e.kind === "trace.truncated")) tests.append(el("p", "qa-muted", "Recording incomplete; additional proposals may exist."));
     content.push(tests);
-    const parity = el("div", "qa-sub"); parity.append(el("h4", "", "Business requirements & edge cases"),
-      el("p", "qa-muted", "Criterion-to-test mapping not recorded. Functional parity and edge-case coverage remain unverified."));
-    const review = el("div", "qa-sub"); review.append(el("h4", "", "Independent code review"),
-      el("p", "qa-muted", "No independent reviewer findings or owner decision recorded. Check results are not code-review approval."));
-    content.push(parity, review);
+    content.push(...reviewSections(q, v, proposed));
     box.replaceChildren(...content);
   }
 

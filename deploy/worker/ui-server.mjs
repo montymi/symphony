@@ -1,3 +1,4 @@
+import {qualityEvidence} from "./quality-review.mjs";
 import {validationEvidence,validationRounds} from "./validation-evidence.mjs";
 // The run viewer's read API: GETs under /ui/api on the controller's loopback listener, each needing the bearer
 // token (SYMPHONY_UI_TOKEN, 64 hex chosen by the operator). The viewer gateway (deploy/viewer_gateway) holds that
@@ -38,7 +39,7 @@ function releaseSnapshot(store){
  }catch{}
 }
 
-export function createUi({store,token,visibility="shared",issuer}){
+export function createUi({store,token,visibility="shared",issuer,reviewReader}){
  visibility=parseRunVisibility(visibility);
  if(typeof token!=="string"||!UI_TOKEN_RE.test(token)||typeof store?.listRuns!=="function")throw Error("invalid run viewer configuration");
  if(visibility==="per-initiator"&&(typeof issuer!=="string"||!ISSUER.test(issuer)||
@@ -78,8 +79,13 @@ export function createUi({store,token,visibility="shared",issuer}){
     const text=store.traceReasoning(run.name,Number(mr[2]));
     return text===undefined?json(res,404,{error:"not found"}):json(res,200,{seq:Number(mr[2]),text});
    }
-   if(m[2]===undefined&&url.search==="")return json(res,200,{run:{name:run.name,ticket:run.ticket_id,revision:run.revision,state:run.state,updated_at:run.updated_at,expires_at:run.expires_at,
-    ...(review?{ownership:store.runOwner(run.name)===undefined?"legacy-unassigned":"assigned"}:{})},validation:validationEvidence(store,run),rounds:validationRounds(store,run)});
+   if(m[2]===undefined&&url.search===""){
+    const validation=validationEvidence(store,run),rounds=validationRounds(store,run);
+    const respond=quality=>json(res,200,{run:{name:run.name,ticket:run.ticket_id,revision:run.revision,state:run.state,updated_at:run.updated_at,expires_at:run.expires_at,
+     ...(review?{ownership:store.runOwner(run.name)===undefined?"legacy-unassigned":"assigned"}:{})},validation,rounds,quality});
+    const evidence=qualityEvidence(store,run,validation,reviewReader);
+    return evidence instanceof Promise?evidence.then(respond):respond(evidence);
+   }
    if(m[2]==="usage"&&url.search==="")return json(res,200,store.usageForRun(run.name));
    if(m[2]==="events"){
     const after=url.searchParams.get("after"),limit=url.searchParams.get("limit");

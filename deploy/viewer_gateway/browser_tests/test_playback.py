@@ -42,11 +42,13 @@ class PlaybackTest(unittest.TestCase):
             event(1, now, "model.request", {"call": 1, "messages": 1, "new": [{"role": "user", "preview": "Implement ticket"}]}),
             event(2, now + 5000, "repo.read", {"path": "app.py"}),
             event(3, now + 5000, "model.response", {"call": 1, "latencyMs": 5000, "content": "First test proposal",
-                   "toolCalls": [{"name": "propose_new_file", "path": "tests/test_boundary.py"}]}),
+                   "toolCalls": [{"name": "propose_new_file", "path": "tests/test_boundary.py"},
+                                 {"name": "propose_edit", "path": "tests/PRIVATE NOTE"}]}),
             event(4, now + 10000, "model.response", {"call": 2, "latencyMs": 2000, "content": "Check the edge cases"}),
             event(5, now + 20000, "model.error", {"stage": "validation"}),
             event(6, None, "repo.error", {"path": "unknown-time"}),
         ]
+        quality = {}
         writes = []
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
@@ -86,7 +88,10 @@ class PlaybackTest(unittest.TestCase):
                                 "checks": [{"name": "unit", "on": "base", "outcome": "passed", "durationMs": 100},
                                            {"name": "unit", "on": "candidate", "outcome": outcome, "durationMs": 200}]}
                     rounds = [round_(1, "failed", "failed"), round_(2, "passed", "passed")] if name == "example-run" else []
-                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}, "validation": evidence, "rounds": rounds})
+                    if quality:
+                        evidence = round_(1, "passed", "passed")
+                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}, "validation": evidence,
+                                    "rounds": rounds, "quality": quality})
             elif path in ("/ui", "/ui/"):
                 r.fulfill(path=UI / "index.html")
             elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
@@ -109,6 +114,7 @@ class PlaybackTest(unittest.TestCase):
         expect(qa).to_contain_text("Round 1 · failed · unit on the candidate")
         expect(qa).to_contain_text("Round 2 · passed")
         expect(qa).to_contain_text("tests/test_boundary.py")
+        expect(qa).not_to_contain_text("PRIVATE NOTE")
         expect(qa).to_contain_text("Functional parity and edge-case coverage remain unverified")
         expect(qa).to_contain_text("No independent reviewer findings")
         expect(feed.locator(".ev").first).to_have_attribute("data-seq", "6")
@@ -189,6 +195,35 @@ class PlaybackTest(unittest.TestCase):
         qa.locator("summary").click()
         expect(qa).to_contain_text("c" * 40)
         expect(qa).to_contain_text("Current PR head and policy not verified")
+        link = {"criterion": "L1", "file": 0, "spec": 1, "step": 1, "severity": "high", "state": "open"}
+        quality.update({
+            "status": "matched", "at": now, "conflict": True,
+            "reviews": [{"id": 9, "reviewer": 44, "state": "APPROVED", "at": now, "links": []},
+                        {"id": 10, "reviewer": 45, "state": "CHANGES_REQUESTED", "at": now,
+                         "links": [link, {**link, "criterion": "edge-empty", "state": "skipped"},
+                                   {**link, "criterion": "inferred-recovery", "state": "blocked"}]}],
+            "matrix": {"repo": "example/project", "textHash": "sha256:" + "f" * 64,
+                       "criteria": [{"id": "T", "topics": [], "refs": []},
+                                    {"id": "L1", "topics": ["validation"], "refs": [0]}],
+                       "files": [{"path": "edit.py", "test": False, "added": False, "blob": "e" * 40},
+                                 {"path": "test_edit.py", "test": True, "added": True, "blob": "b" * 40}],
+                       "hasCandidate": True, "truncated": False},
+        })
+        page.locator('[data-name="old-run"]').click()
+        for label in ["Conflicting review evidence", "1 of 2 source rows linked", "L1 · validation",
+                      "Proposed edge case · empty", "Inferred requirement · recovery", "high · skipped", "high · blocked",
+                      "Review #10 · GitHub user #45", "Candidate suite · unit · passed", "No owner decision"]:
+            expect(qa).to_contain_text(label)
+        qa.locator(".qa-files summary").click()
+        expect(qa.locator(".qa-files")).to_contain_text("New test · test_edit.py · created")
+        self.assertTrue(qa.evaluate("node => node.scrollWidth <= node.clientWidth + 1"))
+        # A superseded receipt remains visible, with no green overall badge or findings.
+        quality["status"] = "stale"
+        page.locator('[data-name="old-run"]').click()
+        expect(qa).to_contain_text("PR changed · fresh validation required")
+        expect(qa).to_contain_text("Historical checks only")
+        expect(qa).not_to_contain_text("Recorded checks passed")
+        expect(qa).not_to_contain_text("GitHub user #45")
         self.assertEqual(writes, [])
         self.assertEqual(errors, [])
 

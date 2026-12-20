@@ -89,5 +89,5 @@ export async function dispatchOnce({store,readTicket,admit,preflight,claimTicket
     claim.ready_revision!==binding.revision||claim.text_hash!==binding.textHash||claim.nonce!==nonce)
    throw Error("claim response binding refused");
  // Only verified architecture context reaches the worker. It is not approval text.
- return execute({...runtime,store,claim,repo,session:binding.session,files:scope.files,newFiles:scope.newFiles,...(readMode===undefined?{}:{readMode}),task:binding.task,architecture:evidence});
+ return execute({...runtime,store,claim,repo,session:binding.session,files:scope.files,newFiles:scope.newFiles,...(readMode===undefined?{}:{readMode}),task:binding.task,approvedText:{title:current.title,description:current.description},architecture:evidence});
 }

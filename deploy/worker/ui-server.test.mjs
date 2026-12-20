@@ -143,3 +143,15 @@ test("QA is read only and receipt access happens after run visibility authorizat
  assert.equal(JSON.parse(call(ui,path,{headers:projected("per-initiator")}).b).validation.status,"passed");
  assert.equal(reads,1);
 });
+
+test("revision 18 shape preserves failed candidate backend and both unexecuted frontend steps",()=>{
+ const names=["py-install","py-test-backend","js-install","js-test-frontend"];
+ const checks=["base","candidate"].flatMap(on=>names.map((name,i)=>{
+  const outcome=on==="base"||!i?"passed":i===1?"failed":"not_run";
+  return {...check(on,outcome),name,...(outcome==="failed"?{durationMs:197600}:{})};
+ }));
+ const v=readQa(qa(record({...receipt(checks),finishedAt:205000})));
+ assert.equal(v.status,"failed");
+ assert.deepEqual(v.checks.map(c=>c.outcome),["passed","passed","passed","passed","passed","failed","not_run","not_run"]);
+ assert.equal(v.checks[5].durationMs,197600);
+});

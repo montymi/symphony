@@ -260,3 +260,11 @@ details.reasoning pre,details.raw pre{max-height:22rem;overflow:auto;margin:4px 
 .qa-proposals { padding-left: 18px; margin: 6px 0; font-size: 12px; }
 .qa-round { margin-top: 8px; }
 .qa-round summary { cursor: pointer; font-size: 12px; }
+
+.qa-matrix, .qa-files, .qa-review { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.qa-matrix summary, .qa-files summary { cursor: pointer; }
+.qa-criterion { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.qa-criterion:last-child { border-bottom: 0; }
+.qa-criterion .qa-muted { margin: 3px 0; }
+.qa-matrix h4 { margin-top: 10px; }
+.qa-finding { margin: 6px 0; padding-left: 9px; border-left: 2px solid var(--line); line-height: 1.5; }

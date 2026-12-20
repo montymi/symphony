@@ -269,6 +269,10 @@ The viewer is part of the same image, so a UI change ships with the next release
 
 `https://symphony.montymi.com/ui` shows each run as it happens: the model calls and what they carried, the edits the agent proposed, and what each call cost (the usage ledger above). It is read-only: nothing it serves can start, stop, claim, edit or release anything.
 
+The [quality evidence contract](../docs/contracts/quality-evidence.md) explains
+approved source rows, exact candidate files, GitHub head checks and structured
+review links. These read-only observations never authorize delivery.
+
 Three parts, so that no browser ever holds a credential that reads runs:
 
 | Part | Does |

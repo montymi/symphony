@@ -3,7 +3,7 @@
 import {checkScopePaths,fileScopeHash} from "./scope-policy.mjs";
 import {createHash} from "node:crypto";
 const get=(db,sql,...params)=>db.prepare(sql).get(...params);
-function binding(db,run){
+export function binding(db,run){
  const pre=get(db,"SELECT * FROM preclaims WHERE ticket_id=? AND revision=?",run.ticket_id,run.revision);
  const owner=get(db,"SELECT * FROM run_owners WHERE run_name=?",run.name);
  if(!pre||!owner||pre.repo!==run.repo||pre.commit_sha!==run.commit_sha||pre.created_at>run.updated_at)return undefined;

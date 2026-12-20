@@ -6,7 +6,7 @@ import {isDiscoveryPath as discoveryPath} from "./scope-policy.mjs";
 const MAX=131072;
 // GitHub reads are small and quick; a model call may write a long reply, so it gets a larger bound and more time.
 const MODEL_MAX=1048576,MODEL_TIMEOUT_MS=280000;
-async function jsonResponse(fetcher,url,options,{max=MAX,timeoutMs=15000}={}){
+export async function jsonResponse(fetcher,url,options,{max=MAX,timeoutMs=15000}={}){
  const response=await fetcher(url,{...options,redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
  if(!response.ok||!response.body)throw Object.assign(Error("upstream refused"),
   {code:response.status>=400&&response.status<500?"upstream_refused":"upstream_outcome_unknown"});

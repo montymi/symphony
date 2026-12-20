@@ -3,6 +3,7 @@
 // local filesystem, never inside a worker or on a shared network filesystem.
 import { DatabaseSync } from "node:sqlite";
 import {createCandidateCheckpoints, checkpointKey} from "./candidate-checkpoints.mjs";
+import {createQualityMatrix} from "./quality-matrix.mjs";
 import {createProposalJournal} from "./proposal-journal.mjs";
 import {createRepairChecks} from "./repair-checks.mjs";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
@@ -518,6 +519,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       if(!key)return undefined;
       return transaction(()=>checkpoints.capture(name,plan,replacements,now));
     },
+    quality:createQualityMatrix(db),
     saveValidationReceipt(name,plan,receipt,now=Date.now()) {
       return transaction(()=>{
         const run=get(name);

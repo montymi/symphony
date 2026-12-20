@@ -9,7 +9,7 @@ import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
-export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
+export async function executeApproved({store,claim,repo,session,task,approvedText,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -24,6 +24,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  let lastGood;
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
  const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
+ // Optional QA observations never change claim, delivery or validator authority.
+ try{if(approvedText)store.quality?.capture(plan.name,approvedText,scope);}catch{}
  const restored=store.restoreCandidate?.(plan.name,scope);
  let replacements;
  if(restored){
@@ -124,6 +126,7 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  // A passing round on exactly this commit already is the independent validation of it; anything else is validated now.
  const validation=lastGood&&lastGood.head===prepared.head?lastGood.validation:await validate({repo,replacements,claim,plan:prepared});
  store.saveValidationReceipt(plan.name,prepared,validation);
+ try{store.quality?.candidate(plan.name,prepared,replacements,validation);}catch{}
  store.requireValidationReceipt(plan.name,{...prepared,validation});
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");
  store.beginDelivery(plan.name);
