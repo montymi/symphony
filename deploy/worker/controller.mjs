@@ -28,6 +28,8 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  const target=parent?.target;
  let lastGood;
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
+ // Checks are for the worker's use, so they end when its sandbox does (planRun sized it), not only when the lease does.
+ const workerEnds=Math.min(plan.expiresAt,Date.now()+plan.timeout);
  const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
  // Optional QA observations never change claim, delivery or validator authority.
  try{if(approvedText)store.quality?.capture(plan.name,approvedText,scope);}catch{}
@@ -43,7 +45,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,permits:cycle?.permits,check:async(state,round)=>{
+     if(repairing)store.repairChecks.register(plan.name,{deadline:workerEnds,permits:cycle?.permits,check:async(state,round)=>{
        // A later attempt supersedes the previous result, even on the same commit.
        // Clear it before the first await, including for aborted or incomplete rounds.
        lastGood=undefined;

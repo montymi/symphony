@@ -1,7 +1,8 @@
 // In-run repair loop: lets an agent ask for the repository's trusted checks on its current proposal and read the result,
 // so a failing check sends it back to fix its work instead of ending the run. Controller memory only. It grants nothing:
 // the checks are the same ones, in the same trusted sandbox, that delivery requires, and a candidate still has to pass them
-// at the end. Bounded by rounds, one at a time, and a floor of lease time left. A restart loses it, and so ends the run.
+// at the end. Bounded by rounds, one at a time, and by the time the worker has left: a round starts only if the previous round's
+// duration (15 minutes before there is one) still fits before `deadline`, the end of the worker's sandbox. A restart loses it.
 import {randomBytes} from "node:crypto";
 export const MAX_ROUNDS=3,MIN_REMAINING_MS=15*60*1000;
 const REPORT_MAX=14000;
@@ -13,7 +14,7 @@ export function createRepairChecks({now=Date.now,rounds=MAX_ROUNDS,minRemainingM
   // `check(state,round)` is the controller's own closure; `deadline` is the claim's expiry in ms.
   register(run,{check,deadline,permits}){
    if(typeof run!=="string"||typeof check!=="function"||!Number.isSafeInteger(deadline))throw Error("invalid repair registration");
-   runs.set(run,{check,deadline,permits,round:0,current:undefined});
+   runs.set(run,{check,deadline,permits,round:0,current:undefined,lastRoundMs:undefined});
   },
   unregister(run){runs.delete(run);},
   permits(run,path){return runs.get(run)?.permits?.(path)??true;},
@@ -23,13 +24,16 @@ export function createRepairChecks({now=Date.now,rounds=MAX_ROUNDS,minRemainingM
    if(!r)return refused("unavailable");
    if(r.current&&!r.current.settled)return refused("busy");
    if(r.round>=rounds)return refused("rounds");
-   if(now()+minRemainingMs>r.deadline)return refused("time");
+   // A round must be able to finish before the worker is gone. What the last one took (plus a quarter and half a minute) is the
+   // best estimate there is; before any, the conservative default.
+   const need=r.lastRoundMs===undefined?minRemainingMs:Math.ceil(r.lastRoundMs*1.25)+30000;
+   if(now()+need>r.deadline)return refused("time");
    r.round+=1;
-   const cur={id:randomBytes(16).toString("hex"),round:r.round,settled:false,result:undefined};
+   const cur={id:randomBytes(16).toString("hex"),round:r.round,settled:false,result:undefined},began=now();
    r.current=cur;
    const round=r.round;
    Promise.resolve().then(()=>r.check(state,round)).then(
-    report=>{cur.result={status:"done",round,roundsLeft:rounds-round,report};},
+    report=>{r.lastRoundMs=Math.max(60000,now()-began);cur.result={status:"done",round,roundsLeft:rounds-round,report};},
     ()=>{cur.result={status:"error",round,roundsLeft:rounds-round};}
    ).finally(()=>{cur.settled=true;});
    return {status:"started",id:cur.id,round,roundsLeft:rounds-round};

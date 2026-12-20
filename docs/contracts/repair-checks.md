@@ -44,7 +44,7 @@ An interrupted trace or a missing viewer cannot change a result, grant access or
 
 ## Bounds
 
-- At most 3 rounds, one at a time, and none unless 15 minutes of the claim's lease remain.
+- At most 3 rounds and one at a time. A round starts only if it can finish before the worker's sandbox ends, estimated as the previous round's duration plus a quarter and half a minute (15 minutes before the first). A refused round tells the agent to finish; the controller then validates the final proposal after the worker stops, inside the rest of the lease.
 - A run needs a live broker grant for this exact run; a revoked grant gets 403.
 - The worker receives the first failing check's last 12 KiB of scrubbed output. During RED, mapped candidate
   assertion failures can allow the remaining suites to run so the controller can evaluate every required behavior.

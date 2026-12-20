@@ -342,3 +342,16 @@ test("interrupted delivery reports only a known validation stage and never allow
   assert.deepEqual(events,["launch","stop"]);
  }
 });
+
+test("checks end with the worker's sandbox, not only the lease",async t=>{
+ const {args}=setup(t);
+ args.claim={...args.claim,expires_at:new Date(Date.now()+7200000).toISOString()}; // a lease far longer than the sandbox may live
+ args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);
+ const register=args.store.repairChecks.register;let seen;
+ args.store.repairChecks.register=(run,o)=>{seen=o.deadline;return register(run,o);};
+ args.launch=async(vm,{config})=>({run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"x=2\n"}});
+ const before=Date.now();await executeApproved(args);
+ const lease=Date.parse(args.claim.expires_at);
+ assert.ok(seen<lease-60000,"well before the lease ends");
+ assert.ok(seen>=before&&seen<=Date.now()+2400000+5000,"at the sandbox's own end");
+});
