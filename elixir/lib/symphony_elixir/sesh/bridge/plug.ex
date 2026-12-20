@@ -2,15 +2,16 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
   @moduledoc """
   Loopback-only private API for the trusted controller. Every route requires the
   shared bearer secret and a loopback peer; there is no unauthenticated route.
-  It only exposes: the live ticket read, and exact-revision claim/submit via
+  It exposes bounded Ariadne reads, the live ticket read and exact-revision claim/submit via
   `SymphonyElixir.Sesh.Execution` (idempotency keys and receipts included).
-  The caller supplies no ticket text and no repository, path or grant data.
+  The controller supplies the graph scope. No ticket text or grant data is accepted.
   """
   @behaviour Plug
   import Plug.Conn
   alias SymphonyElixir.Sesh.{Adapter, Bridge, Execution, Policy}
 
   @routes %{
+    "/internal/v1/sesh/context" => :context,
     "/internal/v1/sesh/ticket" => :ticket,
     "/internal/v1/sesh/claim" => :claim,
     "/internal/v1/sesh/submit" => :submit,
@@ -65,6 +66,13 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
       {:ok, _} -> {:error, 400, "invalid_json"}
       {:error, _} -> {:error, 400, "invalid_json"}
       _ -> {:error, 415, "unsupported_media"}
+    end
+  end
+
+  defp handle(:context, body, opts) do
+    case Bridge.Ariadne.read(body, opts) do
+      {:ok, result} -> {200, result}
+      :error -> {422, %{"error" => "context_refused", "outcome" => "refused"}}
     end
   end
 

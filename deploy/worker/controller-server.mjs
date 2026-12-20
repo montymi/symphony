@@ -22,7 +22,7 @@ const {mode,readFile,infer}=configuredProviders(store);
 // The run viewer's read API exists only when the operator sets SYMPHONY_UI_TOKEN; the gateway holds it.
 const uiToken=process.env.SYMPHONY_UI_TOKEN;
 const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:uiToken,visibility,issuer:hasPolicy()?policy().connect.issuer:undefined}):undefined;
-const server=createLoopbackBroker({store,readFile,infer,ui});
+
 // Off unless SYMPHONY_SESH_DISPATCH=enabled. Admission is real but verifies Charon-signed
 // statements and needs pinned keys (SYMPHONY_ADMISSION_*); without them, and for the still
 // missing scope, validation and runtime seams, the fail-closed defaults refuse every run
@@ -32,6 +32,7 @@ const server=createLoopbackBroker({store,readFile,infer,ui});
 let finishBootRecovery;
 const bootRecovery=new Promise(resolve=>{finishBootRecovery=resolve;});
 const dispatch=startSeshDispatch({store,seams:{},bootRecovery});
+const server=createLoopbackBroker({store,readFile,infer,ui,readContext:dispatch.readContext});
 // Private statement intake for Charon-signed admission statements: off unless
 // SYMPHONY_ADMISSION_INTAKE_SECRET is set. Never on the public port; it does not enable dispatch.
 const intake=startAdmissionIntake({store,log:console.log});

@@ -11,10 +11,10 @@ export class BridgeError extends Error{
 export function createBridgeClient({url,secret,fetcher=fetch,timeoutMs=30000}){
  if(typeof url!=="string"||!URL_RE.test(url)||typeof secret!=="string"||!SECRET_RE.test(secret))
   throw Error("invalid bridge client configuration");
- const call=async(path,body)=>{
+ const call=async(path,body,timeout=timeoutMs)=>{
   let res,text;
   try{
-   res=await fetcher(url+"/internal/v1/sesh/"+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(timeoutMs),
+   res=await fetcher(url+"/internal/v1/sesh/"+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(timeout),
     headers:{authorization:"Bearer "+secret,"content-type":"application/json"},body:JSON.stringify(body)});
    text=await res.text();
   }catch{throw new BridgeError("bridge_transport","uncertain");}
@@ -26,6 +26,7 @@ export function createBridgeClient({url,secret,fetcher=fetch,timeoutMs=30000}){
   throw new BridgeError(typeof json?.error==="string"&&/^[a-z_]{1,64}$/.test(json.error)?json.error:"bridge_refused",refused?"refused":"uncertain");
  };
  return Object.freeze({
+  readContext:body=>call("context",body,10000),
   // Live, adapter-normalised ticket. Callers must still verify its hash binding.
   readTicket:id=>call("ticket",{id}),
   // Exact-revision/hash/nonce claim. The nonce is the durable preclaim nonce.

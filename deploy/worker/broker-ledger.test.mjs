@@ -167,3 +167,60 @@ test("HTTP discovery listing and read use the authenticated durable grant, share
  assert.equal((await call(handler,token,{...list,requestId:"3".repeat(32)})).status,403);
  assert.deepEqual(seen.map(op=>[op.kind,op.readMode]),[["repo.list","repository"],["repo.read","repository"]]);
 });
+
+const graph=(plan,i=1)=>({runId:plan.name,kind:"context.read",requestId:i.toString(16).padStart(32,"0"),verb:"query",name:"Ticket.save"});
+test("graph reads need a run grant, have no worker-supplied scope and share the read budget",async t=>{
+ const denied=setup(t);
+ assert.throws(()=>denied.store.authorizeBroker(denied.token,graph(denied.plan)));
+ const {store,plan,token,read}=setup(t,20,{contextVerbs:["query"],files:["a.txt"]});
+ const op=graph(plan);
+ for(const override of [{verb:"connections"},{verb:"access"},{verb:"repos"},{verb:"sesh.claim"},{repo:"sesh"},{commit:plan.repo.commit},
+   {sentence:"query other"},{name:"x@branch"},{name:"other:name"},{name:"x\n"},{name:"a".repeat(121)},{name:42}]){
+  assert.throws(()=>store.authorizeBroker(token,{...op,...override}));
+ }
+ let invoked=0;
+ const handler=brokerHandler({store,readContext:async body=>{
+  invoked++;
+  assert.deepEqual(body,{repo:"sesh",commit:plan.repo.commit,verb:"query",name:"Ticket.save"});
+  return {repo:"sesh",as_of:"a".repeat(40),data:"x".repeat(16000),clipped:true};
+ }});
+ const res=await call(handler,token,op);
+ assert.equal(res.status,200);
+ assert.match(res.body.result,/data only.*as_of a{40}.*stale.*clipped/);
+ assert.ok(Buffer.byteLength(res.body.result)<=16384);
+ assert.equal((await call(handler,token,op)).status,403);
+ assert.throws(()=>store.authorizeBroker(token,{...read,path:"new.txt"}));
+ store.authorizeBroker(token,read);
+ assert.equal((await call(handler,token,graph(plan,2))).status,403);
+ assert.equal(invoked,1);
+ const trace=store.traceEvents(plan.name);
+ assert.deepEqual(trace.map(t=>t.kind),["context.request","context.read"]);
+ assert.equal(trace[1].data.bytes,Buffer.byteLength(res.body.result));
+ assert.equal(trace[1].data.name,"Ticket.save");
+ assert.doesNotMatch(JSON.stringify(trace),/xxxxx/);
+});
+
+test("graph calls have a durable 60 request ceiling and cannot fall through to inference",async t=>{
+ const {store,plan,token,path}=setup(t,20,{reads:80,contextVerbs:["query"]});
+ const handler=brokerHandler({store,readContext:async()=>{throw Error("secret");}});
+ const failed=await call(handler,token,graph(plan));
+ assert.equal(failed.status,502);
+ assert.doesNotMatch(JSON.stringify([failed.body,store.traceEvents(plan.name)]),/secret/);
+ for(let i=2;i<=60;i++)assert.equal(store.authorizeBroker(token,graph(plan,i)).kind,"context.read");
+ const other=openRunStore(path);
+ try{assert.throws(()=>other.authorizeBroker(token,graph(plan,61)));}finally{other.close();}
+ assert.equal(store.listRuns()[0].reads,60);
+});
+
+test("malformed, oversized and wrong-graph results are withheld and charged",async t=>{
+ const {store,plan,token}=setup(t,20,{reads:5,contextVerbs:["query"]});
+ let n=0;
+ for(const override of [{repo:"other"},{as_of:"main"},{data:"€".repeat(6000)},{clipped:null}]){
+  const handler=brokerHandler({store,readContext:async()=>({repo:"sesh",as_of:plan.repo.commit,data:"private",clipped:false,...override})});
+  const r=await call(handler,token,graph(plan,++n));
+  assert.equal(r.status,502);
+  assert.doesNotMatch(JSON.stringify(r.body),/private/);
+ }
+ store.revokeBroker(plan.name);
+ assert.throws(()=>store.authorizeBroker(token,graph(plan,++n)));
+});

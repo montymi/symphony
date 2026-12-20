@@ -4,6 +4,7 @@ import {githubReader,githubDiscovery,subconsciousInference} from "./provider-ada
 import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
+import {contextTools} from "./ariadne.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {reportText} from "./repair-checks.mjs";
@@ -30,7 +31,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  }else{
  let streaming=false;
  let result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
-   const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),files,...(readMode===undefined?{}:{readMode})});
+   const contextVerbs=contextTools(architecture,repo.name);
+   const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
      if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,check:async(state,round)=>{
@@ -66,7 +68,7 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
      }
      streaming=store.startProposalJournal?.(plan.name,scope,seed)===true;
      if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped});}catch{}
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");

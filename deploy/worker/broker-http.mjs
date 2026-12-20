@@ -4,13 +4,14 @@ import {randomBytes} from "node:crypto";
 import {normalizeChat} from "./chat-contract.mjs";
 import {createTracer} from "./trace.mjs";
 import {isUiPath} from "./ui-server.mjs";
+import {readGraph} from "./ariadne.mjs";
 import {createModelCalls} from "./model-calls.mjs";
 // A request carries the whole conversation (see chat-contract.mjs); a reply carries up to the granted output tokens.
 export const MAX_BODY=10485760,MAX_REPLY=1048576;
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
 // The trusted controller owns the TLS configuration and provider functions.
 // No raw URL, arbitrary HTTP headers, shell commands or credentials are accepted.
-export function brokerHandler({store,readFile,infer,ui}){
+export function brokerHandler({store,readFile,readContext,infer,ui}){
   const tracer=createTracer(store);
   const modelCalls=createModelCalls({store,infer,tracer});
   return async(req,res)=>{
@@ -80,6 +81,19 @@ export function brokerHandler({store,readFile,infer,ui}){
       }
       const op=store.authorizeBroker(auth.slice(7),request);
       const run=op.runId??request.runId;
+      if(op.kind==="context.read"){
+        const audit={verb:op.verb,name:op.name,requestId:op.requestId};
+        if(!store.recordTrace(run,"context.request",audit))throw Error("trace unavailable");
+        let answer;
+        try{answer=await readGraph(op,readContext);}
+        catch{
+          store.recordTrace(run,"context.failed",{...audit,bytes:0});
+          return send(res,502,{error:"context unavailable"});
+        }
+        if(!store.recordTrace(run,"context.read",{...audit,bytes:Buffer.byteLength(answer.text),asOf:answer.asOf,clipped:answer.clipped}))
+          throw Error("trace unavailable");
+        return send(res,200,{result:answer.text});
+      }
       const call=match?tracer.request(run,{model:request.model,maxTokens:request.maxOutputTokens,chat:request.chat}):0;
       const started=Date.now();
       let result;

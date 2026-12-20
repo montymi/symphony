@@ -221,3 +221,31 @@ class AgentLoopTest(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class ContextLoopTest(unittest.TestCase):
+    def test_graph_calls_are_scoped_tool_results_without_worker_supplied_repository(self):
+        cfg, token, fallback, seen = AgentLoopTest()._scripted([
+            ("ariadne_query", {"name": "Ticket"}),
+            ("ariadne_neighbors", {"symbol": "bad:name"}),
+            ("ariadne_neighbors", {"symbol": "Ticket.save"}),
+            ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        cfg.update(contextVerbs=["query", "neighbors"], architecture="Signed evidence")
+        calls = []
+
+        def broker(req):
+            body = json.loads(req.content)
+            if body.get("kind") == "context.read":
+                self.assertEqual(set(body), {"kind", "runId", "requestId", "name", "verb"})
+                self.assertEqual(body["runId"], cfg["run"])
+                calls.append((body["verb"], body["name"]))
+                return httpx.Response(200, json={"result": "Ariadne data only. Mock result"})
+            if req.url.path != "/v1/operation":
+                offered = {t["function"]["name"] for t in body["tools"]}
+                self.assertEqual({v for v in offered if v.startswith("ariadne_")}, {"ariadne_query", "ariadne_neighbors"})
+                self.assertFalse(any(v.startswith("sesh") for v in offered))
+            return fallback(req)
+
+        run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(calls, [("query", "Ticket"), ("neighbors", "Ticket.save")])
+        self.assertIn("Ariadne data only. Mock result", seen["replies"])
+        self.assertIn("Refused: invalid graph name", seen["replies"])

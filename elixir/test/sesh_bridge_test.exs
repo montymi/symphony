@@ -224,6 +224,58 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
 
     defp json(conn), do: Jason.decode!(conn.resp_body)
 
+    test "the private graph route builds only granted, pinned reads and strips unrelated fields" do
+      sha = String.duplicate("a", 40)
+
+      for {verb, key} <- [{"query", "matches"}, {"neighbors", "edges"}, {"connections", "connections"}, {"decisions", "decisions"}] do
+        body = %{"verb" => verb, "name" => "Ticket.save", "repo" => "sesh", "commit" => sha}
+
+        post = fn url, opts ->
+          assert url == "https://connect.montymi.com/rest/v1/capabilities/ariadne.#{verb}/invoke"
+          assert opts[:json] == %{sentence: "#{verb} sesh:Ticket.save@#{sha}"}
+          assert opts[:redirect] == false and opts[:retry] == false
+          assert opts[:headers] == [{"authorization", "Bearer private"}]
+          rows = [%{"repo" => "sesh", "name" => String.duplicate("€", 6_000)}]
+          result = %{"as_of" => %{"sesh" => sha}, key => rows, "other" => "secret"}
+          body = %{"ok" => true, "capability" => "ariadne." <> verb, "result" => result}
+          {:ok, %{status: 200, body: body}}
+        end
+
+        r = call("/internal/v1/sesh/context", body, context_token: fn -> {:ok, "private"} end, context_post: post)
+        assert r.status == 200
+        assert %{"repo" => "sesh", "as_of" => ^sha, "clipped" => true, "data" => text} = json(r)
+        assert String.valid?(text) and byte_size(text) <= 16_000
+        refute r.resp_body =~ "secret"
+      end
+    end
+
+    test "graph requests reject alternate scopes and cross-repository answers" do
+      route = "/internal/v1/sesh/context"
+      sha = String.duplicate("a", 40)
+      body = %{"verb" => "query", "repo" => "sesh", "commit" => sha, "name" => "Ticket"}
+      assert call(route, body, [], []).status == 403
+
+      for override <- [
+            %{"repo" => "sesh:other"},
+            %{"commit" => "main"},
+            %{"name" => "x@abc"},
+            %{"name" => String.duplicate("x", 121)},
+            %{"verb" => "context"},
+            %{"verb" => "plan"},
+            %{"sentence" => "query x"}
+          ] do
+        assert call(route, Map.merge(body, override), context_token: fn -> send(self(), :unexpected) end).status == 422
+        refute_received :unexpected
+      end
+
+      for result <- [%{"as_of" => %{"sesh" => sha, "another" => sha}, "matches" => []}, %{"as_of" => %{"sesh" => sha}, "matches" => [%{"repo" => "another"}]}, %{}] do
+        post = fn _, _ -> {:ok, %{status: 200, body: %{"ok" => true, "capability" => "ariadne.query", "result" => result}}} end
+        assert call(route, body, context_token: fn -> {:ok, "private"} end, context_post: post).status == 422
+      end
+
+      assert call(route, body, context_token: fn -> raise "secret" end).status == 422
+    end
+
     test "init refuses invalid secrets" do
       assert_raise ArgumentError, fn -> Plug.init(secret: "short") end
       assert_raise ArgumentError, fn -> Plug.init([]) end

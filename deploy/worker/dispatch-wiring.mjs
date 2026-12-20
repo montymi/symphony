@@ -42,7 +42,7 @@ export function startSeshDispatch({env=process.env,store,seams,fetcher,log=conso
   // A bind failure must degrade to "no dispatch", never crash the broker process.
   server.on("error",()=>log("SESH_DISPATCH refused listen_failed"));
   server.listen(controller,"127.0.0.1");
-  return {status:"enabled",server,dispatcher};
+  return {status:"enabled",server,dispatcher,readContext:client.readContext};
  }catch(e){
   return {status:"refused",code:typeof e?.code==="string"?e.code:"invalid_bridge_config"};
  }

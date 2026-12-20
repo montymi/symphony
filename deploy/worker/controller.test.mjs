@@ -257,3 +257,19 @@ test("without the pinned source the run is exactly as before: no registration, n
  args.launch=async(vm,{config})=>{assert.equal("repairRounds" in config,false);assert.equal(args.store.repairChecks.active(config.run),false);return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"x=2\n"}};};
  await executeApproved(args);
 });
+
+test("only the verified available graph contributes tools to the per-run grant",async t=>{
+ for(const available of [true,false]){
+  const {args}=setup(t),launch=args.launch;
+  args.architecture={subject:"owner",status:available?"available":"unavailable",queries:["query","neighbors","repos","context"],context:"signed"};
+  args.launch=async(vm,a)=>{
+   assert.deepEqual(a.config.contextVerbs,available?["query","neighbors"]:undefined);
+   const request={runId:a.config.run,kind:"context.read",requestId:"9".repeat(32),verb:"query",name:"Ticket"};
+   if(available)assert.equal(args.store.authorizeBroker(a.token,request).repo,args.repo.name);
+   else assert.throws(()=>args.store.authorizeBroker(a.token,request));
+   assert.throws(()=>args.store.authorizeBroker(a.token,{...request,requestId:"8".repeat(32),verb:"decisions"}));
+   return launch(vm,a);
+  };
+  await executeApproved(args);
+ }
+});

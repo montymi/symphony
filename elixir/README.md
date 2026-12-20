@@ -3,6 +3,10 @@
 This directory contains the current Elixir/OTP implementation of Symphony, based on
 [`SPEC.md`](../SPEC.md) at the repository root.
 
+The private Sesh bridge also handles [read-only Ariadne requests](../docs/contracts/agent-context-tools.md)
+from the trusted controller. It uses the existing bridge secret, operator policy and service
+identity. Run `mix test test/sesh_bridge_test.exs` for the isolated bridge checks.
+
 > [!WARNING]
 > Symphony Elixir is prototype software intended for evaluation only and is presented as-is.
 > We recommend implementing your own hardened version based on `SPEC.md`.

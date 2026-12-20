@@ -138,3 +138,19 @@ test("listen failure is logged, not thrown",async t=>{
  await new Promise(r=>d.server.once("error",r));
  assert.deepEqual(logs,["SESH_DISPATCH refused listen_failed"]);
 });
+
+test("context reads stay on the private authenticated bridge with an abort signal",async()=>{
+ const body={repo:"sesh",commit:"a".repeat(40),verb:"query",name:"Ticket"};
+ let hit=false;
+ const client=createBridgeClient({url:"http://127.0.0.1:8083",secret,fetcher:async(url,opts)=>{
+  assert.equal(url,"http://127.0.0.1:8083/internal/v1/sesh/context");
+  assert.equal(opts.headers.authorization,"Bearer "+secret);
+  assert.deepEqual(JSON.parse(opts.body),body);
+  assert.equal(opts.redirect,"error");
+  assert.ok(opts.signal instanceof AbortSignal);
+  hit=true;
+  return new Response(JSON.stringify({data:"[]"}));
+ }});
+ assert.deepEqual(await client.readContext(body),{data:"[]"});
+ assert.equal(hit,true);
+});
