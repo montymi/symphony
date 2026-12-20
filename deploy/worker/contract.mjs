@@ -46,7 +46,7 @@ export async function resolveParent({store,spec,binding,repo,scope,subject,readP
  let link=spec.parent;
  while(link){
   const p=store.getDeliveryIntent(link.run),owner=store.runOwner(link.run),d=store.getDelivery(link.run);
-  requireSpec(p?.run===link.run&&p.head===link.head&&p.repo===repo.name&&p.base===repo.commit&&commitId(p.commit)===link.head&&
+  requireSpec(p?.run===link.run&&p.head===link.head&&p.repo===repo.name&&/^[a-f0-9]{40}$/.test(p.base??"")&&commitId(p.commit)===link.head&&
    p.session===binding.session&&p.ticketId!==binding.ticketId&&fileScopeHash(p.scope)===fileScopeHash(scope)&&
    owner?.subject===subject&&owner.issuer===policy().connect.issuer&&store.getRun(link.run)?.state==="stopped"&&
    d?.state==="submitted"&&d.pr==="https://github.com/"+p.repo+"/pull/"+number&&store.requireValidationReceipt(link.run,p).pr===d.pr&&
@@ -66,7 +66,7 @@ export async function resolveParent({store,spec,binding,repo,scope,subject,readP
   return approved.join("\n\nEarlier requirements:\n");
  };
  const original=await verify();
- const target={...spec.parent,branch:p.branch,baseName:p.baseName,ticket:p.target?.ticket??p.ticketId,revision:p.revision,
+ const target={...spec.parent,base:p.base,branch:p.branch,baseName:p.baseName,ticket:p.target?.ticket??p.ticketId,revision:p.revision,
   title:p.target?.title??p.title,session:p.session,tree:p.tree,commit:p.commit,priorBody:p.body,contract:spec.id};
  return {target,verify,original};
 }

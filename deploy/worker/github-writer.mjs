@@ -55,19 +55,45 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const get=path=>request("GET",path),post=(path,body)=>request("POST",path,body);
  const maybe=async path=>{try{return await get(path);}catch(e){if(e.status===404)return undefined;throw e;}};
  const fresh=p=>{if(!Number.isSafeInteger(p.expiresAt)||now()>=p.expiresAt-30000)throw fail("delivery_claim_expired");};
- // A new PR must find the base branch exactly where its tree was built. A refinement edits a draft that is not merged, so the
- // branch moving on is not what it must refuse: losing the base the draft was built on, or a change under a file it may write, is.
- // Anything it cannot establish (a rewound or diverged branch, a long or truncated comparison) is refused as before.
- const assertBase=async p=>{
-  const head=(await get("/git/ref/heads/"+p.baseName)).object?.sha;
-  if(head===p.base)return;
-  if(!p.target||typeof head!=="string"||!SHA.test(head))throw fail("delivery_base_changed");
-  const cmp=await get("/compare/"+p.base+"..."+head+"?per_page=100");
+ // The files this run may write have not changed between two commits of the base branch, `from` being an ancestor of `to`, judged
+ // from a complete GitHub comparison. Anything it cannot establish (not an ancestor, a long or truncated comparison) is refused.
+ const scopeUntouched=async(from,to)=>{
+  const cmp=await get("/compare/"+from+"..."+to+"?per_page=100");
   const files=cmp?.files;
   if(cmp?.status!=="ahead"||cmp.behind_by!==0||!Number.isSafeInteger(cmp.total_commits)||cmp.total_commits>250||!Array.isArray(files)||files.length>=100)
    throw fail("delivery_base_changed");
   const owned=new Set([...scope.files,...scope.newFiles]);
   if(files.some(f=>owned.has(f?.filename)||(f?.previous_filename&&owned.has(f.previous_filename))))throw fail("delivery_base_changed");
+ };
+ // A new PR must find the base branch exactly where its tree was built. A refinement edits a draft that is not merged, so the
+ // branch moving on is not what it must refuse: losing the base the draft was built on, or a change under a file it may write, is.
+ const assertBase=async p=>{
+  const head=(await get("/git/ref/heads/"+p.baseName)).object?.sha;
+  if(head===p.base)return;
+  if(!p.target||typeof head!=="string"||!SHA.test(head))throw fail("delivery_base_changed");
+  await scopeUntouched(p.base,head);
+ };
+ // A refinement's parent was built on `target.base`, which is the signed base unless the base branch moved before this run was
+ // approved. Then the new commit has two parents: the draft's head and the new base, so the draft is brought up to date in one
+ // commit and the PR diff stays its own changes. An older plan recorded no parent base: the same one.
+ const parentBase=p=>p.target?.base??p.base;
+ const parentsOf=p=>p.target?(parentBase(p)===p.base?[p.target.head]:[p.target.head,p.base]):[p.base];
+ // The blob a path has in a tree, or undefined. Directories are read one level at a time and checked against their own id.
+ const blobIn=async(treeSha,path,dirs)=>{
+  let sha=treeSha;const parts=path.split("/");
+  for(const [i,part] of parts.entries()){
+   let t=dirs.get(sha);
+   if(!t){
+    t=await get("/git/trees/"+sha);
+    if(t.sha!==sha||t.truncated||!Array.isArray(t.tree)||treeId(t.tree)!==sha)throw Error("invalid tree");
+    dirs.set(sha,t);
+   }
+   const e=t.tree.find(x=>x.path===part);
+   if(!e)return undefined;
+   if(i===parts.length-1)return e.type==="blob"?e.sha:undefined;
+   if(e.type!=="tree")return undefined;
+   sha=e.sha;
+  }
  };
  const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
  const bodyFor=p=>(p.target?p.target.priorBody+"\n\n## Refinement from "+p.target.head+"\n\nTechnical contract \`"+p.target.contract+"\`\n\n":"")+`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
@@ -77,12 +103,12 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
     !Number.isSafeInteger(p.claimId)||p.claimId<1||!/^sha256:[0-9a-f]{64}$/.test(p.textHash??"")||!Number.isSafeInteger(p.expiresAt)||
     !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==(p.target?p.target.branch:branchFor(p.ticketId,p.session,p.title))||
     fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.baseTree??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
-    p.commit.parents?.length!==1||p.commit.parents[0]!==(p.target?.head??p.base)||commitId(p.commit)!==p.head||
+    JSON.stringify(p.commit.parents)!==JSON.stringify(parentsOf(p))||commitId(p.commit)!==p.head||
     p.body!==bodyFor(p))throw fail("delivery_plan_invalid");
   if(p.target){
    const t=p.target;
    if(!RUN.test(t.run)||t.run===p.run||!Number.isSafeInteger(t.number)||t.number<1||!SHA.test(t.head)||
-    !/^[a-f0-9]{64}$/.test(t.contract)||commitId(t.commit)!==t.head||t.commit.tree!==t.tree||
+    !/^[a-f0-9]{64}$/.test(t.contract)||commitId(t.commit)!==t.head||t.commit.tree!==t.tree||(t.base!==undefined&&!SHA.test(t.base))||
     t.session!==p.session||p.branch!==branchFor(t.ticket,t.session,t.title)||t.baseName!==p.baseName||
     p.branch===p.baseName||typeof t.priorBody!=="string"||Buffer.byteLength(p.body)>60000)
     throw fail("delivery_plan_invalid");
@@ -151,14 +177,14 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   // same validation receipt still describes it.
   if(!stamps.has(run)){if(stamps.size>=64)stamps.clear();stamps.set(run,new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z"));}
   const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:stamps.get(run)};
-  plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[target?.head??repo.commit],author:person,committer:person};
+  plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:parentsOf(plan),author:person,committer:person};
   plan.head=commitId(plan.commit);
   plan.body=bodyFor(plan);
   checkPlan(plan);return plan;
  };
  const verifyPR=(p,pr)=>{
   if(pr?.state!=="open"||!Number.isSafeInteger(pr.number)||pr.number<1||pr.html_url!==ROOT.replace("api.github.com/repos/","github.com/")+"/pull/"+pr.number||
-   pr.body!==p.body||pr.head?.repo?.full_name!==repoName||pr.base?.repo?.full_name!==repoName||pr.head.ref!==p.branch||pr.head.sha!==p.head||pr.base.ref!==p.baseName||pr.base.sha!==p.base)throw fail("delivery_pr_mismatch");
+   pr.body!==p.body||pr.head?.repo?.full_name!==repoName||pr.base?.repo?.full_name!==repoName||pr.head.ref!==p.branch||pr.head.sha!==p.head||pr.base.ref!==p.baseName||(pr.base.sha!==p.base&&!(p.target&&pr.base.sha===parentBase(p))))throw fail("delivery_pr_mismatch");
   return pr;
  };
  const findPR=async p=>{
@@ -200,7 +226,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
    try{await advanceRef(p,token,fetcher);}catch{/* reconcile by exact identity below */}
   }
   const c=await get("/git/commits/"+p.head);
-  if(c.sha!==p.head||c.tree?.sha!==p.tree||c.parents?.length!==1||c.parents[0].sha!==t.head)throw fail("delivery_commit_mismatch");
+  if(c.sha!==p.head||c.tree?.sha!==p.tree||JSON.stringify(c.parents?.map(x=>x.sha))!==JSON.stringify(parentsOf(p)))throw fail("delivery_commit_mismatch");
   const pr=await draft(p,p.head,[t.priorBody,p.body]);
   if(pr.body!==p.body){
    if(!allowCreate)throw fail("delivery_pr_mismatch");
@@ -256,6 +282,19 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   if(repo.name!==repoName||commitId(target.commit)!==target.head)throw fail("delivery_plan_invalid");
   const p={target,base:repo.commit,branch:target.branch,baseName:target.baseName};
   await draft(p,target.head,[target.priorBody]);
+  if(target.base!==undefined&&target.base!==repo.commit){
+   // The draft was built on an older base. It must be an ancestor of this one with the signed files untouched since; then the
+   // proposal replayed here must give the draft's own file contents for each file it touches (the rest of the tree differs by design).
+   if(!SHA.test(target.base)||!SHA.test(target.tree))throw fail("delivery_plan_invalid");
+   await scopeUntouched(target.base,repo.commit);
+   if(replacements){
+    const dirs=new Map();
+    for(const [path,content] of checkedEntries(replacements)){
+     if(await blobIn(target.tree,path,dirs)!==blobId(content))throw fail("delivery_parent_mismatch");
+    }
+   }
+   return;
+  }
   if(replacements){
    await buildTree(repo,checkedEntries(replacements),p);
    if(p.tree!==target.tree)throw fail("delivery_parent_mismatch");
