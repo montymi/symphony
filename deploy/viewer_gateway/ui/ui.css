@@ -243,3 +243,18 @@ details.reasoning pre,details.raw pre{max-height:22rem;overflow:auto;margin:4px 
 .cfg-out{color:var(--dim);font-size:13px;min-width:3rem;text-align:right}
 .cfg-actions{display:flex;gap:8px}
 @media (min-width:900px){.cfg{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Run-level QA: bounded evidence, no extra horizontal scroll. */
+.qa-box { border: 1px solid var(--line); background: var(--panel); padding: 12px; min-width: 0; }
+.qa-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.qa-head h3, .qa-sub h4 { margin: 0; font-size: 12px; font-weight: 650; }
+.qa-muted { color: var(--dim); font-size: 12px; margin: 6px 0; }
+.qa-sub { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+.qa-pass { color: var(--good); }
+.qa-fail { color: var(--bad); }
+.qa-unknown { color: var(--dim); }
+.qa-binding { margin-top: 8px; }
+.qa-binding summary { cursor: pointer; font-size: 12px; }
+.qa-hash { display: grid; gap: 3px; margin-top: 5px; font-size: 11px; }
+.qa-hash code, .qa-proposals li { overflow-wrap: anywhere; word-break: break-word; }
+.qa-proposals { padding-left: 18px; margin: 6px 0; font-size: 12px; }

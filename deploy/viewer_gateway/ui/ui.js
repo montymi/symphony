@@ -145,7 +145,7 @@
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
     const left = el("div", "left");
-    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox());
+    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), qualityBox());
     const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
     left.append(calls);
     const feed = el("section", "feed");
@@ -189,7 +189,7 @@
         else list.append(li);
       }
       last = Math.max(last, ev.last); historyLoading = ev.events.length === 200;
-      updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawTimeline(); paintPlayback();
+      updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawQuality(); drawTimeline(); paintPlayback();
       timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) ? 2500 : 8000);
     } catch (e) { if (version !== generation || e.message === "auth") return; link("unavailable", false); timer = setTimeout(() => refresh(!$("timeline")), 8000); }
   }
@@ -356,6 +356,75 @@
       line.setAttribute("visibility", visible ? "visible" : "hidden"); knob.setAttribute("visibility", visible ? "visible" : "hidden");
       if (visible) { const px = timelineScale.x(playhead); line.setAttribute("x1", px); line.setAttribute("x2", px); knob.setAttribute("cx", px); }
     }
+  }
+
+  // QA describes the entire recorded candidate, never the playback cursor.
+  function qualityBox() {
+    const box = el("section", "qa-box"); box.id = "quality"; box.setAttribute("aria-label", "Quality assurance and code review");
+    return box;
+  }
+  function drawQuality() {
+    const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
+    const status = {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
+      incomplete: ["idle", "Validation incomplete"], unrecorded: ["idle", "No validation receipt"], unavailable: ["bad", "Validation evidence unavailable"]}[v.status] || ["idle", "Validation evidence unavailable"];
+    const head = el("div", "qa-head");
+    head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
+    const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
+    const content = [head, note];
+    if (["passed", "failed", "incomplete"].includes(v.status) && Array.isArray(v.checks)) {
+      const wrap = el("div", "table-wrap"), table = el("table", "calls qa-checks"), header = el("tr");
+      for (const h of ["Check", "Target", "Result", "Time"]) header.append(el("th", "", h));
+      table.append(header);
+      for (const c of v.checks) {
+        const row = el("tr");
+        row.append(el("td", "", c.name), el("td", "", c.on === "base" ? "Baseline" : "Candidate"),
+          el("td", "qa-" + (c.outcome === "passed" ? "pass" : c.outcome === "not_run" ? "unknown" : "fail"),
+            ({passed: "Passed", failed: "Failed", timeout: "Timed out", output_limit: "Output limit", error: "Error", not_run: "Not run"})[c.outcome] || "Unknown"),
+          el("td", "", c.outcome === "not_run" ? "—" : span(c.durationMs)));
+        table.append(row);
+      }
+      wrap.append(table); content.push(wrap);
+      if (v.cleanup !== "stopped") content.push(el("p", "qa-fail", "Validation environment cleanup unconfirmed."));
+      const details = el("details", "qa-binding"); details.open = box.querySelector(".qa-binding")?.open ?? false; details.append(el("summary", "", "Receipt and exact Git objects"));
+      for (const [label, value] of [["Receipt", v.id], ["Base commit", v.base], ["Base tree", v.baseTree], ["Candidate commit", v.head], ["Candidate tree", v.tree], ["Check configuration", v.configHash]]) {
+        const line = el("div", "qa-hash"); line.append(el("span", "", label), el("code", "", value)); details.append(line);
+      }
+      details.append(el("p", "qa-muted", "Finished " + new Date(v.finishedAt).toISOString() + " · Checks apply to the recorded candidate only. Current PR head and policy not verified."));
+      content.push(details);
+    } else {
+      const outcome = [...trace].reverse().find(e => e.kind === "run.outcome");
+      const od = outcome ? parse(outcome.data) : {}, row = listed.get(r.name) || {};
+      const code = od?.code ?? row.outcome_code, detail = od?.detail ?? row.outcome_detail;
+      if (code === "validation_check_failed" && detail === "verify_base")
+        content.push(el("p", "qa-fail", "Blocked before checks: validator could not verify the pinned baseline (verify_base)."));
+      else content.push(el("p", "qa-muted", "No independently recorded check results are available. Test execution and outcomes are unverified."));
+    }
+    const proposed = new Set();
+    for (const event of trace) {
+      if (event.kind !== "model.response") continue;
+      const calls = parse(event.data)?.toolCalls;
+      if (!Array.isArray(calls)) continue;
+      for (const c of calls) {
+        if (!["propose_edit", "propose_new_file"].includes(c?.name) || typeof c.path !== "string") continue;
+        if (/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(c.path)) proposed.add(c.path);
+      }
+    }
+    const tests = el("div", "qa-sub"); tests.append(el("h4", "", "Proposed test changes"),
+      el("p", "qa-muted", proposed.size ? "Test-like paths requested by the agent; not proof of accepted changes or execution." : "No test-like proposals found in the available history."));
+    if (proposed.size) {
+      const items = el("ul", "qa-proposals");
+      for (const path of [...proposed].slice(0, 30)) items.append(el("li", "", path));
+      tests.append(items);
+      if (proposed.size > 30) tests.append(el("p", "qa-muted", (proposed.size - 30) + " more paths"));
+    }
+    if (historyLoading || trace.some(e => e.kind === "trace.truncated")) tests.append(el("p", "qa-muted", "Recording incomplete; additional proposals may exist."));
+    content.push(tests);
+    const parity = el("div", "qa-sub"); parity.append(el("h4", "", "Business requirements & edge cases"),
+      el("p", "qa-muted", "Criterion-to-test mapping not recorded. Functional parity and edge-case coverage remain unverified."));
+    const review = el("div", "qa-sub"); review.append(el("h4", "", "Independent code review"),
+      el("p", "qa-muted", "No independent reviewer findings or owner decision recorded. Check results are not code-review approval."));
+    content.push(parity, review);
+    box.replaceChildren(...content);
   }
 
   function drawUsage(box, u) {

@@ -41,7 +41,8 @@ class PlaybackTest(unittest.TestCase):
         events = [
             event(1, now, "model.request", {"call": 1, "messages": 1, "new": [{"role": "user", "preview": "Implement ticket"}]}),
             event(2, now + 5000, "repo.read", {"path": "app.py"}),
-            event(3, now + 5000, "model.response", {"call": 1, "latencyMs": 5000, "content": "First test proposal"}),
+            event(3, now + 5000, "model.response", {"call": 1, "latencyMs": 5000, "content": "First test proposal",
+                   "toolCalls": [{"name": "propose_new_file", "path": "tests/test_boundary.py"}]}),
             event(4, now + 10000, "model.response", {"call": 2, "latencyMs": 2000, "content": "Check the edge cases"}),
             event(5, now + 20000, "model.error", {"stage": "validation"}),
             event(6, None, "repo.error", {"path": "unknown-time"}),
@@ -72,7 +73,13 @@ class PlaybackTest(unittest.TestCase):
                 elif tail == ["usage"]:
                     r.fulfill(json={"totals": {"calls": 2, "charged": 100000}, "calls": []})
                 else:
-                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}})
+                    evidence = {"status": "unrecorded"} if name == "example-run" else {
+                        "status": "failed", "id": "1" * 64, "base": "a" * 40, "baseTree": "b" * 40,
+                        "head": "c" * 40, "tree": "d" * 40, "configHash": "e" * 64,
+                        "startedAt": now, "finishedAt": now + 1000, "cleanup": "stopped",
+                        "checks": [{"name": "unit", "on": "base", "outcome": "failed", "durationMs": 1000},
+                                   {"name": "unit", "on": "candidate", "outcome": "not_run", "durationMs": 0}]}
+                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}, "validation": evidence})
             elif path in ("/ui", "/ui/"):
                 r.fulfill(path=UI / "index.html")
             elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
@@ -89,6 +96,11 @@ class PlaybackTest(unittest.TestCase):
         play = page.locator("#pb-play")
         selected = feed.locator(".ev.sel")
         expect(status).to_have_text("Live")
+        qa = page.locator("#quality")
+        expect(qa).to_contain_text("No validation receipt")
+        expect(qa).to_contain_text("tests/test_boundary.py")
+        expect(qa).to_contain_text("Functional parity and edge-case coverage remain unverified")
+        expect(qa).to_contain_text("No independent reviewer findings")
         expect(feed.locator(".ev").first).to_have_attribute("data-seq", "6")
         expect(feed.locator('[data-seq="6"]')).to_contain_text("Unknown time")
         expect(slider).to_have_attribute("max", "20000")
@@ -138,6 +150,13 @@ class PlaybackTest(unittest.TestCase):
         page.locator('[data-name="old-run"]').click()
         expect(status).to_have_text("Waiting for events")
         expect(slider).to_be_disabled()
+        expect(qa).to_contain_text("Recorded checks failed")
+        expect(qa).to_contain_text("Baseline")
+        expect(qa).to_contain_text("Not run")
+        expect(qa).not_to_contain_text("tests/test_boundary.py")
+        qa.locator("summary").click()
+        expect(qa).to_contain_text("c" * 40)
+        expect(qa).to_contain_text("Current PR head and policy not verified")
         self.assertEqual(writes, [])
         self.assertEqual(errors, [])
 
