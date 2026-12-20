@@ -153,6 +153,12 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     run_name TEXT PRIMARY KEY REFERENCES runs(name), digest TEXT NOT NULL, receipt TEXT NOT NULL,
     pr TEXT, updated_at INTEGER NOT NULL
   ) STRICT;`);
+  // Content-free receipts of the checks the agent asked for while the run was live (the in-run repair loop). Evidence of
+  // what ran on which exact candidate; never the receipt delivery requires, which stays in validation_receipts.
+  db.exec(`CREATE TABLE IF NOT EXISTS validation_rounds (
+    run_name TEXT NOT NULL REFERENCES runs(name), round INTEGER NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL,
+    finished_at INTEGER NOT NULL, PRIMARY KEY(run_name,round)
+  ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
@@ -202,6 +208,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     text TEXT NOT NULL, PRIMARY KEY(run_name,seq,kind)
   ) STRICT;`);
   db.prepare("DELETE FROM run_blobs WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
+  db.prepare("DELETE FROM validation_rounds WHERE finished_at < ?").run(Date.now()-TRACE_KEEP_MS);
   // Requests contain the same sensitive source/conversation as a run. Drop their bodies once settled;
   // keep identity tombstones so a retry can never become a second billable dispatch.
   db.exec(`CREATE TABLE IF NOT EXISTS model_calls (
@@ -511,6 +518,20 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         else db.prepare("INSERT INTO validation_receipts VALUES(?,?,?,NULL,?)").run(name,id,text,now);
         return validation(name);
       });
+    },
+    // One receipt per round, recorded while the run is live. The same strict receipt rules apply; a failed check is a result.
+    saveValidationRound(name,round,plan,receipt,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name);
+        if(run?.state!=="running"||!Number.isSafeInteger(round)||round<1||round>10||plan?.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||
+          plan.ticketId!==run.ticket_id||plan.revision!==run.revision||!Number.isSafeInteger(now)||now<run.updated_at)throw Error("validation round denied");
+        validateReceipt(receipt,plan,{requirePassed:false});
+        db.prepare("INSERT OR IGNORE INTO validation_rounds VALUES(?,?,?,?,?)").run(name,round,receiptId(receipt),JSON.stringify(receipt),now);
+      });
+    },
+    validationRounds(name) {
+      return db.prepare("SELECT round,digest,receipt,finished_at FROM validation_rounds WHERE run_name=? ORDER BY round").all(name)
+        .map(r=>({round:r.round,id:r.digest,receipt:JSON.parse(r.receipt),at:r.finished_at}));
     },
     getValidationReceipt(name) { return validation(name); },
     requireValidationReceipt(name,plan) { return requireValidation(name,plan); },

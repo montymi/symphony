@@ -47,6 +47,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
          const prepared=await preparePR({repo,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          let failure;
          const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>{failure??=o;}});
+         // The round's receipt is evidence for the viewer (content-free, like the final one); recording it never changes the round.
+         try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
          try{store.recordTrace?.(plan.name,"checks.finished",{round,passed:!bad&&receipt.cleanup==="stopped",...(bad?{on:bad.on,check:bad.name,outcome:bad.outcome}:{})});}catch{}
          if(!bad&&receipt.cleanup==="stopped"){lastGood={head:prepared.head,validation:receipt};return say({passed:true});}

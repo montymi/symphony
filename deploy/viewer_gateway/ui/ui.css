@@ -258,3 +258,5 @@ details.reasoning pre,details.raw pre{max-height:22rem;overflow:auto;margin:4px 
 .qa-hash { display: grid; gap: 3px; margin-top: 5px; font-size: 11px; }
 .qa-hash code, .qa-proposals li { overflow-wrap: anywhere; word-break: break-word; }
 .qa-proposals { padding-left: 18px; margin: 6px 0; font-size: 12px; }
+.qa-round { margin-top: 8px; }
+.qa-round summary { cursor: pointer; font-size: 12px; }

@@ -79,7 +79,14 @@ class PlaybackTest(unittest.TestCase):
                         "startedAt": now, "finishedAt": now + 1000, "cleanup": "stopped",
                         "checks": [{"name": "unit", "on": "base", "outcome": "failed", "durationMs": 1000},
                                    {"name": "unit", "on": "candidate", "outcome": "not_run", "durationMs": 0}]}
-                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}, "validation": evidence})
+                    def round_(n, status, outcome):
+                        return {"round": n, "at": now + 500 * n, "status": status, "id": str(n) * 64, "base": "a" * 40,
+                                "baseTree": "b" * 40, "head": "c" * 40, "tree": "d" * 40, "configHash": "e" * 64,
+                                "startedAt": now, "finishedAt": now + 500 * n, "cleanup": "stopped",
+                                "checks": [{"name": "unit", "on": "base", "outcome": "passed", "durationMs": 100},
+                                           {"name": "unit", "on": "candidate", "outcome": outcome, "durationMs": 200}]}
+                    rounds = [round_(1, "failed", "failed"), round_(2, "passed", "passed")] if name == "example-run" else []
+                    r.fulfill(json={"run": {**row, "ticket": row["ticket_id"]}, "validation": evidence, "rounds": rounds})
             elif path in ("/ui", "/ui/"):
                 r.fulfill(path=UI / "index.html")
             elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
@@ -98,6 +105,9 @@ class PlaybackTest(unittest.TestCase):
         expect(status).to_have_text("Live")
         qa = page.locator("#quality")
         expect(qa).to_contain_text("No validation receipt")
+        expect(qa).to_contain_text("No final validation receipt is recorded for this run")
+        expect(qa).to_contain_text("Round 1 · failed · unit on the candidate")
+        expect(qa).to_contain_text("Round 2 · passed")
         expect(qa).to_contain_text("tests/test_boundary.py")
         expect(qa).to_contain_text("Functional parity and edge-case coverage remain unverified")
         expect(qa).to_contain_text("No independent reviewer findings")

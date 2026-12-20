@@ -119,6 +119,17 @@ test("QA refuses tampered, cross-revision, stale-base, malformed or untrusted fi
  ]) assert.deepEqual(readQa(qa(invalid)),{status:"unavailable"});
  assert.deepEqual(readQa(qa(null,{getValidationReceipt(){throw Error("private failure")}})),{status:"unavailable"});
 });
+const readRounds=ui=>JSON.parse(call(ui,`/ui/api/runs/${RUN}`).b).rounds;
+test("in-run check rounds are projected under the same rules as the final receipt, one damaged round never hides the others",()=>{
+ const round=(n,r)=>({round:n,at:1000+n,...record(r)});
+ const good=round(1,receipt([check("base"),check("candidate","failed")])),later=round(2,receipt());
+ const out=readRounds(qa(undefined,{validationRounds:()=>[good,later,round(3,{...receipt(),privateNotes:"hidden"})]}));
+ assert.deepEqual(out.map(r=>[r.round,r.status]),[[1,"failed"],[2,"passed"],[3,"unavailable"]]);
+ assert.equal(out[0].head,QA_HEAD);assert.equal("secret" in out[0],false);assert.equal(out[0].at,1001);
+ assert.deepEqual(readRounds(qa(undefined)),[]);
+ assert.deepEqual(readRounds(qa(undefined,{validationRounds(){throw Error("private failure")}})),[]);
+ assert.equal(readRounds(qa(undefined,{validationRounds:()=>Array.from({length:30},(_,i)=>later)})).length,10);
+});
 test("QA is read only and receipt access happens after run visibility authorization",()=>{
  let reads=0;
  const ui=createUi({store:{...store,getRun:()=>qaRun,canViewRun:(n,v)=>v.subject==="alice",

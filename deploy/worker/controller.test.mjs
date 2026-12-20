@@ -10,6 +10,7 @@ import {DatabaseSync} from "node:sqlite";
 import {treeId,blobId,commitId} from "./git-objects.mjs";
 import {executeApproved} from "./controller.mjs";
 import {passingReceipt,prepareFake,fakeWrite} from "./test-support/validation.mjs";
+import {validationRounds} from "./validation-evidence.mjs";
 import {policy} from "./policy.mjs";
 function setup(t,options){
  const dir=mkdtempSync(join(tmpdir(),"controller-")),path=join(dir,"runs.sqlite"),store=openRunStore(path,options);
@@ -220,6 +221,14 @@ test("a failed check sends the agent back to fix its work in the same run, and t
  assert.equal(seen[1].report.passed,true);
  assert.equal(calls,2,"delivery reused the passing round instead of validating again");
  assert.equal(args.store.repairChecks.active(result.run),false,"the registration ends with the worker");
+ // each round's receipt is recorded for the viewer's evidence section, content-free, held to the same rules
+ const stored=args.store.validationRounds(result.run);
+ assert.deepEqual(stored.map(r=>r.round),[1,2]);
+ assert.ok(!JSON.stringify(stored).includes("AssertionError"),"no output in a receipt");
+ const shown=validationRounds(args.store,args.store.get(result.run));
+ assert.deepEqual(shown.map(r=>[r.round,r.status]),[[1,"failed"],[2,"passed"]]);
+ assert.equal(shown[0].checks.find(c=>c.outcome==="failed").name,"backend-tests");
+ assert.equal(args.store.getValidationReceipt(result.run).receipt.checks.every(c=>c.outcome==="passed"),true,"delivery still has its own final receipt");
 });
 test("if the agent changes its edits after the last passing round, delivery validates the final candidate itself",async t=>{
  const {args}=setup(t);args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);let calls=0;

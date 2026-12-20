@@ -12,8 +12,10 @@ repository's trusted checks on its current proposal (`run_checks`), read what fa
    same trusted sandbox that delivery requires.
 3. The worker polls `checks.poll` (the call takes minutes; the broker answers each request quickly) and reads the report.
 4. After the worker stops, delivery prepares the final candidate. If a passing round was for exactly that commit, its receipt
-   is the validation; otherwise delivery validates it, as before. Nothing is persisted for an interim round except trace events
-   (`checks.started`, `checks.finished`, with the round and the failing check's name).
+   is the validation; otherwise delivery validates it, as before. Each round also leaves its content-free receipt (the same
+   shape and rules as a final one, bound to that round's exact candidate) in a separate `validation_rounds` table, kept as long
+   as the run's trace, and trace events (`checks.started`, `checks.finished`). The run viewer shows the rounds in its evidence
+   section. A round's receipt is evidence of what ran on that candidate; it is never the receipt delivery requires.
 
 ## Bounds
 
