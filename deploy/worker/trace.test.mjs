@@ -8,7 +8,7 @@ import {Readable} from "node:stream";
 import {openRunStore,TRACE_MAX_EVENTS,TRACE_MAX_BYTES,TRACE_KEEP_MS} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
 import {brokerHandler} from "./broker-http.mjs";
-import {summarizeCall,summarizeMessages,summarizeCompletion,createTracer,PREVIEW} from "./trace.mjs";
+import {summarizeCall,summarizeMessages,summarizeCompletion,createTracer,PREVIEW,REASONING_PREVIEW} from "./trace.mjs";
 
 const call=(name,args,id="call_1")=>({id,type:"function",function:{name,arguments:typeof args==="string"?args:JSON.stringify(args)}});
 
@@ -98,8 +98,9 @@ test("the run list carries what the broker counted",t=>{
  const k=setup(t);
  const rows=k.store.listRuns();
  assert.equal(rows.length,1);
- assert.deepEqual(Object.keys(rows[0]).sort(),["calls_left","charged_microdollars","delivery","expires_at","model_calls","name","pr","reads","remaining_microdollars","revision","state","ticket_id","units","updated_at"]);
+ assert.deepEqual(Object.keys(rows[0]).sort(),["calls_left","charged_microdollars","delivery","expires_at","model_calls","name","outcome","outcome_code","outcome_detail","pr","reads","remaining_microdollars","revision","state","ticket_id","units","updated_at"]);
  assert.equal(rows[0].calls_left,5);assert.equal(rows[0].model_calls,0);
+ assert.equal(rows[0].outcome,null);assert.equal(rows[0].outcome_code,null);
  assert.deepEqual(k.store.listRuns(0),[]);assert.deepEqual(k.store.listRuns(101),[]);
  assert.equal(k.store.getRun(k.plan.name).state,"running");assert.equal(k.store.getRun("nope"),undefined);
 });
@@ -161,4 +162,17 @@ test("a run's outcome is recorded against its run, and nothing is recorded for a
  assert.deepEqual(k.store.traceEvents(k.plan.name,0,5).map(e=>[e.kind,e.data.code]),[["run.outcome","worker_failed"]]);
  assert.equal(k.store.recordRunTrace(30,2,"run.outcome",{}),false);
  assert.equal(k.store.recordRunTrace(61,1,"run.outcome",{}),false);
+});
+
+test("a completion keeps the model's reasoning, clipped to its own window, and the reasoning tokens",()=>{
+ const long="think ".repeat(5000);
+ const s=summarizeCompletion({choices:[{message:{role:"assistant",content:"",reasoning_content:long},finish_reason:"stop"}],
+  usage:{prompt_tokens:1,completion_tokens:9000,total_tokens:9001,completion_tokens_details:{reasoning_tokens:8800}}});
+ assert.equal(s.reasoning.length,REASONING_PREVIEW);assert.equal(s.reasoningLength,long.length);
+ assert.equal(s.usage.reasoning,8800);
+ // the other field name, and a provider that sends none
+ assert.equal(summarizeCompletion({choices:[{message:{content:"x",reasoning:"why"}}]}).reasoning,"why");
+ assert.equal(summarizeCompletion({choices:[{message:{content:"x"}}]}).reasoning,undefined);
+ assert.equal(summarizeCompletion({choices:[{message:{content:"x",reasoning_content:5}}]}).reasoning,undefined);
+ assert.equal(summarizeCompletion({choices:[{message:{content:"x"}}],usage:{completion_tokens_details:{reasoning_tokens:-1}}}).usage.reasoning,undefined);
 });

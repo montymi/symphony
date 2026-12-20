@@ -687,6 +687,9 @@ export function openRunStore(path) {
           (SELECT g.remaining_calls FROM broker_grants g WHERE g.run_name=r.name) AS calls_left,
           (SELECT d.state FROM deliveries d WHERE d.run_name=r.name) AS delivery,
           (SELECT d.pr FROM deliveries d WHERE d.run_name=r.name) AS pr,
+          (SELECT json_extract(e.data,'$.outcome') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome,
+          (SELECT json_extract(e.data,'$.code') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_code,
+          (SELECT json_extract(e.data,'$.detail') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_detail,
           (SELECT s.remaining_microdollars FROM spend_limits s WHERE s.run_name=r.name) AS remaining_microdollars,
           (SELECT coalesce(sum(u.charged_microdollars),0) FROM model_usage u WHERE u.run_name=r.name) AS charged_microdollars
         FROM runs r ${scoped?"WHERE EXISTS (SELECT 1 FROM run_owners o WHERE o.run_name=r.name AND o.issuer=? AND o.subject=?)":""}

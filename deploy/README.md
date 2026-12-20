@@ -33,7 +33,7 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_broker_error` | the broker or the model provider answered with a 5xx |
 | `worker_broker_unreachable` | the worker could not reach the broker, or it timed out |
 | `worker_tool_refused` | the agent asked for a file outside its scope, or one it had not read |
-| `worker_patch_budget` | the proposed edits and new files outgrew the 60 KB result budget, or there were more than 200 edits |
+| `worker_patch_budget` | the proposed edits and new files outgrew the 60 KB result budget (counted as the serialized result, escaping included, because that is what crosses the sandbox wrapper), or there were more than 200 edits. Any refusal for the budget fails the run with this code even if the agent then ends its turn normally, so a partial proposal is never validated or delivered. Every tool reply reports the bytes used |
 | `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
 | `worker_result_too_large` | the result outgrew the size limit |
 | `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
@@ -323,3 +323,11 @@ The page writes every value with `textContent`, under a CSP of `default-src 'non
 The gateway's packages are in `deploy/viewer_gateway/requirements.lock`, with hashes, installed into `/opt/viewer` in the image. Regenerate it from `requirements.in` with `pip-compile --generate-hashes --allow-unsafe --strip-extras`; run its tests with `pytest deploy/viewer_gateway`.
 
 **The approved scope is read before the first model call.** The worker reads every file in the admitted scope through the broker (the same reads the agent would have asked for, one model call each) and puts them in the first messages as data, up to 768 KiB, each whole or not at all. A file that does not fit, or cannot be read, is left for the agent to meet through `read_source`. Reads count against the run's read limit; the saved model calls and their latency are the point, and at the cached rate the extra prompt costs cents.
+
+## Reading a run that did not deliver
+
+- **How it ended.** The run list carries `outcome`, `outcome_code` and `outcome_detail` (from the `run.outcome` trace event), so a failed run shows its code without log access. For `validation_failed` and the other validation refusals the detail is the stage it stopped at (`create`, `verify_base`, `base_checks`, `clean`, `write_files`, `git_add`, `tree`, `commit`, `checkout`, `candidate_checks`): `create` is the sandbox, `base_checks` the unchanged base, `candidate_checks` the change. A failing check itself returns a receipt, not this code.
+- **The model's reasoning.** Each `model.response` event keeps the reasoning text when the provider sends it (`reasoning_content` or `reasoning`, first 8 KiB, with its full length) and the reasoning token count when the provider reports it. When output tokens far exceed the visible reply and the provider sent no reasoning text, the viewer says so instead of showing nothing.
+- **Front door.** `/` redirects (303) to `/ui` where the viewer is up, and is a 404 where it is off. The relay passes `/ui/theme.js` and `/ui/palettes.js` as well as `ui.js` and `ui.css`; before, the theme panel's scripts were refused by the relay.
+- **Layout.** The run page leads with the verdict (failed, delivered, running) and a metrics row (calls of the limit, spend of the budget, output and reasoning tokens, reads, time since the last event), then the timeline, then the events beside a collapsible call table. Reads and requests are hidden by default in the feed; "Problems only" shows refusals and failures.
+- **Timeline.** The viewer draws the run in time (a bar per model call sized by how long it took, a tick per read, a marker per proposed edit, red for refusals) with a UTC / Local toggle that also sets every event time. New events appear at the top of the list.

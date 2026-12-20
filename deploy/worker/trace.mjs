@@ -2,7 +2,10 @@
 // no I/O. Everything is clipped, because a conversation holds whole source files and the ticket's text, and the
 // trace is only a window onto it, not a copy. Nothing here is ever fed back into a run.
 export const PREVIEW=4096;
-const clip=v=>{const s=typeof v==="string"?v:JSON.stringify(v??"");return {text:s.length>PREVIEW?s.slice(0,PREVIEW):s,length:s.length};};
+// The model's reasoning is the part of a call a reader most wants and the part that costs the most time, so it gets a
+// larger window than other previews. It is still clipped: it can quote whole source files and the ticket's text.
+export const REASONING_PREVIEW=8192;
+const clip=(v,limit=PREVIEW)=>{const s=typeof v==="string"?v:JSON.stringify(v??"");return {text:s.length>limit?s.slice(0,limit):s,length:s.length};};
 
 // A tool call as the model made it. The edits the agent proposes are what a reader most wants to see, so
 // their old and new text are kept apart, each clipped, not as one clipped JSON string.
@@ -40,11 +43,18 @@ export function summarizeCompletion(completion){
  const choice=completion?.choices?.[0],m=choice?.message??{};
  const c=clip(m.content??"");
  const out={finish:typeof choice?.finish_reason==="string"?choice.finish_reason.slice(0,32):undefined,content:c.text,contentLength:c.length};
+ // Providers name the field differently; take the first that is text. Absent means the provider did not send any,
+ // which the viewer shows as such rather than as an empty thought.
+ const thought=[m.reasoning_content,m.reasoning].find(v=>typeof v==="string"&&v.length>0);
+ if(thought!==undefined){const r=clip(thought,REASONING_PREVIEW);out.reasoning=r.text;out.reasoningLength=r.length;}
  if(Array.isArray(m.tool_calls))out.toolCalls=m.tool_calls.slice(0,16).map(summarizeCall);
  const u=completion?.usage;
  if(u&&typeof u==="object"){
   const n=k=>Number.isSafeInteger(u[k])&&u[k]>=0?u[k]:undefined;
   out.usage={prompt:n("prompt_tokens"),completion:n("completion_tokens"),total:n("total_tokens")};
+  const r=Number.isSafeInteger(u.completion_tokens_details?.reasoning_tokens)&&u.completion_tokens_details.reasoning_tokens>=0
+   ?u.completion_tokens_details.reasoning_tokens:undefined;
+  if(r!==undefined)out.usage.reasoning=r;
  }
  return out;
 }
