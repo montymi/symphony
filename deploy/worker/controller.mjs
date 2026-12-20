@@ -10,6 +10,7 @@ import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
+import {validationProgress,validationReason} from "./validation-progress.mjs";
 export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
@@ -48,10 +49,12 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
        lastGood=undefined;
        // The agent's current proposal, held to the same rules as its final one, then the same trusted checks that delivery requires.
        const roundsLeft=store.repairChecks.rounds-round;
-       const say=r=>{
+       const phase=!cycle?"validation":cycle.ready?"green":"red";
+       const onProgress=validationProgress(store,plan.name,repo,contract,round,phase);
+       const say=(r,feedback=r.invalid?{reason:"proposal"}:{})=>{
          const {passed,failed}=r;
          const detail=failed?{on:failed.on,check:failed.name,outcome:failed.outcome}:passed?{}:{incomplete:true};
-         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed,...detail});}catch{}
+         try{store.recordTrace?.(plan.name,"checks.finished",{round,phase,passed,...detail,...feedback});}catch{}
          return {passed,text:reportText({round,roundsLeft,...r})};
        };
        if(!state||!Array.isArray(state.edits)||(state.newFiles!==undefined&&(typeof state.newFiles!=="object"||state.newFiles===null||Array.isArray(state.newFiles))))return say({passed:false,invalid:true});
@@ -64,11 +67,14 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          const candidate=applyEdits({edits:state.edits,newFiles:state.newFiles??{},files,addable:newFiles,originals});
          if(cycle){
           try{cycle.check(candidate);}
-          catch{return {passed:false,text:cycle.ready?"Keep the exact regression tests and change only contracted sources.":"Propose only the mapped tests, each with its SPEC_B number, before implementation."};}
+          catch{
+           say({passed:false,invalid:true},{reason:"contract"});
+           return {passed:false,text:cycle.ready?"Keep the exact regression tests and change only contracted sources.":"Propose only the mapped tests, each with its SPEC_B number, before implementation."};
+          }
          }
          const prepared=await preparePR({repo,target,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          const failures=[];
-         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>failures.push(o),
+         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onProgress,onFailure:o=>failures.push(o),
           ...(cycle&&!cycle.ready?{continueRed:cycle.mapped}:{})});
          const [failure]=failures;
          validateReceipt(receipt,prepared,{requirePassed:false});
@@ -77,7 +83,10 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
          if(cycle&&!cycle.ready){
           const accepted=cycle.red(candidate,receipt,failures);
-          const report=say({passed:false,...(bad?{failed:{...bad,output:failure?.output}}:{})});
+          const matched=[...new Set(failures.flatMap(cycle.matches))];
+          const missing=contract.cases.map(c=>c.id).filter(id=>!matched.includes(id));
+          const report=say({passed:false,...(bad?{failed:{...bad,output:failure?.output}}:{})},
+           {red:accepted?"recorded":"missing",matched,missing});
           return {passed:false,text:(accepted?"RED recorded. Preserve the test files exactly. Now implement the contracted fixes.":"RED missing. Reproduce a named assertion failure for every mapped behavior on the candidate. Do not implement yet.")+"\n"+report.text};
          }
          if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
@@ -86,8 +95,8 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          validateReceipt(receipt,prepared);
          lastGood={head:prepared.head,validation:receipt};
          return say({passed:true});
-       }catch{
-         return say({passed:false});
+       }catch(error){
+         return say({passed:false},{reason:validationReason(error)});
        }
      }});
      const previous=!contract&&store.previousProposal?.(plan.name,scope);
@@ -140,8 +149,17 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
   try{store.recordTrace?.(plan.name,"checkpoint.unavailable",{kind:"candidate-only"});}catch{}
  }
  // A passing round on exactly this commit already is the independent validation of it; anything else is validated now.
- const validation=lastGood&&lastGood.head===prepared.head?lastGood.validation:await validate({repo,replacements,claim,plan:prepared});
- store.saveValidationReceipt(plan.name,prepared,validation);
+ const reuse=lastGood?.head===prepared.head;
+ const deliveryProgress=validationProgress(store,plan.name,repo,contract,0,"delivery");
+ let validation;
+ try{
+  validation=reuse?lastGood.validation:await validate({repo,replacements,claim,plan:prepared,onProgress:deliveryProgress});
+  store.saveValidationReceipt(plan.name,prepared,validation);
+  if(!reuse)deliveryProgress({stage:"complete"});
+ }catch(error){
+  if(!reuse)deliveryProgress({stage:"incomplete",error});
+  throw error;
+ }
  if(contract){
   validateReceipt(validation,prepared);
   store.quality.contract(plan.name,contract,proof,validation);

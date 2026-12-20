@@ -89,7 +89,7 @@ export function testCycle(spec,initial={}){
   return spec.cases.filter(c=>new RegExp("(?:FAIL: test_|FAILED .*::test_|● |✕ )[^\n]*SPEC_"+c.id+"(?![a-zA-Z0-9])").test(f.output)).map(c=>c.id);
  };
  return {
-  check,
+  check,matches,
   permits:path=>(locked?sources:tests).has(path),
   mapped:f=>matches(f).length>0,
   get ready(){return !!locked;},

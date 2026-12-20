@@ -112,3 +112,21 @@ test("changed owner, graph, PR, ticket, scope or seed tree stops before another 
  await assert.rejects(dispatchOnce(args));
  assert.deepEqual(claims,[30]);
 });
+
+test("the trace separates expected red from final validation and omits unapproved IDs and raw data",async t=>{
+ const {args}=await fixture(t);
+ const validate=args.validate;
+ args.validate=async opts=>{
+  opts.onProgress?.({stage:"check",total:4,index:4,check:"backend-tests",on:"candidate",outcome:"running",durationMs:312,
+   stats:{tests:11,secret:"private"},specs:["B1","B77","private"],output:"secret output",round:99,phase:"forged"});
+  return validate(opts);
+ };
+ const child=await dispatchOnce(args);
+ const trace=args.store.traceEvents(child.run,0,100).filter(e=>e.kind.startsWith("checks."));
+ const progress=trace.filter(e=>e.kind==="checks.progress"&&e.data.stage==="check").map(e=>e.data);
+ assert.deepEqual(progress.map(e=>[e.round,e.phase,e.stats,e.specs]),[[1,"red",{tests:11},["B1"]],[0,"delivery",{tests:11},["B1"]]]);
+ const red=trace.find(e=>e.kind==="checks.finished").data;
+ assert.deepEqual([red.passed,red.red,red.matched,red.missing],[false,"recorded",["B1"],[]]);
+ assert.equal(trace.at(-1).data.stage,"complete");
+ assert.doesNotMatch(JSON.stringify(trace),/private|secret|forged|B77|AssertionError|test_SPEC/);
+});

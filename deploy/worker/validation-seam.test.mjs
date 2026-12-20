@@ -383,3 +383,50 @@ test("a red-only run keeps the recorded failure and continues to another approve
   assert.throws(()=>validateReceipt(r,args.plan),{code:"validation_check_failed"});
  });
 });
+
+test("check progress arrives before exit, retains ordered targets and never carries raw streams",async()=>{
+ const events=[];
+ let release,notify;
+ const waiting=new Promise(r=>{release=r}),started=new Promise(r=>{notify=r});
+ const sb=fakeSandbox(),vm=await (await sb.load()).create({}),runCommand=vm.runCommand;
+ vm.runCommand=async c=>{
+  if(c.cmd==="git")assert.equal(c.stdout,undefined);
+  if(c.cmd==="python3"&&c.args[0]==="manage.py"){
+   c.stdout?.write("Found 37 test(s).\n");
+   c.stderr?.write("secret payload\n");
+   notify();
+   await waiting;
+  }
+  return runCommand(c);
+ };
+ const pending=seamFor(sb).validate({...args,onProgress:event=>events.push(event)});
+ await started;
+ try{
+  assert.ok(events.some(e=>e.stage==="check"&&e.index===2&&e.on==="base"&&e.check==="backend-tests"&&e.outcome==="running"&&e.stats?.tests===37));
+  assert.ok(!events.some(e=>e.stage==="cleanup"||e.on==="candidate"));
+ }finally{release();}
+ const receipt=await pending;
+ assert.equal(validateReceipt(receipt,args.plan),receipt);
+ assert.deepEqual(events.filter(e=>e.outcome==="passed").map(e=>[e.on,e.index,e.total]),[["base",1,4],["base",2,4],["candidate",3,4],["candidate",4,4]]);
+ assert.deepEqual(events.filter(e=>e.stage!=="check").map(e=>e.stage),["provisioning","checkout","candidate","cleanup"]);
+ assert.doesNotMatch(JSON.stringify(events),/secret|Found 37|stdout|token|manage.py|prj_2|sbx_validator/);
+ assert.doesNotMatch(JSON.stringify(receipt),/stats|secret|progress/);
+});
+
+test("failure and cleanup events survive a throwing observer without changing validation",async()=>{
+ const events=[],failures=[];
+ const sb=fakeSandbox({result:(cmd,a)=>cmd==="python3"&&a[0]==="manage.py"?{
+  exitCode:1,stdout:async()=>"AssertionError: private data",stderr:async()=>""}:undefined});
+ const r=await seamFor(sb).validate({...args,onProgress:e=>{events.push(e);throw Error("viewer unavailable");},onFailure:f=>failures.push(f)});
+ assert.equal(r.cleanup,"stopped");
+ assert.equal(r.checks[1].outcome,"failed");
+ assert.equal(events.at(-1).stage,"cleanup");
+ assert.deepEqual(events.filter(e=>e.outcome==="failed").map(e=>[e.on,e.check]),[["base","backend-tests"]]);
+ assert.match(failures[0].output,/private data/);
+ assert.doesNotMatch(JSON.stringify(events),/private data|AssertionError|viewer unavailable/);
+});
+
+test("rejected promises from a progress observer cannot interrupt validation",async()=>{
+ const receipt=await seamFor(fakeSandbox()).validate({...args,onProgress:async()=>{throw Error("offline");}});
+ assert.equal(validateReceipt(receipt,args.plan),receipt);
+});

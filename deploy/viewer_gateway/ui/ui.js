@@ -145,7 +145,7 @@
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
     const left = el("div", "left");
-    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), authorityBox(), qualityBox());
+    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), checksBox(), authorityBox(), qualityBox());
     const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
     left.append(calls);
     const feed = el("section", "feed");
@@ -190,7 +190,8 @@
       }
       last = Math.max(last, ev.last); historyLoading = ev.events.length === 200;
       updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawAuthority(); drawQuality(); drawTimeline(); paintPlayback();
-      timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) ? 2500 : 8000);
+      const checking = $("live-checks").dataset.running === "true";
+      timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) || checking ? 2500 : 8000);
     } catch (e) { if (version !== generation || e.message === "auth") return; link("unavailable", false); timer = setTimeout(() => refresh(!$("timeline")), 8000); }
   }
 
@@ -208,6 +209,7 @@
   // What changes every second without a request: elapsed time, how long it has been quiet.
   function drawLive() {
     const sub = $("rh-sub"); if (!sub || !meta || !recorded) return;
+    if (playhead === null) tickCheck();
     const r = meta.run, live = ACTIVE.includes(r.state), first = recorded.start, lastAt = recorded.end;
     const quiet = Date.now() - lastAt, bits = [];
     bits.push("Started " + clock(first) + " " + zoneName());
@@ -339,6 +341,7 @@
 
   function paintPlayback() {
     const slider = $("pb-slider"); if (!slider) return;
+    drawCheckProgress();
     const active = recorded !== null, live = !!meta && ACTIVE.includes(meta.run.state);
     const duration = active ? Math.max(0, recorded.end - recorded.start) : 0;
     const position = active ? Math.max(0, Math.min(duration, (playhead ?? recorded.end) - recorded.start)) : 0;
@@ -356,6 +359,150 @@
       line.setAttribute("visibility", visible ? "visible" : "hidden"); knob.setAttribute("visibility", visible ? "visible" : "hidden");
       if (visible) { const px = timelineScale.x(playhead); line.setAttribute("x1", px); line.setAttribute("x2", px); knob.setAttribute("cx", px); }
     }
+  }
+
+  // The live view and event inspector share the same bounded, content-free projection.
+  const checkStages = {provisioning: "Starting sandbox", checkout: "Checking out baseline", candidate: "Preparing candidate",
+    cleanup: "Stopping sandbox", check: "Checking", complete: "Checks ended", incomplete: "Incomplete"};
+  const checkOutcomes = {running: "Running", passed: "Passed", failed: "Failed", timeout: "Timed out", output_limit: "Output limit", error: "Error"};
+  const specIds = ids => Array.isArray(ids) ? ids.filter(id => typeof id === "string" && /^B[1-9]\d{0,3}$/.test(id)).slice(0, 32).join(", ") : "";
+  const checkReasons = {
+    contract: "Technical spec requirements unmet", proposal: "Could not prepare edits", validation: "Validation interrupted", receipt: "Could not record receipt",
+    create: "Sandbox startup failed", create_auth: "Sandbox authentication failed", create_limit: "Sandbox limit reached",
+    create_rejected: "Sandbox request rejected", create_upstream: "Sandbox service unavailable",
+    verify_base: "Baseline verification failed", verify_head: "Commit verification failed", verify_tree: "Tree verification failed",
+    verify_diff: "Working tree verification failed", base_checks: "Baseline checks interrupted", clean: "Could not clean working tree",
+    write_files: "Could not write candidate", git_add: "Could not stage changes", tree: "Could not verify candidate tree",
+    commit: "Could not create candidate commit", checkout: "Candidate checkout failed", candidate_checks: "Candidate checks interrupted",
+    cleanup: "Sandbox shutdown unconfirmed",
+  };
+  const reasonText = d => typeof d.reason === "string" && Object.hasOwn(checkReasons, d.reason) ? checkReasons[d.reason] : "";
+  const roundText = d => Number.isSafeInteger(d.round) && d.round > 0 ? "Round " + d.round : d.round === 0 ? "Final validation" : "Validation";
+  function checkProgress(d) {
+    if (!Number.isSafeInteger(d?.round) || d.round < 0 || !Number.isSafeInteger(d.total) || d.total < 2 || d.total > 16 || d.total % 2 ||
+        !(d.round === 0 ? d.phase === "delivery" : ["red", "green", "validation"].includes(d.phase)) ||
+        typeof d.stage !== "string" || !Object.hasOwn(checkStages, d.stage)) return null;
+    const step = {round: d.round, phase: d.phase, total: d.total, stage: d.stage, text: checkStages[d.stage], detail: reasonText(d), bad: d.stage === "incomplete"};
+    if (d.stage !== "check") return step;
+    if (!Number.isSafeInteger(d.index) || d.index < 1 || d.index > d.total || d.on !== (d.index <= d.total / 2 ? "base" : "candidate") ||
+        typeof d.check !== "string" || !/^[a-z0-9-]{1,32}$/.test(d.check) || typeof d.outcome !== "string" || !Object.hasOwn(checkOutcomes, d.outcome)) return null;
+    const counters = [];
+    for (const key of ["tests", "passed", "failed", "errors", "skipped", "packages"]) {
+      const value = d.stats?.[key];
+      if (Number.isSafeInteger(value) && value >= 0 && value <= 9999999) counters.push(num(value) + " " + (value === 1 ? key.replace(/s$/, "") : key));
+    }
+    const ids = specIds(d.specs);
+    if (ids) counters.push("Failed scenarios " + ids);
+    const duration = Number.isSafeInteger(d.durationMs) && d.durationMs >= 0 && d.durationMs <= 930000 ? d.durationMs : 0;
+    const target = d.on === "base" ? "Baseline" : "Candidate", result = checkOutcomes[d.outcome];
+    return {...step, index: d.index, target, name: d.check, result, duration, running: d.outcome === "running",
+      bad: !["passed", "running"].includes(d.outcome), detail: counters.join(" · "),
+      text: [d.index + " of " + d.total, target, d.check, result, span(duration)].join(" · ")};
+  }
+
+  function redFeedback(d) {
+    if (d.phase !== "red" || !["recorded", "missing"].includes(d.red)) return null;
+    const matched = specIds(d.matched), missing = specIds(d.missing);
+    const detail = [d.red === "recorded" ? "Implementation unlocked" : "Implementation locked",
+      matched && "Matched " + matched, missing && "Missing " + missing].filter(Boolean).join(" · ");
+    return {status: d.red === "recorded" ? "RED recorded" : "RED missing", detail};
+  }
+
+  function checksBox() {
+    const box = el("section", "qa-box"); box.id = "live-checks"; box.hidden = true; box.setAttribute("aria-label", "Check progress");
+    const head = el("div", "qa-head"), status = el("span"), bar = el("progress"), details = el("details");
+    status.setAttribute("role", "status"); bar.setAttribute("aria-label", "Checks finished");
+    head.append(el("h3", "", "Check progress"), status);
+    details.open = true;
+    details.append(el("summary", "", "Reported checks"), el("ol"));
+    box.append(head, el("div", "check-step"), bar, el("div", "qa-muted"), details);
+    return box;
+  }
+  function tickCheck() {
+    const elapsed = document.querySelector("#live-checks .check-elapsed");
+    if (elapsed) elapsed.textContent = span((playhead ?? Date.now()) - Number(elapsed.dataset.start));
+  }
+
+  // Progress follows the cursor, including event order when timestamps tie. The
+  // worker can already be stopped while the controller validates for delivery.
+  function drawCheckProgress() {
+    const box = $("live-checks"), replay = playhead !== null;
+    const rows = new Map();
+    let latest, finish, ended = false;
+    for (let i = playable.length - 1; i >= 0; i--) {
+      const e = playable[i];
+      if (replay && (e.at > playhead || (e.at === playhead && selected !== null && e.seq > selected))) continue;
+      if (e.kind === "run.outcome" || e.kind === "trace.truncated") ended = true;
+      if (e.kind === "checks.started") break;
+      if (e.kind === "checks.finished") {
+        if (latest || finish) break;
+        finish = parse(e.data);
+      }
+      if (e.kind !== "checks.progress") continue;
+      const step = checkProgress(parse(e.data));
+      if (!step) continue;
+      if (step.round !== (latest?.round ?? finish?.round ?? step.round)) break;
+      latest ??= {...step, at: e.at, seq: e.seq};
+      if (step.index && !rows.has(step.index)) rows.set(step.index, step);
+    }
+    if (!latest || (historyLoading && !replay)) {
+      if (!box.hidden) {
+        const reset = checksBox();
+        reset.querySelector("details").open = box.querySelector("details").open;
+        box.replaceWith(reset);
+      }
+      return;
+    }
+    box.hidden = false;
+    // A repair receipt belongs to exactly one round. Final validation may
+    // reuse it, but the converse must never be inferred from a final receipt.
+    const final = latest.round === 0;
+    const receipt = replay ? null : final ? meta.validation : meta.rounds?.find(r => r.round === latest.round);
+    ended ||= !replay && (listed.get(meta.run.name)?.outcome || (!final && !ACTIVE.includes(meta.run.state)));
+    const done = finish || ["complete", "incomplete"].includes(latest.stage) || ended || receipt?.id;
+    box.dataset.running = String(!replay && !done);
+    const key = [latest.seq, !!finish, !!ended, replay, receipt?.status, receipt?.id].join("/");
+    if (box.dataset.snapshot === key) { tickCheck(); return; }
+    box.dataset.snapshot = key;
+    const checks = [...rows.values()].sort((a, b) => a.index - b.index);
+    const failed = checks.find(c => c.bad), red = finish && redFeedback(finish);
+    const receiptNote = receipt?.id ? "Receipt recorded" : receipt?.status === "unavailable" ? "Receipt unavailable" : ended ? "No receipt" : "Awaiting receipt";
+    let status = latest.index ? latest.running ? "Running" : "Check " + latest.index + " · " + latest.result : latest.text;
+    let tone = latest.bad ? "bad" : "live";
+    if (red) {
+      status = red.status;
+      tone = finish.red === "recorded" ? "live" : "bad";
+    } else if (done) {
+      const incomplete = latest.bad || finish?.incomplete || receipt?.status === "incomplete" || (latest.stage !== "complete" && !finish && !receipt?.id);
+      const failure = failed?.result || (incomplete ? "Incomplete" : finish?.passed === false || receipt?.status === "failed" ? "Failed" : "");
+      status = failure || receiptNote;
+      tone = failure ? "bad" : "idle";
+    }
+    const badge = box.querySelector("[role=status]");
+    badge.className = "pill " + tone;
+    const phase = latest.phase === "red" ? "RED" : latest.phase === "green" ? "GREEN" : "";
+    const title = [roundText(latest), !red && phase, status].filter(Boolean).join(" · ");
+    if (badge.textContent !== title) badge.textContent = title;
+    const completed = checks.filter(c => !c.running).length;
+    const step = latest.index && !done
+      ? [latest.index + " of " + latest.total, latest.target, latest.name]
+      : [completed + " of " + latest.total + " finished", red?.detail, (finish && reasonText(finish)) || latest.detail];
+    box.querySelector(".check-step").textContent = step.filter(Boolean).join(" · ");
+    const bar = box.querySelector("progress"); bar.max = latest.total; bar.value = completed;
+    box.querySelector(".qa-muted").textContent = (replay ? "Replay" : "Provisional counts") + " · Only QA receipts verify results.";
+    const details = box.querySelector("details"), list = box.querySelector("ol");
+    details.hidden = !checks.length;
+    list.replaceChildren();
+    for (const c of checks) {
+      const row = el("li"), active = c.running && !done && c.index === latest.index;
+      const time = el("span", active ? "check-elapsed" : "", span(c.duration));
+      if (active) time.dataset.start = String(latest.at - c.duration);
+      row.append(el("span", "", c.target), el("strong", "", c.name),
+        el("span", c.bad ? "qa-fail" : active ? "live" : "qa-unknown", c.running && !active ? "Unconfirmed" : c.result), time);
+      if (c.detail) row.append(el("div", "check-stats", c.detail));
+      list.append(row);
+    }
+    tickCheck();
   }
 
   // QA describes the entire recorded candidate, never the playback cursor.
@@ -796,11 +943,18 @@
       }
     } else if (kind === "repo.read") { label = "file read"; text = d.path || ""; }
     else if (kind === "repo.error" || kind === "model.error") { label = "error"; text = (d.path || "") + (d.stage ? " " + d.stage : ""); bad = true; }
-    else if (kind === "checks.started") { label = "checks started"; text = "Round " + d.round; }
+    else if (kind === "checks.started") { label = "checks started"; text = roundText(d); }
+    else if (kind === "checks.progress") {
+      const step = checkProgress(d);
+      label = "checks";
+      bad = !!step?.bad;
+      text = step ? [roundText(step), step.text, step.detail].filter(Boolean).join(" · ") : "Progress unavailable";
+    }
     else if (kind === "checks.finished") {
       label = "checks ended";
-      bad = d.passed === false;
-      text = "Round " + d.round + (d.incomplete ? " · incomplete" : bad ? " · failed" : " · see QA for recorded evidence");
+      const red = redFeedback(d);
+      bad = red ? d.red === "missing" : d.passed === false;
+      text = [roundText(d), red?.status || (d.incomplete ? "incomplete" : bad ? "failed" : "see QA for recorded evidence"), red?.detail, reasonText(d)].filter(Boolean).join(" · ");
     }
     else if (kind === "context.request" || kind === "context.read" || kind === "context.failed") {
       bad = kind === "context.failed";
@@ -823,7 +977,8 @@
 
   function drawEvent(e, inspector) {
     const kind = String(e.kind ?? ""), d = parse(e.data ?? e.detail ?? e.payload ?? {}), timestamp = e.at ?? e.ts, at = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : null;
-    const x = typeof d === "object" && d !== null ? describe(kind, d, e.seq) : { label: kind, text: String(d), body: el("div", "ev-body"), bad: false };
+    const check = kind.startsWith("checks.");
+    const x = typeof d === "object" && d !== null ? describe(kind, d, e.seq) : { label: kind, text: check ? "Progress unavailable" : String(d), body: el("div", "ev-body"), bad: false };
     const li = el(inspector ? "div" : "li", "ev ev-" + kind.replace(/[^a-z]/g, "") + (x.bad ? " is-bad" : "") + (!inspector && selected === e.seq ? " sel" : ""));
     li.dataset.seq = String(e.seq ?? "");
     const w = el("span", "when", at === null ? "Unknown time" : clock(at)); if (at !== null) { li.dataset.at = String(at); w.dataset.at = String(at); }
@@ -832,6 +987,7 @@
     li.append(head);
     if (inspector) {
       if (x.body.childNodes.length) li.append(x.body);
+      if (check) return li;
       const raw = el("details", "raw"); raw.append(el("summary", "", "Raw data"), el("pre", "", typeof d === "string" ? d : JSON.stringify(d, null, 2)));
       li.append(raw);
     } else if (x.body.childNodes.length && ["run.outcome", "model.response", "model.request"].includes(kind)) li.append(x.body);

@@ -253,7 +253,7 @@ test("a proposal outside the approved files, or an unusable one, is reported to 
  const result=await executeApproved(args);
  assert.equal(calls,1,"only the final candidate was ever checked");
  const rounds=args.store.traceEvents(result.run).filter(e=>e.kind==="checks.finished").map(e=>e.data);
- assert.deepEqual(rounds,[1,2].map(round=>({round,passed:false,incomplete:true})));
+ assert.deepEqual(rounds,[1,2].map(round=>({round,phase:"validation",passed:false,incomplete:true,reason:"proposal"})));
 });
 test("without the pinned source the run is exactly as before: no registration, no repairRounds",async t=>{
  const {args}=setup(t);
@@ -324,4 +324,21 @@ test("a later failure on the same candidate supersedes a cached passing round",a
  await assert.rejects(executeApproved(args),{code:"validation_check_failed"});
  assert.equal(calls,3);
  assert.ok(!events.includes("pr")&&!events.includes("submit"));
+});
+
+test("interrupted delivery reports only a known validation stage and never allows a PR",async t=>{
+ for(const [detail,reason] of [["verify_tree","verify_tree"],["token_private","validation"]]){
+  const {args,events}=setup(t);
+  let run;
+  args.validate=async({plan,onProgress})=>{
+   run=plan.run;
+   onProgress({stage:"checkout"});
+   throw Object.assign(Error("private SDK error"),{detail});
+  };
+  await assert.rejects(executeApproved(args),/private SDK error/);
+  const steps=args.store.traceEvents(run).filter(e=>e.kind==="checks.progress").map(e=>e.data);
+  assert.deepEqual(steps.at(-1),{round:0,phase:"delivery",stage:"incomplete",total:4,reason});
+  assert.doesNotMatch(JSON.stringify(steps),/private|token|SDK/);
+  assert.deepEqual(events,["launch","stop"]);
+ }
 });

@@ -14,21 +14,40 @@ repository's trusted checks on its current proposal (`run_checks`), read what fa
 4. After the worker stops, delivery prepares the final candidate. If the latest round passed on exactly that commit, its receipt
    is the validation; otherwise delivery validates it, as before. Each round also leaves its content-free receipt (the same
    shape and rules as a final one, bound to that round's exact candidate) in a separate `validation_rounds` table, kept as long
-   as the run's trace, and trace events (`checks.started`, `checks.finished`). The run viewer shows the rounds in its evidence
+   as the run's trace, and trace events (`checks.started`, `checks.progress`, `checks.finished`). The run viewer shows the rounds in its evidence
    section. A round's receipt is evidence of what ran on that candidate; it is never the receipt delivery requires.
 
 Every new round clears the prior cached pass before evaluation. Missing checks, inconsistent Git bindings, a mismatched
 check configuration or unconfirmed cleanup prevent a pass. A later failure on the same commit forces fresh delivery
 validation. An invalid proposal records an incomplete round without running repository commands.
 
-The viewer can report a pending round from a start event while the run is active. A completion event alone cannot establish
-a pass. The viewer distinguishes the round receipt from final delivery evidence and preserves expanded rounds across polls.
+## Live feedback
+
+The run viewer shows the latest round below the timeline. It follows sandbox startup, checkout, baseline checks,
+candidate preparation, candidate checks and cleanup. Each check shows its position in the plan, elapsed time and outcome.
+The viewer polls while checks run, including fresh delivery validation after worker shutdown. Replay follows the selected
+time. Earlier runs retain only the events they recorded.
+
+For a technical spec, the RED round tests the proposed regressions. The controller identifies matched and missing
+behavior IDs when the round finishes. Only **RED recorded** unlocks implementation. A test failure by itself cannot
+unlock implementation. GREEN checks validate the implementation with the locked tests. Final validation uses round
+zero and runs only if the controller needs a fresh receipt.
+
+The controller samples numeric counters from recognized Django, unittest, Jest, pip and npm output. A quiet command
+still shows elapsed time. Each check can publish up to 16 intermediate samples at least four seconds apart and a
+final snapshot. Parsing stops after 1 MiB of output and skips lines longer than 2,048 characters. Failed scenario
+labels are limited to behavior IDs in the approved contract. Progress events omit command output, paths and exception
+messages. Only known stage codes can appear as failure reasons.
+
+All counters are provisional. The QA section uses independent receipts for the round and for final delivery.
+An interrupted trace or a missing viewer cannot change a result, grant access or authorize delivery.
 
 ## Bounds
 
 - At most 3 rounds, one at a time, and none unless 15 minutes of the claim's lease remain.
 - A run needs a live broker grant for this exact run; a revoked grant gets 403.
-- Only the first failing check is reported, with its output's last 12 KiB.
+- The worker receives the first failing check's last 12 KiB of scrubbed output. During RED, mapped candidate
+  assertion failures can allow the remaining suites to run so the controller can evaluate every required behavior.
 
 ## What the agent reads
 
@@ -40,6 +59,6 @@ run record as a result. It is held in memory for the reply; like any tool result
 ## What it does not do
 
 It grants no authority. It does not replace validation at delivery, does not widen scope, does not touch the claim or the
-admission, and does not persist anything the receipt did not already hold. A candidate that still fails ends the run as
+admission, and keeps advisory events in the existing bounded run trace. A candidate that still fails ends the run as
 `validation_check_failed` (detail `base_checks` or `candidate_checks`) and the claim is given back, as before.
 Without the pinned-source reader or the checks, the run is exactly as it was.

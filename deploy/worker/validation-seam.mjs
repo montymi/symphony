@@ -9,6 +9,7 @@
 // SYMPHONY_VALIDATION_CHECKS and _ALLOWED_HOSTS are retired: they now live in the policy, and their presence
 // refuses startup so a stale copy can never silently disagree with it.
 import {setTimeout as sleep} from "node:timers/promises";
+import {checkFeedback} from "./check-feedback.mjs";
 import {withinReplacementLimits} from "./edits.mjs";
 import {SeamError} from "./dispatch-seams.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
@@ -100,8 +101,9 @@ async function stopAndConfirm(vm,id){
  try{await bounded(confirm(),10000);}
  finally{deadline.abort();}
 }
-async function run(vm,spec,ms){
- const r=await bounded(vm.runCommand({cmd:spec.cmd,args:[...spec.args],...(spec.cwd?{cwd:spec.cwd}:{}),signal:AbortSignal.timeout(ms)}),ms);
+async function run(vm,spec,ms,feedback){
+ const r=await bounded(vm.runCommand({cmd:spec.cmd,args:[...spec.args],...(spec.cwd?{cwd:spec.cwd}:{}),
+  ...(feedback?{stdout:feedback.stdout,stderr:feedback.stderr}:{}),signal:AbortSignal.timeout(ms)}),ms);
  const out=await bounded(r.stdout(),ms),err=await bounded(r.stderr?.()??"",ms);
  if(typeof out!=="string"||typeof err!=="string"||Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT)throw refused("output_truncated");
  if(r.exitCode!==0)throw Object.assign(refused("check_failed"),{output:scrubOutput(out+(out&&err?"\n":"")+err)});
@@ -210,7 +212,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    log(`SESH_VALIDATOR_PREFLIGHT ${receipt.stage} ${receipt.category??"passed"} ${receipt.cleanup} http_${receipt.providerStatus??"none"}`);
    return receipt;
   },
-  async validate({repo,replacements,claim,plan,onFailure,continueRed}={}){
+  async validate({repo,replacements,claim,plan,onFailure,continueRed,onProgress}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
    if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
@@ -223,17 +225,23 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     checks:["base","candidate"].flatMap(on=>profile.checks.map(c=>({name:c.name,on,outcome:"not_run",durationMs:0,commit:null,tree:null})))};
    // Bounded by the same plan ceiling as the worker sandbox (SYMPHONY_RUNTIME_MAX_SANDBOX_MS): Vercel refuses a longer one on Hobby.
    const sandboxTimeout=Math.min(2*profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,maxSandboxMs(env));
+   // Progress is advisory. Only the returned receipt is validation evidence.
+   const emit=(stage,detail={})=>{
+    try{Promise.resolve(onProgress?.({stage,total:receipt.checks.length,...detail})).catch(()=>{});}catch{}
+   };
+   emit("provisioning");
    const Sandbox=await load();
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
    let vm,sessionId,passed=false,failure,stage="create";
    try{
     vm=await Sandbox.create(sandboxOptions(c,profile,repo,sandboxTimeout));
     sessionId=sessionIdOf(vm);
+    emit("checkout");
     // Where the clone is. The universal image clones into /vercel/<repo> while commands start in /vercel, so a command with no
     // directory finds no repository; an older image clones into its default directory. Commands and writes use the clone's own path.
     const root=await cloneRoot(vm,repo,30000);
     const at=cwd=>root?(cwd&&cwd!=="."?`${root}/${cwd}`:root):cwd;
-    const inRoot=(spec,ms)=>run(vm,root?{...spec,cwd:at(spec.cwd)}:spec,ms);
+    const inRoot=(spec,ms,feedback)=>run(vm,root?{...spec,cwd:at(spec.cwd)}:spec,ms,feedback);
     stage="verify_base";
     const git=async args=>inRoot({cmd:"git",args},30000);
     // `named` makes the first check say which of the three git commands refused (verify_head, verify_tree, verify_diff).
@@ -250,9 +258,14 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     const checks=async(on,head,tree)=>{
      for(const [i,check] of profile.checks.entries()){
       await exact(head,tree);
-      const r=receipt.checks[(on==="base"?0:profile.checks.length)+i],start=now();
+      const index=(on==="base"?0:profile.checks.length)+i;
+      const r=receipt.checks[index],start=now();
       Object.assign(r,{commit:head,tree});
-      try{await inRoot(check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
+      const elapsed=()=>Math.max(0,Math.min(check.timeoutMs+30000,now()-start));
+      const update=(outcome,sample)=>emit("check",{on,check:check.name,index:index+1,outcome,durationMs:elapsed(),...sample});
+      update("running");
+      const feedback=onProgress?checkFeedback(sample=>update("running",sample)):undefined;
+      try{await inRoot(check,check.timeoutMs,feedback);await exact(head,tree);r.outcome="passed";}
       catch(e){
        r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";
        // Only the controller gets the bounded diagnostic. No output enters the receipt.
@@ -263,12 +276,16 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
        if(on==="candidate"&&r.outcome==="failed"&&continueRed?.(detail)===true)continue;
        throw e;
       }
-      finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
+      finally{
+       r.durationMs=elapsed();
+       update(r.outcome,feedback?.finish());
+      }
      }
     };
     await exact(repo.commit,plan.baseTree,true);
     stage="base_checks";
     await checks("base",repo.commit,plan.baseTree);
+    emit("candidate");
     stage="clean";
     // Candidate checks start without generated base artifacts (including ignored bytecode
     // and dependencies). Otherwise a cache can accidentally test base code under a new HEAD.
@@ -305,6 +322,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    if(failure&&typeof failure==='object'&&failure.detail===undefined)failure.detail=stage;
    // The sandbox is always stopped; a failed stop is itself a refusal.
    if(vm){
+    emit("cleanup");
     try{await stopAndConfirm(vm,sessionId);receipt.cleanup="stopped";}
     catch{passed=false;failure??=Object.assign(refused("cleanup_failed"),{detail:"cleanup"});}
    }
