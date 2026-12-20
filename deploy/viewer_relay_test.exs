@@ -112,4 +112,24 @@ defmodule ViewerRelayTest do
       refute_received {:forwarded, _, _}
     end
   end
+
+  test "the base address sends the browser to the viewer, and is a 404 where the viewer is off" do
+    conn = Health.call(Plug.Test.conn(:get, "/"), [])
+    assert conn.status == 303
+    assert get_resp_header(conn, "location") == ["/ui"]
+    refute_received {:forwarded, _, _}
+
+    :persistent_term.put(@key, false)
+    assert Health.call(Plug.Test.conn(:get, "/"), []).status == 404
+  end
+
+  test "the viewer's theme files are relayed like its script and styles" do
+    for path <- ["/ui/theme.js", "/ui/palettes.js", "/ui/ui.js", "/ui/ui.css"] do
+      assert Health.call(Plug.Test.conn(:get, path), []).status == 200
+      assert_received {:forwarded, req, _}
+      assert request_url(req) == "http://127.0.0.1:8090" <> path
+    end
+
+    assert Health.call(Plug.Test.conn(:get, "/ui/other.js"), []).status == 404
+  end
 end

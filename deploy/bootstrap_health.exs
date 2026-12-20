@@ -136,8 +136,18 @@ defmodule StyxBootstrap.Health do
   # to Charon; this passes only its own routes to it over loopback, and nothing else. It holds no data and no
   # decision: the gateway checks the session before it asks the controller for anything. Off with the gateway
   # (no token, secret or viewer subject configured): 404, like any other path.
-  @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
+  @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/theme\.js|/ui/palettes\.js|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
   @viewer_relay ~w(content-type location set-cookie cache-control content-security-policy x-content-type-options referrer-policy cross-origin-resource-policy)
+
+  # The base address is the viewer's front door: where the viewer is up, send the browser to /ui. Off with the gateway,
+  # it is a 404 like any other path.
+  def call(%Plug.Conn{method: "GET", request_path: "/"} = conn, _opts) do
+    if viewer_up?() do
+      conn |> put_resp_header("location", "/ui") |> send_resp(303, "")
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  end
 
   def call(%Plug.Conn{method: method, request_path: path} = conn, _opts) when method in ["GET", "POST"] do
     if viewer_up?() and ((method == "GET" and Regex.match?(@viewer_get, path)) or (method == "POST" and path == "/api/auth/logout")) do
