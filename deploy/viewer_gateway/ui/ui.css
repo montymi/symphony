@@ -249,6 +249,15 @@ details.reasoning pre,details.raw pre{max-height:22rem;overflow:auto;margin:4px 
 .qa-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .qa-head h3, .qa-sub h4 { margin: 0; font-size: 12px; font-weight: 650; }
 .qa-muted { color: var(--dim); font-size: 12px; margin: 6px 0; }
+.authority-box { margin: 12px 0; }
+.authority-stages { margin: 12px 0; padding-left: 22px; }
+.authority-stage { padding: 7px 0 7px 4px; border-bottom: 1px solid var(--line); }
+.authority-stage::marker { color: var(--dim); font: 12px var(--mono); }
+.authority-stage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.authority-stage-head strong { font-weight: 600; }
+.authority-stage-head>span { font-size: 12px; }
+.authority-binding>summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; font-size: 13px; }
+.authority-binding a { color: var(--focus); }
 .qa-sub { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
 .qa-pass { color: var(--good); }
 .qa-fail { color: var(--bad); }

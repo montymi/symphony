@@ -155,3 +155,31 @@ test("revision 18 shape preserves failed candidate backend and both unexecuted f
  assert.deepEqual(v.checks.map(c=>c.outcome),["passed","passed","passed","passed","passed","failed","not_run","not_run"]);
  assert.equal(v.checks[5].durationMs,197600);
 });
+
+test("authority projection reads only after the existing per-run visibility check",()=>{
+ let reads=0;
+ const run={...qaRun,claim_id:8};
+ const pre={ticket_id:30,revision:5,repo:run.repo,commit_sha:run.commit_sha,text_hash:"sha256:"+"a".repeat(64),
+  admission_digest:"d".repeat(64),evidence:JSON.stringify({fileScopeHash:"e".repeat(64),subject:"private-initiator"}),
+  created_at:0,nonce:"private-nonce"};
+ const ui=createUi({store:{...store,getRun:()=>run,canViewRun:(n,v)=>v.subject==="alice",runOwner:()=>({}),unassignedRunCount:()=>0,
+  getPreclaim(){reads++;return pre;},getDeliveryIntent(){reads++;},getDelivery(){reads++;}},
+  token,visibility:"per-initiator",issuer});
+ const path=`/ui/api/runs/${RUN}`,headers=projected("per-initiator",{admin:false});
+ assert.equal(call(ui,path,{headers:projected("per-initiator",{subject:"bob",admin:false})}).s,404);
+ assert.equal(call(ui,path,{method:"POST",headers}).s,405);
+ assert.equal(call(ui,path,{auth:null,headers}).s,401);
+ assert.equal(reads,0);
+ const response=call(ui,path,{headers}),body=JSON.parse(response.b);
+ assert.equal(response.s,200);assert.equal(reads,3);
+ assert.equal(body.authority.status,"partial");assert.equal(body.authority.approval.revision,5);
+ assert.equal(body.authority.admission.signatureProfile,"unrecorded");
+ assert.equal(response.b.includes("private-initiator"),false);assert.equal(response.b.includes("private-nonce"),false);
+});
+
+test("unavailable authority records do not hide the run or its validation receipt",()=>{
+ const ui=qa(record(receipt()),{getRun:()=>({...qaRun,claim_id:8}),getPreclaim(){throw Error("private failure");}});
+ const response=call(ui,`/ui/api/runs/${RUN}`),body=JSON.parse(response.b);
+ assert.equal(response.s,200);assert.equal(body.run.name,RUN);assert.equal(body.validation.status,"passed");
+ assert.equal(body.authority.status,"unavailable");assert.equal(response.b.includes("private failure"),false);
+});
