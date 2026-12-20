@@ -497,18 +497,29 @@
   function drawQuality() {
     const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
     const pending = pendingRound(r, v), q = meta.quality || {};
-    const historical = ["stale", "policy_changed", "closed", "unavailable"].includes(q.status);
+    const historical = ["delivery_unconfirmed", "stale", "policy_changed", "closed", "unavailable"].includes(q.status);
     const status = pending ? ["live", "Round " + pending + " · awaiting results"] : {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
       incomplete: ["idle", "Validation incomplete"], unrecorded: ["idle", "No validation receipt"], unavailable: ["bad", "Validation evidence unavailable"]}[v.status] || ["idle", "Validation evidence unavailable"];
-    if (historical && v.status === "passed") status.splice(0, 2, "idle", "Historical checks only");
+    if (historical && v.status === "passed") status.splice(0, 2, "idle", q.status === "delivery_unconfirmed" ? "Checks passed · delivery pending verification" : "Historical checks only");
     const head = el("div", "qa-head");
     head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
     const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
     const content = [head, note];
-    const freshness = {matched: "PR head, base and check configuration matched", stale: "PR changed · fresh validation required",
+    const freshness = {delivery_unconfirmed: "PR delivery unconfirmed", matched: "PR head, base and check configuration matched", stale: "PR changed · fresh validation required",
       policy_changed: "Check configuration changed · fresh validation required", closed: "PR closed · historical evidence only",
       unavailable: "Current evidence unavailable", no_pr: "No recorded pull request", unverified: "Current PR head and policy not verified"}[q.status];
     if (freshness && v.id) content.push(el("p", historical ? "qa-fail" : "qa-muted", freshness + (q.at ? " · " + new Date(q.at).toISOString() : "")));
+    if (q.status === "delivery_unconfirmed") {
+      const row = listed.get(r.name) || {};
+      const outcome = parse([...trace].reverse().find(e => e.kind === "run.outcome")?.data);
+      const code = outcome?.code ?? row.outcome_code, detail = outcome?.detail ?? row.outcome_detail;
+      if (["delivery_github_refused", "delivery_github_unavailable"].includes(code)) {
+        const stage = /^(read|write)_(blob|tree|commit|ref|pr|repo)_(auth|forbidden|missing|conflict|invalid|limited|server|network|other)$/.test(detail)
+          ? " · " + detail.replaceAll("_", " ") : "";
+        content.push(el("p", "qa-fail", (code === "delivery_github_refused" ? "GitHub refused a request" : "GitHub unavailable") + stage +
+          (outcome?.retained === true ? " · dispatch lock retained" : "")));
+      }
+    }
     if (["passed", "failed", "incomplete"].includes(v.status) && Array.isArray(v.checks)) {
       content.push(checkTable(v));
       if (v.cleanup !== "stopped") content.push(el("p", "qa-fail", "Validation environment cleanup unconfirmed."));

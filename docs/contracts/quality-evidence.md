@@ -42,6 +42,7 @@ performs its own verification.
 | matched | Open PR, repository, refs, base and head match the recorded objects and current policy |
 | stale or closed | PR identity changed or PR closed. No current findings shown |
 | policy_changed | Check configuration differs. Historical results only |
+| delivery_unconfirmed | The delivery journal is in writing state. A passing receipt does not prove PR creation |
 | no_pr or unverified | No recorded PR, no final receipt or no configured reader |
 | unavailable | Inconsistent evidence or failed PR read |
 

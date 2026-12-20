@@ -154,3 +154,27 @@ test("a changed check profile, commit, tree or approval cannot reuse a cached ma
  assert.equal((await f.read()).quality.status,"policy_changed");
  assert.equal(f.calls.length,2);
 });
+
+test("a passed suite with unconfirmed delivery has no PR or independent review credit",async t=>{
+ const f=await fixture(t);
+ const db=new DatabaseSync(f.path);t.after(()=>db.close());
+ db.exec("UPDATE deliveries SET state='writing',pr=NULL; UPDATE validation_receipts SET pr=NULL");
+ const {quality,validation}=await f.read();
+ assert.equal(validation.status,"passed");assert.equal(quality.status,"delivery_unconfirmed");
+ assert.equal(quality.reviews,undefined);assert.equal(f.calls.length,0);
+});
+
+test("a refused write identifies only its stage and category, without copying provider text",async()=>{
+ const git=gitMock();
+ const writer=githubWriter({token:"write",readToken:"read",repo:"montymi/sesh",files:["a.py"],fetcher:git.fetcher});
+ const args={repo:{name:"montymi/sesh",commit},run:"sesh-"+"a".repeat(64),title:"Test",session:"Sesh",
+  claim:{id:30,claim_id:2,service:"symphony",ready_revision:19,text_hash:"sha256:"+"1".repeat(64),
+   expires_at:new Date(Date.now()+120000).toISOString()},replacements:{"a.py":"changed"}};
+ const prepared=await writer.prepare(args);
+ git.hook=({method,path})=>method==="POST"&&path==="/git/commits"?new Response("PRIVATE_MESSAGE",{status:422}):undefined;
+ await assert.rejects(writer({...args,prepared,validation:passingReceipt(prepared),journal:{save:p=>p,attempt:()=>true}}),e=>{
+  assert.equal(e.code,"delivery_github_refused");assert.equal(e.detail,"write_commit_invalid");
+  assert.doesNotMatch(JSON.stringify(e),/PRIVATE_MESSAGE/);return true;
+ });
+ assert.equal(git.prs.length,0);
+});

@@ -94,6 +94,7 @@ export function qualityEvidence(store,run,v,reader){
   if(!v.id)return result;
   if(checkConfigHash(run.repo)!==v.configHash)return {...result,status:"policy_changed"};
   const delivery=store.getDelivery?.(run.name);
+  if(delivery?.state==="writing")return {...result,status:"delivery_unconfirmed"};
   if(!delivery?.pr)return {...result,status:"no_pr"};
   const plan=store.getDeliveryIntent(run.name);
   const pre=store.getPreclaim(run.ticket_id,run.revision);

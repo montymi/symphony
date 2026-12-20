@@ -224,6 +224,14 @@ class PlaybackTest(unittest.TestCase):
         expect(qa).to_contain_text("Historical checks only")
         expect(qa).not_to_contain_text("Recorded checks passed")
         expect(qa).not_to_contain_text("GitHub user #45")
+        quality["status"] = "delivery_unconfirmed"
+        rows[1].update(outcome="failed", outcome_code="delivery_github_refused", outcome_detail="write_commit_invalid")
+        # Reload the list as well as the run so the delivery outcome is current.
+        page.reload()
+        page.locator('[data-name="old-run"]').click()
+        expect(qa).to_contain_text("Checks passed · delivery pending verification")
+        expect(qa).to_contain_text("GitHub refused a request · write commit invalid")
+        expect(qa).not_to_contain_text("Recorded checks passed")
         self.assertEqual(writes, [])
         self.assertEqual(errors, [])
 

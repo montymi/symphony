@@ -7,6 +7,15 @@ import {fileScopeHash} from "./scope-policy.mjs";
 import {blobId,treeId,commitId} from "./git-objects.mjs";
 import {validateReceipt,receiptBlock} from "./validation-receipt.mjs";
 const SHA=/^[0-9a-f]{40}$/;
+// The viewer needs to distinguish a refused Git object write from a PR
+// request without exposing URLs, response bodies, headers or GitHub tokens.
+function githubDetail(method,path,status){
+ const target=path.startsWith("/git/blobs")?"blob":path.startsWith("/git/trees")?"tree":
+  path.startsWith("/git/commits")?"commit":path.startsWith("/git/ref")?"ref":path.startsWith("/pulls")?"pr":"repo";
+ const reason=({401:"auth",403:"forbidden",404:"missing",409:"conflict",422:"invalid",429:"limited"})[status]??
+  (status>=500?"server":status===undefined?"network":"other");
+ return (method==="GET"?"read":"write")+"_"+target+"_"+reason;
+}
 const RUN=/^sesh-[0-9a-f]{64}$/;
 // Every branch is <prefix>/<session>/<ticket>/<description> (the prefix is operator policy). The session is the ticket's Sesh session and
 // the description the slug of its title, both read from the live, hash-verified ticket (never worker
@@ -34,8 +43,8 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const request=async(method,path,body)=>{
   let res;
   try{res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+(method==="GET"?readToken:token),Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-  catch{throw fail("delivery_github_unavailable");}
-  if(!res.ok||!res.body)throw fail("delivery_github_refused",res.status);
+  catch{throw Object.assign(fail("delivery_github_unavailable"),{detail:githubDetail(method,path)});}
+  if(!res.ok||!res.body)throw Object.assign(fail("delivery_github_refused",res.status),{detail:githubDetail(method,path,res.status)});
   const reader=res.body.getReader();let size=0;const chunks=[];
   try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144)throw fail("delivery_response_large");chunks.push(Buffer.from(value));}}
   finally{await reader.cancel().catch(()=>{});}
