@@ -13,6 +13,7 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo,isTicketId,repoUrl} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
+import {maxSandboxMs} from "./lifecycle.mjs";
 import {commitId} from "./git-objects.mjs";
 import {checkConfigHash,validateReceipt} from "./validation-receipt.mjs";
 export const VALIDATION_ENV_KEYS=Object.freeze(["SYMPHONY_VALIDATION_VERCEL_TOKEN","SYMPHONY_VALIDATION_VERCEL_TEAM_ID","SYMPHONY_VALIDATION_VERCEL_PROJECT_ID","SYMPHONY_VALIDATION_GIT_READ_TOKEN"]);
@@ -32,6 +33,15 @@ export function parseValidation(env){
  const gitToken=e("GIT_READ_TOKEN");
  if(gitToken!==undefined&&(typeof gitToken!=="string"||!SECRET.test(gitToken)||gitToken===e("VERCEL_TOKEN")))throw invalid();
  return Object.freeze({token:e("VERCEL_TOKEN"),teamId:e("VERCEL_TEAM_ID"),projectId:e("VERCEL_PROJECT_ID"),gitToken});
+}
+// Why Sandbox.create threw, as a fixed word from the HTTP status the SDK reports. Never the message, which can carry URLs or credentials.
+export function createReason(e){
+ const n=Number(e?.response?.status??e?.status??e?.statusCode);
+ if(n===401||n===403)return"create_auth";
+ if(n===429)return"create_limit";
+ if(n>=400&&n<500)return"create_rejected";
+ if(n>=500&&n<600)return"create_upstream";
+ return"create";
 }
 async function bounded(p,ms){ // overall deadline independent of the SDK honouring the abort signal
  let timer;
@@ -59,7 +69,8 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    const receipt={version:1,run:plan.run,repo:plan.repo,ticketId:plan.ticketId,revision:plan.revision,base:plan.base,baseTree:plan.baseTree,tree:plan.tree,head:plan.head,
     configHash:checkConfigHash(repo.name),startedAt:now(),finishedAt:now(),cleanup:"unconfirmed",
     checks:["base","candidate"].flatMap(on=>profile.checks.map(c=>({name:c.name,on,outcome:"not_run",durationMs:0,commit:null,tree:null})))};
-   const sandboxTimeout=Math.min(2*profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,3600000);
+   // Bounded by the same plan ceiling as the worker sandbox (SYMPHONY_RUNTIME_MAX_SANDBOX_MS): Vercel refuses a longer one on Hobby.
+   const sandboxTimeout=Math.min(2*profile.checks.reduce((n,k)=>n+k.timeoutMs,0)+120000,maxSandboxMs(env));
    const Sandbox=await load();
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
    let vm,passed=false,failure,stage="create";
@@ -110,7 +121,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     stage="candidate_checks";
     await checks("candidate",plan.head,plan.tree);
     passed=true;
-   }catch(e){failure=e;}
+   }catch(e){failure=e;if(stage==="create"&&!(e instanceof SeamError))stage=createReason(e);}
    // Where it stopped, as a fixed word the controller's detail filter lets through (no output or text enters it).
    if(failure&&typeof failure==='object'&&failure.detail===undefined)failure.detail=stage;
    // The sandbox is always stopped; a failed stop is itself a refusal.

@@ -32,7 +32,7 @@ function fakeSandbox(over={}){
   writeFiles:async f=>{log.files.push(f)},
   runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args)},
   stop:async()=>{log.stopped++;if(over.stopFails)throw Error("stop")}};
- return {log,load:async()=>({create:async o=>{log.created=o;if(over.createFails)throw Error("create");return vm}})};
+ return {log,load:async()=>({create:async o=>{log.created=o;if(over.createFails)throw Object.assign(Error("create https://x:secret@host"),over.createError??{});return vm}})};
 }
 const seamFor=(sb,env=good)=>createValidationSeam({env,loadSandbox:sb.load});
 
@@ -149,4 +149,15 @@ test("bad bindings or proposals are refused before any sandbox exists; ticket/wo
 test("fail closed without a policy: validation refuses every repository",async()=>{
  configurePolicy(null);
  try{await assert.rejects(seamFor(fakeSandbox()).validate(args),code("validation_binding"));}finally{configurePolicy(TEST_POLICY);}
+});
+
+test("the sandbox is never asked to live longer than the plan ceiling, and a create failure names its class, not its text",async()=>{
+ const sb=fakeSandbox();await seamFor(sb).validate(args);
+ assert.equal(sb.log.created.timeout,2_400_000); // the test policy asks for 2,520,000; the sesh profile asks for 60 minutes and Hobby allows 45
+ const lifted=fakeSandbox();await seamFor(lifted,{...good,SYMPHONY_RUNTIME_MAX_SANDBOX_MS:"3600000"}).validate(args);
+ assert.equal(lifted.log.created.timeout,2_520_000); // the policy's own 2 x checks + 2 minutes, once the ceiling is lifted
+ for(const [err,want] of [[{status:400},"create_rejected"],[{response:{status:403}},"create_auth"],[{status:429},"create_limit"],[{statusCode:502},"create_upstream"],[{},"create"]]){
+  const e=await seamFor(fakeSandbox({createFails:true,createError:err})).validate(args).catch(x=>x);
+  assert.equal(e.code,"validation_failed");assert.equal(e.detail,want);assert.ok(!JSON.stringify(e).includes("secret"));
+ }
 });
