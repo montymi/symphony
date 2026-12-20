@@ -19,7 +19,8 @@ export function gitMock({repo="montymi/sesh",base="main",read="read",write="writ
  state.fetcher=async(url,opts)=>{
   assert.ok(url.startsWith(root));const path=url.slice(root.length),method=opts.method??"GET",body=opts.body?JSON.parse(opts.body):undefined;
   const auth=opts.headers.Authorization;
-  assert.equal(auth,method==="GET"?"Bearer "+read:"Bearer "+write);
+  // Source reads use the read credential; pull requests (read or write) and every mutation use the write credential.
+  assert.equal(auth,method==="GET"&&!path.startsWith("/pulls")?"Bearer "+read:"Bearer "+write);
   const call={path,method,body,auth};calls.push(call);
   let data,status=200;
   if(path===""&&method==="GET")data={default_branch:base};

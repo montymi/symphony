@@ -725,6 +725,7 @@
     }
     else if (kind === "proposal.saved") { label = "proposal saved"; text = "Durable proposal #" + d.seq + " · " + short(d.head, 12); }
     else if (kind === "proposal.resumed") { label = "resumed proposals"; text = num(d.inherited) + " inherited · " + num(d.dropped) + " conflicting edits dropped · from " + short(d.sourceRun, 19); }
+    else if (kind === "delivery.recovered") { label = "delivery recovered"; text = "Draft PR opened after the interruption · " + short(d.pr, 70); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }
     else if (kind === "checkpoint.saved") { label = "checkpoint saved"; text = "Candidate-only · " + short(d.id, 12); }
     else if (kind === "checkpoint.unavailable") { label = "checkpoint unavailable"; text = "Candidate was not preserved."; bad = true; }
