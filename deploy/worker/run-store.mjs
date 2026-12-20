@@ -33,8 +33,11 @@ const viewerIdentity = value => identity(value) && typeof value.admin === "boole
 // the floor is a tenth of one percent, which still catches a thousandfold mistake and no longer decides the charge.
 export const SETTLE_FLOOR_PERCENT = 0.1;
 export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_KEEP_MS = 14 * 24 * 3600 * 1000;
+// A call's complete reasoning can be hundreds of KB, so it is not kept in the event (that would use up the trace cap in a
+// few calls). It goes in its own table with its own per-run cap, and the event keeps a preview and a flag.
+export const BLOB_MAX_BYTES = 64 * 1024 * 1024;
 export const MODEL_CALL_MAX_BYTES=16*1024*1024;
-export function openRunStore(path) {
+export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
   const parent = lstatSync(dirname(path));
@@ -147,6 +150,11 @@ export function openRunStore(path) {
     data TEXT NOT NULL, PRIMARY KEY(run_name,seq)
   ) STRICT;`);
   db.prepare("DELETE FROM run_events WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
+  db.exec(`CREATE TABLE IF NOT EXISTS run_blobs (
+    run_name TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('reasoning')), at INTEGER NOT NULL,
+    text TEXT NOT NULL, PRIMARY KEY(run_name,seq,kind)
+  ) STRICT;`);
+  db.prepare("DELETE FROM run_blobs WHERE at < ?").run(Date.now()-TRACE_KEEP_MS);
   // Requests contain the same sensitive source/conversation as a run. Drop their bodies once settled;
   // keep identity tombstones so a retry can never become a second billable dispatch.
   db.exec(`CREATE TABLE IF NOT EXISTS model_calls (
@@ -650,10 +658,14 @@ export function openRunStore(path) {
     get,
     // Best effort and never a reason for a run to fail: the caller ignores a refusal. Past the caps one
     // `trace.truncated` event is kept and the rest is dropped.
-    recordTrace(runName,kind,data,now=Date.now()) {
+    recordTrace(runName,kind,data,now=Date.now(),blobs) {
       if(typeof runName!=="string"||!/^sesh-[0-9a-f]{64}$/.test(runName)||typeof kind!=="string"||!/^[a-z][a-z.]{0,31}$/.test(kind))return false;
-      const text=JSON.stringify(data??{});
       return transaction(()=>{
+        // The complete reasoning, when there is one and the run's blob budget has room: kept beside the event, which then says so.
+        const full=typeof blobs?.reasoning==="string"&&blobs.reasoning.length>0?blobs.reasoning:undefined;
+        const used=full===undefined?0:db.prepare("SELECT coalesce(sum(length(text)),0) AS n FROM run_blobs WHERE run_name=?").get(runName).n;
+        const keepFull=full!==undefined&&used+full.length<=blobMaxBytes;
+        const text=JSON.stringify(keepFull?{...(data??{}),reasoningFull:true}:(data??{}));
         const {n,bytes,last}=db.prepare("SELECT count(*) AS n, coalesce(sum(length(data)),0) AS bytes, coalesce(max(seq),0) AS last FROM run_events WHERE run_name=?").get(runName);
         // Once truncated a trace stays truncated: no later, smaller event may leave a gap in the middle of it.
         if(db.prepare("SELECT 1 AS found FROM run_events WHERE run_name=? AND kind='trace.truncated'").get(runName)!==undefined)return false;
@@ -662,6 +674,7 @@ export function openRunStore(path) {
           return false;
         }
         db.prepare("INSERT INTO run_events VALUES(?,?,?,?,?)").run(runName,last+1,now,kind,text);
+        if(keepFull)db.prepare("INSERT INTO run_blobs VALUES(?,?,?,?,?)").run(runName,last+1,"reasoning",now,full);
         return true;
       });
     },
@@ -670,6 +683,11 @@ export function openRunStore(path) {
     recordRunTrace(ticketId,revision,kind,data,now=Date.now()) {
       const run=db.prepare("SELECT name FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision);
       return run===undefined?false:this.recordTrace(run.name,kind,data,now);
+    },
+    // One call's complete reasoning, by the event's number; undefined when it was not kept.
+    traceReasoning(runName,seq) {
+      if(typeof runName!=="string"||!Number.isSafeInteger(seq)||seq<1)return undefined;
+      return db.prepare("SELECT text FROM run_blobs WHERE run_name=? AND seq=? AND kind='reasoning'").get(runName,seq)?.text;
     },
     traceEvents(runName,after=0,limit=200) {
       if(typeof runName!=="string"||!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>500)return [];

@@ -52,10 +52,17 @@ export function createUi({store,token,visibility="shared",issuer}){
    const review=viewer?.admin===true;
    if(path==="/ui/api/runs"&&url.search==="")return json(res,200,{now:Date.now(),visibility,review,
     ...(review?{legacy_unassigned:store.unassignedRunCount()}:{}),runs:store.listRuns(30,viewer)});
-   const m=/^\/ui\/api\/runs\/(sesh-[0-9a-f]{64})(?:\/(events|usage))?$/.exec(path);
+   // One call's complete reasoning, fetched when the viewer opens it (the events carry only a preview).
+   const mr=/^\/ui\/api\/runs\/(sesh-[0-9a-f]{64})\/events\/([1-9][0-9]{0,8})\/reasoning$/.exec(path);
+   const m=mr??/^\/ui\/api\/runs\/(sesh-[0-9a-f]{64})(?:\/(events|usage))?$/.exec(path);
    if(!m)return json(res,404,{error:"not found"});
    const run=store.getRun(m[1]);
    if(run===undefined||(viewer!==undefined&&!store.canViewRun(run.name,viewer)))return json(res,404,{error:"not found"});
+   if(mr){
+    if(url.search!=="")return json(res,400,{error:"bad request"});
+    const text=store.traceReasoning(run.name,Number(mr[2]));
+    return text===undefined?json(res,404,{error:"not found"}):json(res,200,{seq:Number(mr[2]),text});
+   }
    if(m[2]===undefined&&url.search==="")return json(res,200,{run:{name:run.name,ticket:run.ticket_id,revision:run.revision,state:run.state,updated_at:run.updated_at,expires_at:run.expires_at,
     ...(review?{ownership:store.runOwner(run.name)===undefined?"legacy-unassigned":"assigned"}:{})}});
    if(m[2]==="usage"&&url.search==="")return json(res,200,store.usageForRun(run.name));

@@ -5,6 +5,8 @@ export const PREVIEW=4096;
 // The model's reasoning is the part of a call a reader most wants and the part that costs the most time, so it gets a
 // larger window than other previews. It is still clipped: it can quote whole source files and the ticket's text.
 export const REASONING_PREVIEW=8192;
+// The most of one call's reasoning that is kept whole (the model's own output limit is 131,072 tokens, well under this).
+export const REASONING_MAX=1048576;
 const clip=(v,limit=PREVIEW)=>{const s=typeof v==="string"?v:JSON.stringify(v??"");return {text:s.length>limit?s.slice(0,limit):s,length:s.length};};
 
 // A tool call as the model made it. The edits the agent proposes are what a reader most wants to see, so
@@ -39,6 +41,14 @@ export function summarizeMessages(messages,from=0){
  });
 }
 
+// A call's complete reasoning (never the answer), however the provider names it, or undefined when it sent none.
+export function fullReasoning(completion){
+ const m=completion?.choices?.[0]?.message;if(!m||typeof m!=="object")return undefined;
+ let thought=[m.reasoning_content,m.reasoning].find(v=>typeof v==="string"&&v.length>0);
+ if(thought===undefined&&typeof m.content==="string"){const t=/^\s*<think>([\s\S]*?)<\/think>\s*/.exec(m.content);if(t&&t[1].length>0)thought=t[1];}
+ return thought===undefined?undefined:thought.slice(0,REASONING_MAX);
+}
+
 export function summarizeCompletion(completion){
  const choice=completion?.choices?.[0],m=choice?.message??{};
  const c=clip(m.content??"");
@@ -51,7 +61,7 @@ export function summarizeCompletion(completion){
   const t=/^\s*<think>([\s\S]*?)<\/think>\s*/.exec(m.content);
   if(t){thought=t[1];said=clip(m.content.slice(t[0].length));out.content=said.text;out.contentLength=said.length;}
  }
- if(thought!==undefined){const r=clip(thought,REASONING_PREVIEW);out.reasoning=r.text;out.reasoningLength=r.length;}
+ if(thought!==undefined){const r=clip(thought,REASONING_PREVIEW);out.reasoning=r.text;out.reasoningLength=Math.min(r.length,REASONING_MAX);}
  if(Array.isArray(m.tool_calls))out.toolCalls=m.tool_calls.slice(0,16).map(summarizeCall);
  const u=completion?.usage;
  if(u&&typeof u==="object"){
@@ -68,7 +78,7 @@ export function summarizeCompletion(completion){
 // and writes events best effort. A trace failure is never a run failure.
 export function createTracer(store){
  const seen=new Map();
- const put=(run,kind,data)=>{try{store.recordTrace?.(run,kind,data);}catch{}};
+ const put=(run,kind,data,blobs)=>{try{store.recordTrace?.(run,kind,data,undefined,blobs);}catch{}};
  return Object.freeze({
   request(run,{model,maxTokens,chat}){
    const entry=seen.get(run)??{messages:0,calls:0};
@@ -81,7 +91,7 @@ export function createTracer(store){
    if(seen.size>64)seen.delete(seen.keys().next().value);
    return entry.calls;
   },
-  response(run,call,completion,latencyMs){put(run,"model.response",{call,latencyMs,...summarizeCompletion(completion)});},
+  response(run,call,completion,latencyMs){{const full=fullReasoning(completion);put(run,"model.response",{call,latencyMs,...summarizeCompletion(completion)},full===undefined?undefined:{reasoning:full});}},
   failure(run,call,stage){put(run,"model.error",{call,stage:String(stage).slice(0,32)});},
   read(run,path,bytes){put(run,"repo.read",{path:String(path).slice(0,512),bytes});},
   readFailure(run,path){put(run,"repo.error",{path:String(path).slice(0,512)});}
