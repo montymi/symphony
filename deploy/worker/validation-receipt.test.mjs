@@ -37,3 +37,19 @@ test("a changed live head or missing receipt blocks final delivery verification"
  await assert.rejects(write.recover({...journal.plan,validation:undefined},journal,{allowCreate:false}));
  assert.equal(git.prs.length,1);
 });
+
+test("a valid receipt that records a failed check is named as a failed check, with the stage",()=>{
+ const base=passingReceipt(plan);
+ const failedCandidate=structuredClone(base);failedCandidate.checks[failedCandidate.checks.length/2+1].outcome="failed";
+ for(const c of failedCandidate.checks.slice(failedCandidate.checks.length/2+2)){c.outcome="not_run";c.commit=null;c.tree=null;c.durationMs=0;}
+ assert.throws(()=>validateReceipt(failedCandidate,plan),e=>e.code==="validation_check_failed"&&e.detail==="candidate_checks");
+ // it is still a good receipt when passing is not required, which is how the seam records it
+ assert.equal(validateReceipt(failedCandidate,plan,{requirePassed:false}),failedCandidate);
+ const failedBase=structuredClone(base);failedBase.checks[0].outcome="timeout";
+ assert.throws(()=>validateReceipt(failedBase,plan),e=>e.code==="validation_check_failed"&&e.detail==="base_checks");
+ const unconfirmed=structuredClone(base);unconfirmed.cleanup="unconfirmed";
+ assert.throws(()=>validateReceipt(unconfirmed,plan),e=>e.code==="validation_cleanup_failed"&&e.detail==="cleanup");
+ // a malformed receipt is still a mismatch
+ const malformed=structuredClone(base);malformed.head="f".repeat(40);
+ assert.throws(()=>validateReceipt(malformed,plan),e=>e.code==="validation_receipt_mismatch");
+});

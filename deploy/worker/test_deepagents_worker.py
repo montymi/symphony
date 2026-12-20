@@ -1,7 +1,7 @@
 import unittest
 import json
 from deepagents_worker import (EXCLUDED_BUILTIN_TOOLS, GREP_LINE_CLIP, GREP_MAX_MATCHES, grep_cached, EXIT, MAX_EDIT_SIDE, MAX_EDITS, MAX_NEW_FILE, MAX_OUTPUT_TOKENS, MODEL_TIMEOUT_SECONDS, RECURSION_LIMIT, RESULT_BUDGET,
-                               ConfigError, Guard, unreadable, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
+                               ConfigError, Guard, unreadable, run_checks_round, CHECK_POLL_SECONDS, CHECK_WAIT_SECONDS, MAX_REFUSALS, MAX_SAME_REFUSALS, Proposal, failure_name, ToolError, exit_code, validate_config)
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -447,3 +447,65 @@ class FailureNameTest(unittest.TestCase):
         class ConnectError(Exception):
             pass
         self.assertNotIn("password", failure_name(ConnectError("password=hunter2")))
+
+
+class _Proposed:
+    edits = [{"path": "a.py", "old": "x=1", "new": "x=2"}]
+    created = {"t.py": "assert True\n"}
+
+
+class RunChecksRoundTest(unittest.TestCase):
+    """The agent's side of the in-run repair loop: start a round, poll it, read the report."""
+
+    def script(self, *replies):
+        sent, queue = [], list(replies)
+        def post(payload):
+            sent.append(payload)
+            return queue.pop(0)
+        return post, sent
+
+    def test_a_round_sends_the_current_proposal_then_polls_to_the_report(self):
+        post, sent = self.script({"status": "started", "id": "a" * 32, "round": 1, "roundsLeft": 2},
+                                 {"status": "running", "round": 1}, {"status": "running", "round": 1},
+                                 {"status": "done", "round": 1, "report": {"passed": False, "text": "Checks FAILED ..."}})
+        naps = []
+        text = run_checks_round(post, _Proposed, "sesh-" + "a" * 64, sleep=naps.append, clock=lambda: 0)
+        self.assertEqual(text, "Checks FAILED ...")
+        self.assertEqual(sent[0], {"kind": "checks.start", "runId": "sesh-" + "a" * 64,
+                                   "state": {"edits": _Proposed.edits, "newFiles": _Proposed.created}})
+        self.assertEqual([p["kind"] for p in sent[1:]], ["checks.poll"] * 3)
+        self.assertTrue(all(p == {"kind": "checks.poll", "runId": "sesh-" + "a" * 64, "id": "a" * 32} for p in sent[1:]))
+        self.assertEqual(naps, [CHECK_POLL_SECONDS] * 3)
+
+    def test_a_refused_round_is_said_in_words_and_never_raises(self):
+        for reason, word in (("rounds", "all of your check rounds"), ("time", "not enough time"), ("busy", "already in progress"),
+                             ("unavailable", "not available")):
+            post, _ = self.script({"status": "refused", "reason": reason})
+            self.assertIn(word, run_checks_round(post, _Proposed, "r", sleep=lambda s: None))
+        post, _ = self.script({"status": "refused", "reason": "something new"})
+        self.assertIn("could not be started", run_checks_round(post, _Proposed, "r", sleep=lambda s: None))
+
+    def test_an_error_or_an_unusable_report_or_a_wait_that_never_ends_still_returns_text(self):
+        post, _ = self.script({"status": "started", "id": "b" * 32}, {"status": "error", "round": 1})
+        self.assertIn("could not be completed", run_checks_round(post, _Proposed, "r", sleep=lambda s: None, clock=lambda: 0))
+        post, _ = self.script({"status": "started", "id": "b" * 32}, {"status": "done", "report": {"text": 7}})
+        self.assertIn("could not be read", run_checks_round(post, _Proposed, "r", sleep=lambda s: None, clock=lambda: 0))
+        post, _ = self.script({"status": "started", "id": "b" * 32}, {"status": "done", "report": {"text": "x" * 20000}})
+        self.assertIn("could not be read", run_checks_round(post, _Proposed, "r", sleep=lambda s: None, clock=lambda: 0))
+        ticks = iter(range(0, 10 * CHECK_WAIT_SECONDS, CHECK_WAIT_SECONDS // 2))
+        post, sent = self.script({"status": "started", "id": "b" * 32}, *[{"status": "running"}] * 5)
+        self.assertIn("did not finish", run_checks_round(post, _Proposed, "r", sleep=lambda s: None, clock=lambda: next(ticks)))
+        self.assertLess(len(sent), 6)
+
+
+class RepairRoundsConfigTest(unittest.TestCase):
+    def cfg(self, **extra):
+        return dict(broker="https://broker.example.com", run="sesh-" + "a" * 64, repo="montymi/sesh", commit="b" * 40,
+                    task="change a file", files=["src/a.py"], **extra)
+
+    def test_the_rounds_key_is_accepted_only_as_a_small_integer(self):
+        self.assertEqual(validate_config(self.cfg(repairRounds=3))["repairRounds"], 3)
+        for bad in (0, 6, "3", True, None, 2.5):
+            with self.assertRaises(ConfigError):
+                validate_config(self.cfg(repairRounds=bad))
+        self.assertNotIn("repairRounds", validate_config(self.cfg()))

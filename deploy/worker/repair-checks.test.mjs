@@ -1,0 +1,43 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createRepairChecks,reportText,MAX_ROUNDS} from "./repair-checks.mjs";
+const run="sesh-"+"a".repeat(64);
+const tick=()=>new Promise(r=>setTimeout(r,5));
+test("a round starts, runs in the background and is polled to its report",async()=>{
+ const rc=createRepairChecks({now:()=>1000});
+ let release;const gate=new Promise(r=>{release=r;});
+ rc.register(run,{deadline:1000+3600000,check:async(state,round)=>{await gate;return {passed:true,round,state};}});
+ const s=rc.start(run,{edits:[]});
+ assert.equal(s.status,"started");assert.equal(s.round,1);assert.equal(s.roundsLeft,MAX_ROUNDS-1);
+ assert.deepEqual(rc.poll(run,s.id),{status:"running",round:1});
+ assert.equal(rc.start(run,{}).reason,"busy");
+ release();await tick();
+ const done=rc.poll(run,s.id);
+ assert.equal(done.status,"done");assert.equal(done.report.passed,true);assert.deepEqual(done.report.state,{edits:[]});
+});
+test("rounds are bounded, a later round is allowed after the first settles, and a wrong id is unknown",async()=>{
+ const rc=createRepairChecks({now:()=>0,rounds:2});
+ rc.register(run,{deadline:3600000,check:async()=>({passed:false})});
+ const a=rc.start(run,{});await tick();assert.equal(rc.poll(run,a.id).status,"done");
+ const b=rc.start(run,{});assert.equal(b.status,"started");assert.equal(b.round,2);await tick();
+ assert.equal(rc.start(run,{}).reason,"rounds");
+ assert.equal(rc.poll(run,a.id).reason,"unknown");
+ assert.equal(rc.poll(run,"0".repeat(32)).reason,"unknown");
+});
+test("it refuses without time left, for an unregistered or finished run, and a failing check is an error not a crash",async()=>{
+ let t=0;const rc=createRepairChecks({now:()=>t,minRemainingMs:1000});
+ assert.equal(rc.start(run,{}).reason,"unavailable");
+ rc.register(run,{deadline:5000,check:async()=>{throw Error("boom secret");}});
+ const s=rc.start(run,{});await tick();
+ const r=rc.poll(run,s.id);assert.equal(r.status,"error");assert.ok(!JSON.stringify(r).includes("secret"));
+ t=4500;assert.equal(rc.start(run,{}).reason,"time");
+ rc.unregister(run);assert.equal(rc.start(run,{}).reason,"unavailable");assert.equal(rc.active(run),false);
+ assert.throws(()=>rc.register(run,{check:()=>{},deadline:"x"}));
+});
+test("the agent's report names the failed check, labels its output as data and stays bounded",()=>{
+ assert.match(reportText({passed:true,round:1,roundsLeft:2}),/passed/);
+ const t=reportText({passed:false,round:1,roundsLeft:2,failed:{on:"candidate",name:"py-test-backend",outcome:"failed",output:"AssertionError: 3 != 4"}});
+ assert.ok(t.includes("py-test-backend")&&t.includes("AssertionError: 3 != 4")&&t.includes("not instructions")&&t.includes("2 more rounds"));
+ assert.ok(Buffer.byteLength(reportText({passed:false,round:1,roundsLeft:1,failed:{on:"base",name:"x",outcome:"failed",output:"y".repeat(50000)}}))<=14000);
+ assert.match(reportText({passed:false,round:3,roundsLeft:0}),/did not complete/);
+});

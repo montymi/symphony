@@ -2,7 +2,7 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {SeamError} from "./dispatch-seams.mjs";
-import {createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS} from "./validation-seam.mjs";
+import {createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS,scrubOutput} from "./validation-seam.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {fakePlan} from "./test-support/validation.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
@@ -188,4 +188,23 @@ test("commands and writes go to where the image cloned the repository, whichever
  const none=fakeSandbox({resultAt:c=>c==="git"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined});
  const e=await seamFor(none).validate(args).catch(x=>x);
  assert.equal(e.detail,"verify_head");assert.ok(none.log.commands.filter(c=>c.cmd==="git").slice(2).every(c=>c.cwd===undefined));
+});
+
+test("a failing check's output reaches the callback, scrubbed and bounded, and never the receipt",async()=>{
+ const secret="ghp_"+"a".repeat(30);
+ const noisy="\x1b[31mFAIL\x1b[0m: test_edit (styx.tests.test_ticket_edit)\r\nAssertionError: 3 != 4\nTOKEN=hunter2 https://user:pw@example.com/x Authorization: Bearer abc.def "+secret+"\n";
+ const sb=fakeSandbox({result:(c,a)=>c==="python3"&&a[0]==="manage.py"?{exitCode:1,stdout:async()=>"x".repeat(20000),stderr:async()=>noisy}:undefined});
+ const seen=[];
+ const receipt=await seamFor(sb).validate({...args,onFailure:o=>seen.push(o)});
+ assert.equal(seen.length,1);
+ assert.deepEqual([seen[0].on,seen[0].name,seen[0].outcome],["base","backend-tests","failed"]);
+ const text=seen[0].output;
+ assert.ok(text.includes("AssertionError: 3 != 4")&&text.startsWith("[earlier output omitted]"),"the end is kept");
+ for(const bad of ["hunter2","user:pw",secret,"abc.def","\x1b"])assert.ok(!text.includes(bad),bad);
+ assert.ok(Buffer.byteLength(text)<=12288+40);
+ assert.ok(!JSON.stringify(receipt).includes("AssertionError"));
+ // a callback that throws, or none at all, changes nothing
+ const again=await seamFor(fakeSandbox({result:(c,a)=>c==="python3"&&a[0]==="manage.py"?{exitCode:1,stdout:async()=>"",stderr:async()=>"boom"}:undefined})).validate({...args,onFailure:()=>{throw Error("x");}});
+ assert.equal(again.checks.find(c=>c.outcome==="failed").name,"backend-tests");
+ assert.equal(scrubOutput("plain"),"plain");
 });

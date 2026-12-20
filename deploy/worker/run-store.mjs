@@ -4,6 +4,7 @@
 import { DatabaseSync } from "node:sqlite";
 import {createCandidateCheckpoints, checkpointKey} from "./candidate-checkpoints.mjs";
 import {createProposalJournal} from "./proposal-journal.mjs";
+import {createRepairChecks} from "./repair-checks.mjs";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -227,7 +228,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     return v;
   };
   const transaction = fn => immediate(db,fn);
-  const checkpoints=createCandidateCheckpoints(db,key),proposals=createProposalJournal(db,key);
+  const checkpoints=createCandidateCheckpoints(db,key),proposals=createProposalJournal(db,key),repair=createRepairChecks();
   transaction(()=>{checkpoints.prune(Date.now());proposals.prune(Date.now());});
   const authorize=(token,request,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
@@ -486,6 +487,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       if(!key)return false;
       return transaction(()=>proposals.start(name,scope,seed,now));
     },
+    // In-run repair loop (controller memory only): the broker starts and polls a round, executeApproved registers the closure.
+    repairChecks:repair,
     proposalOperation(token,request,now=Date.now()) {
       return transaction(()=>{const {run}=modelGrant(token,request.runId,now);return proposals.active(run,request,now);});
     },

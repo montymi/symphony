@@ -26,6 +26,7 @@ const safe=p=>typeof p==="string"&&p.length<=512&&p.split("/").every(x=>x&&x!=="
 // and unique refs can be retried by identity; a PR POST cannot, so it has a durable CAS.
 export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],readMode,fetcher=fetch,now=Date.now}){
  const ROOT=apiRoot(repoName);
+ const stamps=new Map();
  if(typeof token!=="string"||!token||typeof readToken!=="string"||!readToken||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||![...files,...newFiles].every(safe))throw Error("invalid writer scope");
  const scope={files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode})};
  const scopeHash=fileScopeHash(scope),allowed=new Set([...files,...newFiles]),additions=new Set(newFiles);
@@ -106,7 +107,10 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
    if(d.path){const parts=d.path.split("/"),name=parts.pop(),parent=dirs.get(parts.join("/"));parent.entries.find(e=>e.path===name).sha=sha;}
   }
   plan.tree=trees.at(-1).sha;
-  const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z")};
+  // One stamp per run, so preparing the same edits again (the in-run checks, then delivery) gives the same commit and the
+  // same validation receipt still describes it.
+  if(!stamps.has(run)){if(stamps.size>=64)stamps.clear();stamps.set(run,new Date(Math.floor(now()/1000)*1000).toISOString().replace(".000Z","Z"));}
+  const person={name:policy().service.id,email:policy().service.id+"@users.noreply.github.com",date:stamps.get(run)};
   plan.commit={message:headline+"\n\nTicket #"+claim.id+" in "+session+", approved revision "+claim.ready_revision+". Symphony run "+run+".\n",tree:plan.tree,parents:[repo.commit],author:person,committer:person};
   plan.head=commitId(plan.commit);
   plan.body=bodyFor(plan);

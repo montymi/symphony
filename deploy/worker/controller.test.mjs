@@ -2,6 +2,7 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
@@ -82,12 +83,12 @@ test("edits to a large file are applied by the controller and reach validation a
  assert.deepEqual(events.filter(e=>e!=="submit"),["launch","stop","validate","pr"]);
 });
 test("edits and approved new files together; a new file outside the approval is refused",async t=>{
- const {args}=setup(t);args.newFiles=["migration.py"];args.readSource=async()=>"x=1\n";
+ const {args}=setup(t);args.newFiles=["migration.py"];args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);
  proposeEdits(args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{"migration.py":"y=1\n"}});
  let got;args.validate=async({replacements,plan})=>{got=replacements;return passingReceipt(plan);};
  await executeApproved(args);
  assert.deepEqual(got,{"a.py":"x=2\n","migration.py":"y=1\n"});
- const second=setup(t);second.args.newFiles=["migration.py"];second.args.readSource=async()=>"x=1\n";
+ const second=setup(t);second.args.newFiles=["migration.py"];second.args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);
  proposeEdits(second.args,{edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{"other.py":"y=1\n"}});
  await assert.rejects(executeApproved(second.args),/invalid worker proposal/);
 });
@@ -179,4 +180,71 @@ test("candidate checkpoint can survive a validator failure without permitting de
   assert.equal(args.store.getValidationReceipt(cp.run_name),undefined);
   assert.equal(db.prepare("SELECT count(*) n FROM run_events WHERE kind='checkpoint.saved'").get().n,1);
  }finally{db.close();}
+});
+
+// A candidate whose commit follows its content, as the real writer's does.
+const byContent=args=>async a=>{
+ const p=prepareFake(args.store,a),tree=createHash("sha1").update(JSON.stringify(a.replacements)).digest("hex"),commit={...p.commit,tree};
+ return {...p,tree,commit,head:commitId(commit)};
+};
+const failedReceipt=plan=>{const r=passingReceipt(plan),k=r.checks.length/2;r.checks[k+1].outcome="failed";return r;};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function ask(store,run,edits){
+ const s=store.repairChecks.start(run,{edits,newFiles:{}});
+ if(s.status!=="started")return s;
+ for(;;){const p=store.repairChecks.poll(run,s.id);if(p.status!=="running")return p;await wait(2);}
+}
+test("a failed check sends the agent back to fix its work in the same run, and the passing round is the delivery's validation",async t=>{
+ const {args,events}=setup(t);
+ args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};
+ args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);
+ const seen=[];let calls=0;
+ args.validate=async({plan,onFailure})=>{
+  calls++;events.push("validate");
+  if(calls===1){onFailure({on:"candidate",name:"backend-tests",outcome:"failed",output:"AssertionError: 3 != 4"});return failedReceipt(plan);}
+  return passingReceipt(plan);
+ };
+ args.launch=async(vm,{config})=>{
+  assert.equal(config.repairRounds,3);
+  assert.equal(args.store.repairChecks.active(config.run),true);
+  const first=await ask(args.store,config.run,[{path:"a.py",old:"x=1",new:"x=3"}]);
+  seen.push(first);
+  const second=await ask(args.store,config.run,[{path:"a.py",old:"x=1",new:"x=2"}]);
+  seen.push(second);
+  return {run:config.run,repo:config.repo,commit:config.commit,edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{}};
+ };
+ const result=await executeApproved(args);
+ assert.equal(result.pr,"https://github.com/montymi/sesh/pull/1");
+ assert.equal(seen[0].report.passed,false);
+ assert.ok(seen[0].report.text.includes("backend-tests")&&seen[0].report.text.includes("AssertionError: 3 != 4")&&seen[0].report.text.includes("2 more rounds"));
+ assert.equal(seen[1].report.passed,true);
+ assert.equal(calls,2,"delivery reused the passing round instead of validating again");
+ assert.equal(args.store.repairChecks.active(result.run),false,"the registration ends with the worker");
+});
+test("if the agent changes its edits after the last passing round, delivery validates the final candidate itself",async t=>{
+ const {args}=setup(t);args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);let calls=0;
+ args.validate=async({plan})=>{calls++;return passingReceipt(plan);};
+ args.launch=async(vm,{config})=>{
+  await ask(args.store,config.run,[{path:"a.py",old:"x=1",new:"x=2"}]);
+  return {run:config.run,repo:config.repo,commit:config.commit,edits:[{path:"a.py",old:"x=1",new:"x=5"}],newFiles:{}};
+ };
+ await executeApproved(args);
+ assert.equal(calls,2);
+});
+test("a proposal outside the approved files, or an unusable one, is reported to the agent without running any check",async t=>{
+ const {args}=setup(t);args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);let calls=0;
+ args.validate=async({plan})=>{calls++;return passingReceipt(plan);};
+ args.launch=async(vm,{config})=>{
+  const out=await ask(args.store,config.run,[{path:"other.py",old:"x=1",new:"x=2"}]);
+  assert.equal(out.report.passed,false);assert.match(out.report.text,/could not be applied/);
+  const bad=args.store.repairChecks.start(config.run,{edits:"nope"});
+  for(;;){const p=args.store.repairChecks.poll(config.run,bad.id);if(p.status!=="running"){assert.match(p.report.text,/could not be applied/);break;}await wait(2);}
+  return {run:config.run,repo:config.repo,commit:config.commit,edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{}};
+ };
+ await executeApproved(args);assert.equal(calls,1,"only the final candidate was ever checked");
+});
+test("without the pinned source the run is exactly as before: no registration, no repairRounds",async t=>{
+ const {args}=setup(t);
+ args.launch=async(vm,{config})=>{assert.equal("repairRounds" in config,false);assert.equal(args.store.repairChecks.active(config.run),false);return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"x=2\n"}};};
+ await executeApproved(args);
 });

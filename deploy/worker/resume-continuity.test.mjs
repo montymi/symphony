@@ -162,3 +162,29 @@ test("candidate known to fail a candidate check requires a repair run, not autom
  f.store.mark("starting",b.run,"reserved",b.now);f.store.mark("running",b.run,"starting",b.now);
  assert.equal(f.store.previousProposal(b.run,scope,b.now).parent,a.run);
 });
+
+test("the repair-loop broker operations need this run's live grant, take only their own fields and never reach a provider",async t=>{
+ const f=fixture(t),a=f.start(1),b=f.start(2);
+ const server=createLoopbackBroker({store:f.store,readFile:()=>assert.fail("provider read"),infer:()=>assert.fail("inference")});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
+ const post=(payload,token=a.token)=>fetch("http://127.0.0.1:"+server.address().port+"/v1/operation",{method:"POST",
+  headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(payload)});
+ // nothing registered: refused, not an error
+ const none=await post({kind:"checks.start",runId:a.run,state:{edits:[]}});
+ assert.equal(none.status,200);assert.equal((await none.json()).reason,"unavailable");
+ f.store.repairChecks.register(a.run,{deadline:Date.now()+3600000,check:async(state,round)=>({passed:true,text:"ok "+JSON.stringify(state)+" "+round})});
+ const started=await (await post({kind:"checks.start",runId:a.run,state:{edits:[{path:"a.py"}],newFiles:{}}})).json();
+ assert.equal(started.status,"started");assert.equal(started.round,1);assert.equal(started.roundsLeft,2);
+ let done;for(let i=0;i<50;i++){done=await (await post({kind:"checks.poll",runId:a.run,id:started.id})).json();if(done.status!=="running")break;await new Promise(r=>setTimeout(r,5));}
+ assert.equal(done.status,"done");assert.equal(done.report.passed,true);assert.match(done.report.text,/^ok .*"a.py".* 1$/);
+ assert.equal(f.store.traceEvents(a.run,0,50).filter(e=>e.kind==="checks.started").length,1);
+ // refusals
+ for(const bad of [{kind:"checks.start",runId:a.run},{kind:"checks.start",runId:a.run,state:[]},{kind:"checks.start",runId:a.run,state:{},extra:1},
+   {kind:"checks.poll",runId:a.run},{kind:"checks.poll",runId:a.run,id:"zz"},{kind:"checks.poll",runId:a.run,id:started.id,extra:1}])
+  assert.equal((await post(bad)).status,400,JSON.stringify(bad));
+ assert.equal((await post({kind:"checks.start",runId:b.run,state:{}})).status,403,"another run's id with this token");
+ assert.equal((await post({kind:"checks.start",runId:a.run,state:{}},"c".repeat(64))).status,403,"an unknown token");
+ assert.equal((await post({kind:"checks.poll",runId:"sesh-bad",id:started.id})).status,403);
+ f.stop(a);
+ assert.equal((await post({kind:"checks.start",runId:a.run,state:{}})).status,403,"a revoked grant");
+});
