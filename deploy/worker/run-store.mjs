@@ -246,7 +246,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
   const requireValidation=(name,plan)=>{
     const v=validation(name);
     if(!v)throw Object.assign(Error("validation_receipt_missing"),{code:"validation_receipt_missing"});
-    validateReceipt(v.receipt,plan);
+    validateReceipt(v.receipt,plan,{storedConfig:true});
     if(v.id!==receiptId(v.receipt)||JSON.stringify(plan.validation)!==JSON.stringify(v.receipt))throw Error("validation receipt conflict");
     return v;
   };
