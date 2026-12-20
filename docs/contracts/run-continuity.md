@@ -49,28 +49,15 @@ and a faster recovery; it needs a new Sesh verb and a grant rollout, and is left
 A run that ends without a result loses everything the agent proposed, because the proposals only travel in the worker's final
 output. They are kept as they are made instead, and the next run for the same work can start from them.
 
-**The proposal log.** Each proposal the agent makes and the worker accepts (`propose_edit`, `propose_new_file`) is also sent to
-the broker as a new request kind, `proposal.save`, and stored for the run (at most 8 MiB per run, in order). The worker's final
-result is unchanged and is still what is delivered; the log is only for resuming.
+**Prefer a completed candidate checkpoint.** A new claim under a freshly verified admission may reuse a retained candidate when the newest earlier attempt is stopped, has no delivery attempt, matches the same ticket/text hash, repository, signed file scope and verified initiating principal, and has exactly the same base. Symphony reconstructs the candidate's replacements from its encrypted content and prepares the new Git objects again. It must compute the same candidate and base trees, then independently validate with the new claim and current check profile, before any GitHub write. The old validation receipt and broker credentials are not reused. No model call or worker sandbox is needed on this path. A known failed candidate check requires a repair attempt instead; an invalid, missing or incompatible checkpoint falls back to the proposal journal or a cold run.
 
-**When a later run may start from it.** The newest earlier run of the same ticket qualifies when all of these hold:
-the ticket id is the same; the approved text hash is the same; the repository is the same; the approved file scope (existing and
-new paths) is the same. The base commit may differ.
+**The proposal log is the fallback for interruptions.** Each locally accepted proposal (`propose_edit`, `propose_new_file`) is sent as `proposal.save` through the existing run-scoped broker and durably acknowledged in sequence. Retrying the same sequence with the same canonical payload returns the original acknowledgement; conflicts, gaps, stale/revoked grants and out-of-scope paths refuse. This is a journal of untrusted worker proposals, not proof of controller acceptance, test execution or approval. When streaming is enabled, the final result carries a journal sequence and head hash instead of a second copy of the edits; the trusted controller reconstructs the journal, reapplies its proposals to trusted source and runs the same validation and delivery gate. An interrupted worker never delivers.
 
-**How it is used.** The controller re-applies the logged proposals, in order, to the real files at the new run's base commit, with
-the same limits as any proposal (`applyEdits`). A proposal that no longer applies is dropped and counted. What applies is sent to
-the worker as the starting state; the worker applies it to its copy of the files before the agent begins and tells the agent which
-files already carry edits, and how many proposals were dropped. The agent then continues. The new run's own result contains the
-inherited edits together with its own.
+**Resuming a partial journal.** The newest earlier run of the same ticket must have a matching approved text hash, repo, file scope, verified initiating principal and confirmed stop, revoked grant and no delivery attempt. The new claim is independently admitted; changing intent, owner or scope produces a cold start. The base may differ: the controller replays exact unique old-text matches on the new pinned base, skips conflicting edits and reports their count. No fuzzy merges; approved new files remain subject to the writer's new-path existence check. A new encrypted journal starts with the rebased state and parent run/head; the new worker reads only its own initial state via `proposal.resume`, re-applies it to fresh scoped reads, and continues from there. An empty earlier journal starts cold. No old conversation, hidden reasoning, in-flight tool call, prior broker operation or external write is replayed.
 
-**What does not change.** A run is still delivered only if it finishes and its validation passes. A failed run never delivers a
-partial proposal; the inherited edits are an earlier attempt's work product, checked the same way, not an approval. Each attempt
-is its own claim, its own revision and its own passkey admission. The approved text, hash and scope must match, so edited or
-unapproved text can never be resumed. The run's record says which run it resumed from and how many proposals it inherited, and the
-viewer shows it.
+**Storage and activation.** Both paths use the private controller SQLite store and the separately managed checkpoint key `SYMPHONY_CANDIDATE_CHECKPOINT_KEY`; the journal derives a distinct AES-GCM key. The stream is encrypted at rest with per-run associated data, bounded to 400 entries, 8 MiB per run, 1,000,000 bytes serialized proposal state and 64 MiB aggregate journal content. Logical retention is 14 days, with expiry checks and pruning on controller startup and journal creation. These are sensitive approved source bytes, not secret-detected content. Production enablement still requires the key, source-secret handling and Lethe retention/deletion review from the candidate checkpoint contract; no production key is provisioned here. With the key present, resume is on by default; `SYMPHONY_RESUME=off` makes every run cold while still logging new proposals. Without the key both preservation and reuse remain disabled. No new public route, cross-run bearer access or delivery authority is introduced.
 
-**Decision: resuming is on by default** once built (`SYMPHONY_RESUME=off` turns it off), because the owner asked for it. The owner
-can force a fresh start by changing the ticket text (a new hash).
+**Acceptance scope.** Candidate revalidation and partial-proposal recovery are implemented; production pilot must demonstrate a killed worker, power/process restart, fresh claim and independent validation. This is not full portable execution history, arbitrary checkpoint restore, or steering; those remain in #127/#128/#129.
 
 ## Not decided
 

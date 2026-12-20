@@ -12,7 +12,9 @@ const visibility=parseRunVisibility(process.env.SYMPHONY_RUN_VISIBILITY);
 let policyStatus="not_configured";
 try{const p=loadPolicy();if(p){configurePolicy(p);policyStatus="loaded v"+p.version+" "+p.digest.slice(0,12);}}
 catch{policyStatus="refused invalid_policy";}
-const store=openRunStore("/identity/symphony-runs/runs.sqlite",{candidateCheckpointKey:process.env.SYMPHONY_CANDIDATE_CHECKPOINT_KEY});
+const resume=process.env.SYMPHONY_RESUME;
+if(resume!==undefined&&resume!=="on"&&resume!=="off")throw Error("invalid resume configuration");
+const store=openRunStore("/identity/symphony-runs/runs.sqlite",{candidateCheckpointKey:process.env.SYMPHONY_CANDIDATE_CHECKPOINT_KEY,resumeProposals:resume!=="off"});
 console.log("SESH_MODEL_RECOVERY unknown n"+store.recoverModelCalls());
 // Read before dispatch can start a run of its own: whatever is not "stopped" now was left by a process that is gone.
 const orphans=store.unresolved().filter(r=>["starting","running","stopping"].includes(r.state));

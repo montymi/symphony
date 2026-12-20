@@ -5,6 +5,7 @@ import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
 import {scopedLimits} from "./envelope.mjs";
+import {rebaseProposal} from "./proposal-journal.mjs";
 export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
@@ -16,15 +17,34 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  // the operator-pinned token authority so a future issuer change cannot reuse another issuer's subject.
  const owner=architecture===undefined?undefined:{issuer:policy().connect.issuer,subject:architecture.subject};
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
- const result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
+ const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
+ const restored=store.restoreCandidate?.(plan.name,scope);
+ let replacements;
+ if(restored){
+  replacements=restored.replacements;
+  try{store.recordTrace?.(plan.name,"checkpoint.reused",{sourceRun:restored.sourceRun,id:restored.id});}catch{}
+ }else{
+ let streaming=false;
+ let result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     const previous=store.previousProposal?.(plan.name,scope);
+     let seed;
+     if(previous&&typeof readSource==="function"){
+      const rebased=await rebaseProposal(previous.state,scope,readSource);
+      seed={...rebased,parent:previous.parent,head:previous.head};
+     }
+     streaming=store.startProposalJournal?.(plan.name,scope,seed)===true;
+     if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped});}catch{}
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(streaming?{proposalJournal:true}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
- let replacements;
+ if(streaming){
+  if(Object.keys(result).sort().join()!=="commit,journal,repo,run")throw Error("invalid journal completion");
+  result={run:result.run,repo:result.repo,commit:result.commit,...store.finishProposalJournal(plan.name,result.journal)};
+ }else if(result.journal!==undefined)throw Error("unexpected journal completion");
  if(result.edits!==undefined){
   // The worker proposes edits; the controller applies them to the pinned commit's real files, read with its own token.
   if(result.replacements!==undefined||typeof readSource!=="function"||!Array.isArray(result.edits))throw Error("invalid worker proposal");
@@ -41,14 +61,16 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
     !Object.keys(replacements).length||Buffer.byteLength(JSON.stringify(replacements))>65536||
     Object.entries(replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
  }
+ }
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
  const deliveryArgs={repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
  const prepared=await preparePR(deliveryArgs);
+ if(restored&&(prepared.tree!==restored.tree||prepared.baseTree!==restored.baseTree))throw Error("restored candidate tree mismatch");
  // Optional preservation occurs only after the worker is stopped and its exact
  // Git candidate is prepared, but before validation. No checkpoint adds authority.
  try{
-  const id=store.saveCandidateCheckpoint?.(plan.name,prepared,replacements);
+  const id=restored?undefined:store.saveCandidateCheckpoint?.(plan.name,prepared,replacements);
   if(id)store.recordTrace?.(plan.name,"checkpoint.saved",{id,kind:"candidate-only"});
  }catch{
   // A disabled/unavailable checkpoint cannot substitute for independent validation
