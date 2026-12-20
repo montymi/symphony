@@ -6,7 +6,7 @@ import {startSeshDispatch} from "./dispatch-wiring.mjs";
 import {startAdmissionIntake} from "./admission-intake.mjs";
 import {loadPolicy,configurePolicy,hasPolicy,policy} from "./policy.mjs";
 import {createUi,UI_TOKEN_RE,parseRunVisibility} from "./ui-server.mjs";
-import {reconcileOnBoot} from "./reconcile.mjs";
+import {reconcileOnBoot,retryWhileUnavailable} from "./reconcile.mjs";
 // The operator policy names everything this service may act on. Unset or invalid: every run refuses.
 const visibility=parseRunVisibility(process.env.SYMPHONY_RUN_VISIBILITY);
 let policyStatus="not_configured";
@@ -40,7 +40,7 @@ server.listen(8081,"127.0.0.1",()=>{
  console.log("SESH_DISPATCH "+dispatch.status+(dispatch.code?" "+dispatch.code:""));
  console.log("SESH_ADMISSION_INTAKE "+intake.status+(intake.code?" "+intake.code:""));
  reconcileOnBoot({store,runs:orphans}).finally(finishBootRecovery)
-  .then(()=>dispatch.dispatcher?.reconcile()).catch(()=>console.log("SESH_RECONCILE skipped unexpected_error"));
+  .then(()=>retryWhileUnavailable(()=>dispatch.dispatcher?.reconcile())).catch(()=>console.log("SESH_RECONCILE skipped unexpected_error"));
 });
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
  dispatch.server?.close();
