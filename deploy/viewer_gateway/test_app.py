@@ -143,8 +143,9 @@ def test_the_owner_sees_data_through_the_internal_token_only():
 
 @pytest.mark.parametrize("path", [
     f"runs/{RUN}", f"runs/{RUN}/events?after=3&limit=50", f"runs/{RUN}/usage",
+    f"runs/{RUN}/events/7/reasoning", f"runs/{RUN}/events/123456789/reasoning",
 ])
-def test_only_the_three_read_shapes_pass(path):
+def test_only_the_read_shapes_pass(path):
     client, _, _ = make()
     sign_in(client)
     assert client.get(f"/ui/api/{path}").status_code == 200
@@ -153,6 +154,8 @@ def test_only_the_three_read_shapes_pass(path):
 @pytest.mark.parametrize("path", [
     "other", "runs/../../x", f"runs/{RUN}/events?after=x", f"runs/{RUN}/events?limit=1&limit=2&limit=3",
     "runs?x=1", f"runs/sesh-{'c' * 63}", f"runs/{RUN}/stop",
+    f"runs/{RUN}/events/0/reasoning", f"runs/{RUN}/events/1234567890/reasoning", f"runs/{RUN}/events/x/reasoning",
+    f"runs/{RUN}/events/7/reasoning/more", f"runs/{RUN}/events/7/blob",
 ])
 def test_every_other_shape_is_refused_before_the_controller(path):
     client, seen, _ = make()

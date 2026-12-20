@@ -5,10 +5,10 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
-import {openRunStore,TRACE_MAX_EVENTS,TRACE_MAX_BYTES,TRACE_KEEP_MS} from "./run-store.mjs";
+import {openRunStore,BLOB_MAX_BYTES,TRACE_MAX_EVENTS,TRACE_MAX_BYTES,TRACE_KEEP_MS} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
 import {brokerHandler} from "./broker-http.mjs";
-import {summarizeCall,summarizeMessages,summarizeCompletion,createTracer,PREVIEW,REASONING_PREVIEW} from "./trace.mjs";
+import {summarizeCall,summarizeMessages,summarizeCompletion,createTracer,fullReasoning,PREVIEW,REASONING_PREVIEW,REASONING_MAX} from "./trace.mjs";
 
 const call=(name,args,id="call_1")=>({id,type:"function",function:{name,arguments:typeof args==="string"?args:JSON.stringify(args)}});
 
@@ -183,4 +183,49 @@ test("reasoning given as think tags at the start of the content is split from th
  // a real reasoning field wins, and content with no tags is left alone
  assert.equal(summarizeCompletion({choices:[{message:{content:"<think>x</think>y",reasoning_content:"real"}}]}).reasoning,"real");
  const plain=summarizeCompletion({choices:[{message:{content:"no tags"}}]});assert.equal(plain.reasoning,undefined);assert.equal(plain.content,"no tags");
+});
+
+test("the complete reasoning is kept apart from the event, which carries a preview and a flag",t=>{
+ const {store,plan}=setup(t);
+ const long="# Plan\n"+"think ".repeat(20000);                       // about 120,000 characters
+ const completion={choices:[{message:{role:"assistant",content:"done",reasoning_content:long},finish_reason:"stop"}]};
+ assert.equal(fullReasoning(completion),long);
+ assert.equal(fullReasoning({choices:[{message:{content:"<think>inner plan</think>\nanswer"}}]}),"inner plan");
+ assert.equal(fullReasoning({choices:[{message:{content:"plain"}}]}),undefined);
+ assert.equal(fullReasoning({}),undefined);
+ assert.equal(fullReasoning({choices:[{message:{reasoning_content:"x".repeat(REASONING_MAX+5)}}]}).length,REASONING_MAX);
+ createTracer(store).response(plan.name,1,completion,1234);
+ const [e]=store.traceEvents(plan.name);
+ assert.equal(e.data.reasoning.length,REASONING_PREVIEW);assert.equal(e.data.reasoningLength,long.length);assert.equal(e.data.reasoningFull,true);
+ assert.equal(store.traceReasoning(plan.name,e.seq),long);               // every character
+ // an event with no reasoning has no flag and nothing stored
+ createTracer(store).response(plan.name,2,{choices:[{message:{content:"x"}}]},1);
+ const second=store.traceEvents(plan.name,e.seq)[0];
+ assert.equal(second.data.reasoningFull,undefined);assert.equal(store.traceReasoning(plan.name,second.seq),undefined);
+ for(const bad of [[plan.name,0],[plan.name,-1],[plan.name,1.5],["x",1],[5,1],[plan.name,999]])assert.equal(store.traceReasoning(...bad),undefined);
+ assert.equal(store.traceReasoning("sesh-"+"d".repeat(64),e.seq),undefined);   // another run's reasoning is not reachable by number
+});
+
+test("a run's reasoning has its own cap, and past it the event keeps only the preview",t=>{
+ const dir=mkdtempSync(join(tmpdir(),"blobcap-")),store=openRunStore(join(dir,"runs.sqlite"),{blobMaxBytes:1000});
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+ const now=Date.now(),claim={service:"symphony",id:30,claim_id:5,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(now+600000).toISOString()};
+ const plan=planRun(claim,{name:"montymi/sesh",commit:"c".repeat(40)},now);
+ store.reserve(plan,claim,now);store.mark("starting",plan.name,"reserved",now);store.mark("running",plan.name,"starting",now);
+ const big="y".repeat(600);
+ assert.equal(store.recordTrace(plan.name,"model.response",{call:1},undefined,{reasoning:big}),true);
+ assert.equal(store.recordTrace(plan.name,"model.response",{call:2},undefined,{reasoning:big}),true);   // the event is still kept
+ const [a,b]=store.traceEvents(plan.name);
+ assert.equal(a.data.reasoningFull,true);assert.equal(store.traceReasoning(plan.name,a.seq),big);
+ assert.equal(b.data.reasoningFull,undefined);assert.equal(store.traceReasoning(plan.name,b.seq),undefined);   // 1,200 is over the 1,000 cap
+ assert.ok(BLOB_MAX_BYTES>=REASONING_MAX*8);                       // the real cap holds many whole calls' reasoning
+});
+
+test("reasoning is pruned by age with the events",t=>{
+ const k=setup(t);
+ k.store.recordTrace(k.plan.name,"model.response",{call:1},Date.now()-TRACE_KEEP_MS-60000,{reasoning:"old thought"});
+ k.store.recordTrace(k.plan.name,"model.response",{call:2},undefined,{reasoning:"new thought"});
+ const s=k.reopen();
+ assert.deepEqual(s.traceEvents(k.plan.name,0,10).map(e=>e.data.call),[2]);
+ assert.equal(s.traceReasoning(k.plan.name,1),undefined);assert.equal(s.traceReasoning(k.plan.name,2),"new thought");
 });

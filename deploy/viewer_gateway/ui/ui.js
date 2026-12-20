@@ -247,6 +247,62 @@
     wrap.append(tbl); box.append(wrap);
   }
 
+
+  // ---- Markdown ----------------------------------------------------------------------------------------------
+  // A small, safe renderer for the model's reasoning and replies: headings, paragraphs, **bold**, *italic*, `code`, fenced code,
+  // lists, quotes and rules. It builds DOM nodes from the text, so raw HTML in the text is shown as text, and a link is shown as its
+  // words and address, never made clickable.
+  function inlineMd(parent, text) {
+    const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\b_[^_\s][^_\n]*_\b)|(\[[^\]\n]+\]\([^)\s]+\))/g;
+    let i = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > i) parent.append(document.createTextNode(text.slice(i, m.index)));
+      const t = m[0];
+      if (m[1]) parent.append(el("code", "md-ic", t.slice(1, -1)));
+      else if (m[2]) parent.append(el("strong", "", t.slice(2, -2)));
+      else if (m[3] || m[4]) parent.append(el("em", "", t.slice(1, -1)));
+      else { const k = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(t); parent.append(document.createTextNode(k[1] + " (" + k[2] + ")")); }
+      i = m.index + t.length;
+    }
+    if (i < text.length) parent.append(document.createTextNode(text.slice(i)));
+  }
+  const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const BLOCK_START = /^(\s*)(`{3,}|~{3,}|#{1,6}\s|[-*+]\s|\d+[.)]\s|>|(-{3,}|\*{3,}|_{3,})\s*$)/;
+  function markdown(text) {
+    const root = el("div", "md"), lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^\s*$/.test(line)) { i++; continue; }
+      let m;
+      if ((m = /^\s*(`{3,}|~{3,})/.exec(line))) {
+        const mark = m[1][0], n = m[1].length, buf = []; i++;
+        while (i < lines.length && !new RegExp("^\\s*" + (mark === "`" ? "`" : "~") + "{" + n + ",}\\s*$").test(lines[i])) buf.push(lines[i++]);
+        i++;
+        const pre = el("pre", "md-code"); pre.append(el("code", "", buf.join("\n"))); root.append(pre); continue;
+      }
+      if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { const h = el("h" + Math.min(6, m[1].length + 3), "md-h"); inlineMd(h, m[2]); root.append(h); i++; continue; }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { root.append(el("hr", "md-hr")); i++; continue; }
+      if (/^\s*>/.test(line)) {
+        const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""));
+        const q = el("blockquote", "md-quote"); inlineMd(q, buf.join("\n")); root.append(q); continue;
+      }
+      if (ITEM.test(line)) {
+        const list = el(/\d/.test(ITEM.exec(line)[2]) ? "ol" : "ul", "md-list");
+        while (i < lines.length && (m = ITEM.exec(lines[i]))) {
+          const li = el("li"); inlineMd(li, m[3]); i++;
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !ITEM.test(lines[i])) { li.append(document.createTextNode(" ")); inlineMd(li, lines[i].trim()); i++; }
+          list.append(li);
+        }
+        root.append(list); continue;
+      }
+      const buf = [];
+      while (i < lines.length && !/^\s*$/.test(lines[i]) && (buf.length === 0 || !BLOCK_START.test(lines[i]))) buf.push(lines[i++]);
+      const p = el("p", "md-p"); inlineMd(p, buf.join("\n")); root.append(p);
+    }
+    return root;
+  }
+
   // ---- one event ------------------------------------------------------------------------------------------
   function callLine(c) {
     const row = el("div", "tc");
@@ -262,8 +318,8 @@
   const fileName = (p) => String(p || "").split("/").pop();
 
   // Long text is clamped to a few lines, with a button to read the rest.
-  function clamped(text) {
-    const wrap = el("div", "said-wrap"), t = el("div", "said clamp", text); wrap.append(t);
+  function clamped(text, rich) {
+    const wrap = el("div", "said-wrap"), t = el("div", "said clamp"); if (rich) t.append(markdown(text)); else t.textContent = text; wrap.append(t);
     if (text.length > 360 || text.split("\n").length > 6) {
       const b = el("button", "more", "Show all"); b.type = "button"; b.setAttribute("aria-expanded", "false");
       b.addEventListener("click", () => { const open_ = t.classList.toggle("clamp") === false; b.textContent = open_ ? "Show less" : "Show all"; b.setAttribute("aria-expanded", String(open_)); });
@@ -272,7 +328,27 @@
     return wrap;
   }
 
-  function describe(kind, d) {
+  // The model's reasoning, shown as Markdown. The event carries a preview; the complete text is kept beside it and fetched when
+  // this is opened, so a long reasoning never makes the event list heavy.
+  function reasoningBlock(d, seq) {
+    const total = d.reasoningLength ?? d.reasoning.length, clippedPreview = total > d.reasoning.length;
+    const det = el("details", "reasoning"), body = el("div", "reasoning-text");
+    det.append(el("summary", "", "Reasoning · " + num(total) + " characters" + (clippedPreview && !d.reasoningFull ? " (only the first " + num(d.reasoning.length) + " were kept)" : "")), body);
+    let loaded = false;
+    det.addEventListener("toggle", async () => {
+      if (!det.open || loaded) return;
+      loaded = true;
+      body.replaceChildren(markdown(d.reasoning));
+      if (clippedPreview && d.reasoningFull && current && seq != null) {
+        const note = el("p", "note", "Loading all " + num(total) + " characters…"); body.append(note);
+        try { const r = await get(`/ui/api/runs/${current}/events/${seq}/reasoning`); body.replaceChildren(markdown(r.text)); }
+        catch (e) { note.textContent = "The rest could not be loaded. Showing the first " + num(d.reasoning.length) + " characters."; loaded = false; }
+      }
+    });
+    return det;
+  }
+
+  function describe(kind, d, seq) {
     const body = el("div", "ev-body");
     let label = kind, text = "", bad = false;
     if (kind === "model.response") {
@@ -283,9 +359,9 @@
       if (d.usage) bits.push(num(d.usage.completion) + " tokens" + (d.usage.reasoning != null ? " (" + num(d.usage.reasoning) + " reasoning)" : ""));
       bits.push(calls.length ? "asked for " + calls.map((c) => c.name + (c.path ? " " + fileName(c.path) : "")).join(", ").slice(0, 150) : d.finish === "stop" ? "ended its turn" : d.finish || "");
       text = bits.filter(Boolean).join(" · ");
-      if (d.reasoning) { const det = el("details", "reasoning"); const clip = (d.reasoningLength ?? d.reasoning.length) > d.reasoning.length; det.append(el("summary", "", "Reasoning · " + (clip ? "first " + num(d.reasoning.length) + " of " + num(d.reasoningLength) : num(d.reasoning.length)) + " characters"), el("pre", "reasoning-text", d.reasoning)); body.append(det); }
+      if (d.reasoning) body.append(reasoningBlock(d, seq));
       else if ((d.usage?.completion ?? 0) > 2000) body.append(el("div", "note", "The provider sent no reasoning text for these " + num(d.usage.completion) + " tokens."));
-      if (d.content) body.append(clamped(d.content));
+      if (d.content) body.append(clamped(d.content, true));
       for (const c of calls) body.append(callLine(c));
     } else if (kind === "model.request") {
       label = "sent"; const fresh = d.new || [], errs = fresh.filter(problem);
@@ -307,7 +383,7 @@
 
   function drawEvent(e, inspector) {
     const kind = String(e.kind ?? ""), d = parse(e.data ?? e.detail ?? e.payload ?? {}), at = Number(e.at ?? e.ts ?? Date.now());
-    const x = typeof d === "object" && d !== null ? describe(kind, d) : { label: kind, text: String(d), body: el("div", "ev-body"), bad: false };
+    const x = typeof d === "object" && d !== null ? describe(kind, d, e.seq) : { label: kind, text: String(d), body: el("div", "ev-body"), bad: false };
     const li = el(inspector ? "div" : "li", "ev ev-" + kind.replace(/[^a-z]/g, "") + (x.bad ? " is-bad" : "") + (!inspector && selected === e.seq ? " sel" : ""));
     li.dataset.at = String(at); li.dataset.seq = String(e.seq ?? "");
     const w = el("span", "when", clock(at)); w.dataset.at = String(at);

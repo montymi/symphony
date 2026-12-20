@@ -50,7 +50,7 @@ REFRESH_S = 60
 AUTH_PATH = "/api/auth"
 UI_DIR = Path(__file__).parent / "ui"
 RUN = r"sesh-[0-9a-f]{64}"
-API_PATH = re.compile(rf"^(runs|runs/{RUN}|runs/{RUN}/events|runs/{RUN}/usage)$")
+API_PATH = re.compile(rf"^(runs|runs/{RUN}|runs/{RUN}/events|runs/{RUN}/usage|runs/{RUN}/events/[1-9][0-9]{{0,8}}/reasoning)$")
 API_QUERY = re.compile(r"^(?:(?:after|limit)=[0-9]{1,9}(?:&(?:after|limit)=[0-9]{1,9})?)?$")
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
