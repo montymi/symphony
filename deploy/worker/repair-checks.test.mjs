@@ -41,3 +41,10 @@ test("the agent's report names the failed check, labels its output as data and s
  assert.ok(Buffer.byteLength(reportText({passed:false,round:1,roundsLeft:1,failed:{on:"base",name:"x",outcome:"failed",output:"y".repeat(50000)}}))<=14000);
  assert.match(reportText({passed:false,round:3,roundsLeft:0}),/did not complete/);
 });
+
+test("the repair report stays within its byte cap for multibyte output",()=>{
+ const text=reportText({passed:false,round:2,roundsLeft:1,failed:{on:"candidate",name:"unit",outcome:"failed",output:"🧪".repeat(9000)}});
+ assert.ok(Buffer.byteLength(text)<=14000);
+ assert.ok(text.endsWith("[output clipped]"));
+ assert.ok(!text.includes("\uFFFD"));
+});

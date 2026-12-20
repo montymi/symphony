@@ -7,6 +7,7 @@ import {policy} from "./policy.mjs";
 import {contextTools} from "./ariadne.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
+import {validateReceipt} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
 export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
@@ -36,8 +37,17 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
    try{
      store.grantSpend(plan.name,spend);
      if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,check:async(state,round)=>{
+       // A later attempt supersedes the previous result, even on the same commit.
+       // Clear it before the first await, including for aborted or incomplete rounds.
+       lastGood=undefined;
        // The agent's current proposal, held to the same rules as its final one, then the same trusted checks that delivery requires.
-       const roundsLeft=store.repairChecks.rounds-round,say=r=>({passed:r.passed===true,text:reportText({round,roundsLeft,...r})});
+       const roundsLeft=store.repairChecks.rounds-round;
+       const say=r=>{
+         const {passed,failed}=r;
+         const detail=failed?{on:failed.on,check:failed.name,outcome:failed.outcome}:passed?{}:{incomplete:true};
+         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed,...detail});}catch{}
+         return {passed,text:reportText({round,roundsLeft,...r})};
+       };
        if(!state||!Array.isArray(state.edits)||(state.newFiles!==undefined&&(typeof state.newFiles!=="object"||state.newFiles===null||Array.isArray(state.newFiles))))return say({passed:false,invalid:true});
        const originals={};
        try{
@@ -49,14 +59,17 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
          const prepared=await preparePR({repo,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          let failure;
          const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>{failure??=o;}});
+         validateReceipt(receipt,prepared,{requirePassed:false});
          // The round's receipt is evidence for the viewer (content-free, like the final one); recording it never changes the round.
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
-         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed:!bad&&receipt.cleanup==="stopped",...(bad?{on:bad.on,check:bad.name,outcome:bad.outcome}:{})});}catch{}
-         if(!bad&&receipt.cleanup==="stopped"){lastGood={head:prepared.head,validation:receipt};return say({passed:true});}
-         return say({passed:false,failed:bad&&{on:bad.on,name:bad.name,outcome:bad.outcome,output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
+         if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
+           output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
+         // Use the delivery guard before reporting success or caching the round.
+         validateReceipt(receipt,prepared);
+         lastGood={head:prepared.head,validation:receipt};
+         return say({passed:true});
        }catch{
-         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed:false,incomplete:true});}catch{}
          return say({passed:false});
        }
      }});

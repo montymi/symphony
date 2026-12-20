@@ -250,7 +250,10 @@ test("a proposal outside the approved files, or an unusable one, is reported to 
   for(;;){const p=args.store.repairChecks.poll(config.run,bad.id);if(p.status!=="running"){assert.match(p.report.text,/could not be applied/);break;}await wait(2);}
   return {run:config.run,repo:config.repo,commit:config.commit,edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{}};
  };
- await executeApproved(args);assert.equal(calls,1,"only the final candidate was ever checked");
+ const result=await executeApproved(args);
+ assert.equal(calls,1,"only the final candidate was ever checked");
+ const rounds=args.store.traceEvents(result.run).filter(e=>e.kind==="checks.finished").map(e=>e.data);
+ assert.deepEqual(rounds,[1,2].map(round=>({round,passed:false,incomplete:true})));
 });
 test("without the pinned source the run is exactly as before: no registration, no repairRounds",async t=>{
  const {args}=setup(t);
@@ -272,4 +275,53 @@ test("only the verified available graph contributes tools to the per-run grant",
   };
   await executeApproved(args);
  }
+});
+
+test("an incomplete or mismatched round cannot tell the worker it passed or replace delivery validation",async t=>{
+ for(const fault of ["not_run","other_head","cleanup"]){
+  const {args}=setup(t);
+  args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};
+  args.readSource=async()=>"x=1\n";
+  args.preparePR=byContent(args);
+  let calls=0;
+  args.validate=async({plan})=>{
+   const receipt=passingReceipt(plan);
+   if(++calls===1){
+    if(fault==="not_run")Object.assign(receipt.checks.at(-1),{outcome:"not_run",commit:null,tree:null,durationMs:0});
+    if(fault==="other_head")receipt.head="f".repeat(40);
+    if(fault==="cleanup")receipt.cleanup="unconfirmed";
+   }
+   return receipt;
+  };
+  args.launch=async(vm,{config})=>{
+   const edits=[{path:"a.py",old:"x=1",new:"x=2"}];
+   const {report}=await ask(args.store,config.run,edits);
+   assert.equal(report.passed,false,fault);
+   assert.doesNotMatch(report.text,/Checks passed/);
+   const results=args.store.traceEvents(config.run).filter(e=>e.kind==="checks.finished");
+   assert.equal(results.length,1);
+   assert.equal(results[0].data.passed,false);
+   return {run:config.run,repo:config.repo,commit:config.commit,edits,newFiles:{}};
+  };
+  await executeApproved(args);
+  assert.equal(calls,2,"delivery requested fresh evidence");
+ }
+});
+
+test("a later failure on the same candidate supersedes a cached passing round",async t=>{
+ const {args,events}=setup(t);
+ args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};
+ args.readSource=async()=>"x=1\n";
+ args.preparePR=byContent(args);
+ let calls=0;
+ args.validate=async({plan})=>++calls===1?passingReceipt(plan):failedReceipt(plan);
+ args.launch=async(vm,{config})=>{
+  const edits=[{path:"a.py",old:"x=1",new:"x=2"}];
+  assert.equal((await ask(args.store,config.run,edits)).report.passed,true);
+  assert.equal((await ask(args.store,config.run,edits)).report.passed,false);
+  return {run:config.run,repo:config.repo,commit:config.commit,edits,newFiles:{}};
+ };
+ await assert.rejects(executeApproved(args),{code:"validation_check_failed"});
+ assert.equal(calls,3);
+ assert.ok(!events.includes("pr")&&!events.includes("submit"));
 });

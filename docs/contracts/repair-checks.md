@@ -11,11 +11,18 @@ repository's trusted checks on its current proposal (`run_checks`), read what fa
    them to the pinned files with the same rules as a final proposal, prepares the candidate, and runs the same validation in the
    same trusted sandbox that delivery requires.
 3. The worker polls `checks.poll` (the call takes minutes; the broker answers each request quickly) and reads the report.
-4. After the worker stops, delivery prepares the final candidate. If a passing round was for exactly that commit, its receipt
+4. After the worker stops, delivery prepares the final candidate. If the latest round passed on exactly that commit, its receipt
    is the validation; otherwise delivery validates it, as before. Each round also leaves its content-free receipt (the same
    shape and rules as a final one, bound to that round's exact candidate) in a separate `validation_rounds` table, kept as long
    as the run's trace, and trace events (`checks.started`, `checks.finished`). The run viewer shows the rounds in its evidence
    section. A round's receipt is evidence of what ran on that candidate; it is never the receipt delivery requires.
+
+Every new round clears the prior cached pass before evaluation. Missing checks, inconsistent Git bindings, a mismatched
+check configuration or unconfirmed cleanup prevent a pass. A later failure on the same commit forces fresh delivery
+validation. An invalid proposal records an incomplete round without running repository commands.
+
+The viewer can report a pending round from a start event while the run is active. A completion event alone cannot establish
+a pass. The viewer distinguishes the round receipt from final delivery evidence and preserves expanded rounds across polls.
 
 ## Bounds
 
