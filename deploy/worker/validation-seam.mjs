@@ -229,7 +229,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
       entries.some(([p,v])=>!safeWrite(p)||typeof v!=="string"||v.includes("\x00")))throw refused("proposal");
    // The repository's profile, from the operator's policy. isRepo() already guarantees one exists.
    const profile=policy().profileFor(repo.name);
-   if(!plan||plan.repo!==repo.name||plan.base!==repo.commit||plan.ticketId!==claim.id||!SHA.test(plan.baseTree??"")||!SHA.test(plan.tree??"")||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||plan.commit.parents[0]!==(plan.target?.head??repo.commit)||(plan.target&&commitId(plan.target.commit)!==plan.target.head))throw refused("plan_mismatch");
+   if(!plan||plan.repo!==repo.name||plan.base!==repo.commit||plan.ticketId!==claim.id||!SHA.test(plan.baseTree??"")||!SHA.test(plan.tree??"")||commitId(plan.commit)!==plan.head||plan.commit.tree!==plan.tree||plan.commit.parents[0]!==(plan.target?.head??repo.commit)||plan.commit.parents.length>(plan.target?2:1)||(plan.commit.parents.length===2&&plan.commit.parents[1]!==plan.base)||(plan.target&&commitId(plan.target.commit)!==plan.target.head))throw refused("plan_mismatch");
    const receipt={version:1,run:plan.run,repo:plan.repo,ticketId:plan.ticketId,revision:plan.revision,base:plan.base,baseTree:plan.baseTree,tree:plan.tree,head:plan.head,
     configHash:checkConfigHash(repo.name),startedAt:now(),finishedAt:now(),cleanup:"unconfirmed",
     checks:["base","candidate"].flatMap(on=>profile.checks.map(c=>({name:c.name,on,outcome:"not_run",durationMs:0,commit:null,tree:null})))};
@@ -321,7 +321,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     const a=plan.commit.author,committer=plan.commit.committer;
     const head=await inRoot({cmd:"env",args:[`GIT_AUTHOR_NAME=${a.name}`,`GIT_AUTHOR_EMAIL=${a.email}`,`GIT_AUTHOR_DATE=${a.date}`,
      `GIT_COMMITTER_NAME=${committer.name}`,`GIT_COMMITTER_EMAIL=${committer.email}`,`GIT_COMMITTER_DATE=${committer.date}`,
-     "git","-c","commit.gpgsign=false","commit-tree",plan.tree,"-p",plan.commit.parents[0],"-F",message]},30000);
+     "git","-c","commit.gpgsign=false","commit-tree",plan.tree,...plan.commit.parents.flatMap(x=>["-p",x]),"-F",message]},30000);
     if(head.trim()!==plan.head)throw refused("commit_mismatch");
     stage="checkout";
     await git(["checkout","--detach",plan.head]);

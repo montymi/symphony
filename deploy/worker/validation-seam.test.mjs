@@ -5,6 +5,7 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {validatorPreflight,createValidationSeam,parseValidation,hasValidationEnv,VALIDATION_ENV_KEYS,scrubOutput} from "./validation-seam.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {fakePlan} from "./test-support/validation.mjs";
+import {commitId} from "./git-objects.mjs";
 import {validateReceipt} from "./validation-receipt.mjs";
 import {testCycle} from "./contract.mjs";
 import {TEST_POLICY_DOC,TEST_POLICY} from "./test-policy.mjs";
@@ -57,6 +58,23 @@ test("config holds only credentials; checks and hosts are policy, and a leftover
  assert.equal(hasValidationEnv({}),false);assert.equal(hasValidationEnv(undefined),false);
  assert.throws(()=>createValidationSeam({env:{}}),code("invalid_validation_config"));
 });
+test("a refinement onto a moved base is rebuilt in the sandbox with both parents, the draft's head first",async()=>{
+ const prior={...args.plan.commit,parents:[commit],message:"draft\n"},draft=commitId(prior);
+ const next={...args.plan.commit,parents:[draft,commit]},plan={...args.plan,target:{head:draft,commit:prior},commit:next,head:commitId(next)};
+ const answer=(cmd,a)=>cmd==="git"&&a[0]==="hash-object"?{exitCode:0,stdout:async()=>draft,stderr:async()=>""}:cmd==="env"?{exitCode:0,stdout:async()=>plan.head,stderr:async()=>""}:undefined;
+ const sb=fakeSandbox({result:answer});
+ await createValidationSeam({env:good,loadSandbox:sb.load}).validate({...args,plan});
+ const rebuild=sb.log.commands.find(c=>c.cmd==="env");
+ assert.deepEqual(rebuild.args.slice(rebuild.args.indexOf("commit-tree")+2,rebuild.args.indexOf("-F")),["-p",draft,"-p",commit]);
+ for(const parents of [[draft,"d".repeat(40)]]){
+  const bad={...next,parents},p2={...plan,commit:bad,head:commitId(bad)};
+  await assert.rejects(createValidationSeam({env:good,loadSandbox:fakeSandbox({result:answer}).load}).validate({...args,plan:p2}),code("validation_plan_mismatch"));
+ }
+ const single=fakeSandbox();await createValidationSeam({env:good,loadSandbox:single.load}).validate(args);
+ const one=single.log.commands.find(c=>c.cmd==="env");
+ assert.deepEqual(one.args.slice(one.args.indexOf("commit-tree")+2,one.args.indexOf("-F")),["-p",args.plan.commit.parents[0]]);
+});
+
 test("all checks pass: pinned commit is verified, proposal applied, the profile's checks run in order, sandbox stopped, returns a bounded receipt for base and candidate",async()=>{
  const sb=fakeSandbox(),seam=seamFor(sb,{...good,SYMPHONY_VALIDATION_GIT_READ_TOKEN:"read-only-token"});
  assert.equal(seam.configured,true);assert.ok(Object.isFrozen(seam));
