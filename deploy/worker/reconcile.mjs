@@ -36,6 +36,20 @@ export async function reconcileOrphans({store,runs,stop,log=console.log,now=Date
  return out;
 }
 
+// Boot recovery asks Symphony's own Sesh bridge for the ticket, and at that moment the bridge may not be listening yet:
+// the read fails, the lock is kept ("sesh_unavailable"), and nothing retried it until the next dispatch. Ask again, a
+// few times, a little later. Only that one code is retried: every other answer is a real decision about the lock.
+export async function retryWhileUnavailable(attempt,{delays=[5000,15000,45000,120000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms)),log=console.log}={}){
+ let result=await attempt();
+ for(const ms of delays){
+  if(result?.code!=="sesh_unavailable")break;
+  await wait(ms);
+  log("SESH_LOCK retry after "+Math.round(ms/1000)+"s");
+  result=await attempt();
+ }
+ return result;
+}
+
 // Read-only Sesh ticket states fence old claims: 'open' cannot be claimed, and becoming 'ready' again
 // increments ready_revision. 'ready' at the SAME revision is not proof: a pre-crash claim may still commit.
 // Neither lease expiry nor ticket reopening says anything about a sandbox or an uncertain PR write.
@@ -54,7 +68,7 @@ export async function reconcileDispatchLock({store,client,owner,log=console.log}
  if(!preclaim)return result(false,"preclaim_missing");
  if(run&&(run.repo!==preclaim.repo||run.commit_sha!==preclaim.commit_sha))return result(false,"run_binding_mismatch");
  let ticket;
- try{ticket=await client.readTicket(lock.ticket_id);}catch{return result(false,"sesh_unavailable");}
+ try{ticket=await client.readTicket(lock.ticket_id);}catch(e){log("SESH_LOCK read_failed "+(typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"unknown"));return result(false,"sesh_unavailable");}
  if(ticket?.id!==lock.ticket_id||!Number.isSafeInteger(ticket.ready_revision)||ticket.ready_revision<lock.revision||
     !/^(open|ready|doing|review|done)$/.test(ticket.status??"")||!/^sha256:[0-9a-f]{64}$/.test(ticket.text_hash??""))
   return result(false,"sesh_binding_mismatch");
@@ -97,7 +111,7 @@ export async function reconcileDelivery({store,client,runtime,owner,log=console.
     fileScopeHash(p.scope)!==JSON.parse(preclaim.evidence).fileScopeHash)return result(false,"delivery_binding_mismatch");
  }catch{return result(false,"delivery_binding_mismatch");}
  let ticket;
- try{ticket=await client.readTicket(lock.ticket_id);}catch{return result(false,"sesh_unavailable");}
+ try{ticket=await client.readTicket(lock.ticket_id);}catch(e){log("SESH_LOCK read_failed "+(typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"unknown"));return result(false,"sesh_unavailable");}
  if(ticket?.id!==lock.ticket_id||ticket.ready_revision!==lock.revision||ticket.text_hash!==preclaim.text_hash||!["doing","review"].includes(ticket.status))
   return result(false,"delivery_sesh_mismatch");
  if(ticket.status==="doing"&&now()>=run.expires_at-30000)return result(false,"delivery_claim_expired");

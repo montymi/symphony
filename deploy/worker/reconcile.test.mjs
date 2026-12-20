@@ -220,7 +220,10 @@ test("an unavailable Sesh read is secret-free and retryable",async t=>{
  const {store}=fixture(t,"stopped"),lines=[];
  assert.deepEqual(await reconcileDispatchLock({store,client:{readTicket:async()=>{throw Error("secret-token-123");}},log:l=>lines.push(l)}),
   {released:false,code:"sesh_unavailable"});
- assert.deepEqual(lines,["SESH_LOCK retained t30 r1 sesh_unavailable"]);
+ assert.deepEqual(lines,["SESH_LOCK read_failed unknown","SESH_LOCK retained t30 r1 sesh_unavailable"]);
+ // a bridge failure names its fixed code, never its text
+ const named=[];await reconcileDispatchLock({store,client:{readTicket:async()=>{throw Object.assign(Error("secret-token-123"),{code:"bridge_transport"});}},log:l=>named.push(l)});
+ assert.equal(named[0],"SESH_LOCK read_failed bridge_transport");
  assert.deepEqual(await reconcile(store),{released:true,code:"claim_fenced"});
  for(const l of lines)assert.match(l,RELAYED);
 });
@@ -296,4 +299,16 @@ test("recovery refuses a run that does not match its durable preclaim scope",asy
  store.reserve(plan,claim,now);
  assert.deepEqual(await reconcile(store),{released:false,code:"run_binding_mismatch"});
  assert.equal(store.get(plan.name).state,"reserved");
+});
+
+test("boot recovery asks again while Sesh is unavailable, and only for that answer",async()=>{
+ const {retryWhileUnavailable}=await import("./reconcile.mjs");
+ const waits=[],logs=[];
+ const run=async answers=>{let n=0;const r=await retryWhileUnavailable(async()=>answers[Math.min(n++,answers.length-1)],{delays:[10,20,30],wait:async ms=>{waits.push(ms);},log:m=>logs.push(m)});return {r,calls:n};};
+ const unavailable={released:false,code:"sesh_unavailable"};
+ let out=await run([unavailable,unavailable,{released:true,code:"sesh_open"}]);
+ assert.deepEqual(out.r,{released:true,code:"sesh_open"});assert.equal(out.calls,3);assert.deepEqual(waits,[10,20]);
+ waits.length=0;out=await run([unavailable]);assert.equal(out.calls,4);assert.deepEqual(waits,[10,20,30]);assert.equal(out.r.code,"sesh_unavailable");
+ waits.length=0;out=await run([{released:false,code:"sesh_binding_mismatch"}]);assert.equal(out.calls,1);assert.deepEqual(waits,[]);
+ out=await run([undefined]);assert.equal(out.calls,1);assert.ok(logs.every(l=>/^SESH_LOCK retry after/.test(l)));
 });
