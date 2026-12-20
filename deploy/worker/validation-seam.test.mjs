@@ -19,8 +19,8 @@ const withPolicy=async(mutate,fn)=>{const d=JSON.parse(JSON.stringify(TEST_POLIC
 function fakeSandbox(over={}){
  const log={commands:[],files:[],created:null,stopped:0};
  let head=commit,tree=args.plan.baseTree;
- const result=(cmd,a)=>{
-  const override=over.result?.(cmd,a);if(override)return override;
+ const result=(cmd,a,cwd)=>{
+  const override=over.resultAt?over.resultAt(cmd,a,cwd):over.result?.(cmd,a);if(override)return override;
   let text="";
   if(cmd==="git"&&a[0]==="rev-parse")text=a[1]==="HEAD"?head:tree;
   if(cmd==="git"&&a[0]==="write-tree")text=args.plan.tree;
@@ -30,7 +30,7 @@ function fakeSandbox(over={}){
  };
  const vm={
   writeFiles:async f=>{log.files.push(f)},
-  runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args)},
+  runCommand:async c=>{log.commands.push(c);return result(c.cmd,c.args,c.cwd)},
   stop:async()=>{log.stopped++;if(over.stopFails)throw Error("stop")}};
  return {log,load:async()=>({create:async o=>{log.created=o;if(over.createFails)throw Object.assign(Error("create https://x:secret@host"),over.createError??{});return vm}})};
 }
@@ -60,7 +60,7 @@ test("all checks pass: pinned commit is verified, proposal applied, the profile'
  assert.equal("image" in o,false); // the default profile names no image: the platform default applies
  assert.equal(o.persistent,false);assert.deepEqual(o.ports,[]);assert.equal(o.token,"validation-vercel-token");
  assert.deepEqual(sb.log.commands.filter(c=>c.cmd==="python3").map(c=>c.args[0]),["-m","manage.py","-m","manage.py"]);
- assert.deepEqual(sb.log.files[0].map(f=>[f.path,f.content.toString()]),[["backend/styx/x.py","x=1\n"]]);
+ assert.deepEqual(sb.log.files[0].map(f=>[f.path,f.content.toString()]),[["/vercel/sesh/backend/styx/x.py","x=1\n"]]);
  assert.equal(sb.log.stopped,1);
  assert.equal(JSON.stringify(sb.log.commands.map(c=>({cmd:c.cmd,args:c.args,cwd:c.cwd}))).includes("read-only-token"),false);
  const anon=fakeSandbox();await seamFor(anon).validate(args);
@@ -120,7 +120,7 @@ test("timeouts refuse even when the SDK ignores the abort signal",async()=>{
   const hang={result:c=>c==="node"?{exitCode:0,stdout:()=>new Promise(()=>{}),stderr:async()=>""}:undefined};
   const sb=fakeSandbox(hang);
   const receipt=await seamFor(sb).validate(args);assert.equal(receipt.checks[0].outcome,"timeout");assert.equal(sb.log.stopped,1);
-  const cmd=sb.log.commands.at(-1);assert.ok(cmd.signal instanceof AbortSignal);assert.equal(cmd.cwd,".");
+  const cmd=sb.log.commands.at(-1);assert.ok(cmd.signal instanceof AbortSignal);assert.equal(cmd.cwd,"/vercel/sesh");
   const hang2=fakeSandbox({result:c=>c==="node"?new Promise(()=>{}):undefined});
   assert.equal((await seamFor(hang2).validate(args)).checks[0].outcome,"timeout");
  });
@@ -170,4 +170,22 @@ test("a refusal while verifying the base names the git command that refused",asy
  }
  const second=fakeSandbox({result:(c,a)=>c==="git"&&a[1]==="HEAD^{tree}"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined});
  assert.equal((await seamFor(second).validate(args).catch(x=>x)).detail,"verify_tree");
+});
+
+test("commands and writes go to where the image cloned the repository, whichever layout it has",async()=>{
+ // The universal image: clone in /vercel/<repo>, commands start in /vercel. Git with no directory finds no repository there.
+ const noRepoHere=(c,a,cwd)=>c==="git"&&!String(cwd).startsWith("/vercel/sesh")?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined;
+ const sb=fakeSandbox({resultAt:noRepoHere});await seamFor(sb).validate(args);
+ const git=sb.log.commands.filter(c=>c.cmd==="git"||c.cmd==="env");
+ assert.ok(git.length>5&&git.every(c=>c.cwd==="/vercel/sesh"),"every git command runs in the clone");
+ assert.ok(sb.log.commands.filter(c=>c.cmd==="python3").every(c=>c.cwd==="/vercel/sesh/backend"),"a check's own directory is under the clone");
+ assert.ok(sb.log.files[0].every(f=>f.path.startsWith("/vercel/sesh/")));
+ // An older layout: the clone is the default directory, only /vercel/sandbox answers.
+ const old=fakeSandbox({resultAt:(c,a,cwd)=>c==="git"&&cwd==="/vercel/sesh"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined});
+ await seamFor(old).validate(args);
+ assert.ok(old.log.commands.filter(c=>c.cmd==="git").slice(1).every(c=>c.cwd==="/vercel/sandbox"));
+ // Neither: nothing is guessed, commands keep the default directory and the failure names the command.
+ const none=fakeSandbox({resultAt:c=>c==="git"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined});
+ const e=await seamFor(none).validate(args).catch(x=>x);
+ assert.equal(e.detail,"verify_head");assert.ok(none.log.commands.filter(c=>c.cmd==="git").slice(2).every(c=>c.cwd===undefined));
 });
