@@ -163,6 +163,7 @@ def release(a: argparse.Namespace) -> int:
     if a.sha is not None and a.sha != target:
         raise ReleaseError(f"requested SHA differs from main ({target})")
     if target == current:
+        a.promotion_possible = True
         verify_rollout(a, target, None)
         return 0
     if subprocess.run(["git", "merge-base", "--is-ancestor", current, target], check=False).returncode:
@@ -190,6 +191,7 @@ def release(a: argparse.Namespace) -> int:
         if time.monotonic() >= deadline:
             raise ReleaseError(f"timed out waiting for {reason}")
     check_refs(current, target)
+    a.promotion_possible = True
     sh(["git", "push", "origin", f"{target}:refs/heads/release"])
     print(f"Promoted {target}, waiting for Railway", flush=True)
     verify_rollout(a, target, old["id"])
@@ -205,16 +207,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="wait this long for a busy controller")
     p.add_argument("--force-busy", action="store_true", help="release although a run is open or the lock is held")
     a = p.parse_args(argv)
+    # Exit 3 tells the operator a push was never attempted. Anything ambiguous
+    # after this boundary must be verified before any new promotion.
+    a.promotion_possible = False
     if a.wait < 0 or (a.wait and a.force_busy):
         p.error("--wait must be nonnegative and cannot be combined with --force-busy")
     try:
         return release(a)
     except subprocess.TimeoutExpired:
         print("release command timed out. Verify Railway and release before retrying", file=sys.stderr)
-        return 1
     except (ReleaseError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"release not confirmed: {e}", file=sys.stderr)
-        return 1
+    return 1 if a.promotion_possible else 3
 
 
 if __name__ == "__main__":
