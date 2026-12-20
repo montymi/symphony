@@ -9,10 +9,12 @@ const fail=()=>{throw Object.assign(Error("validation_receipt_mismatch"),{code:"
 // (base_checks or candidate_checks), the same words the seam uses; the receipt itself says which check.
 const refused=(code,detail)=>{throw Object.assign(Error(code),{code,detail});};
 export const checkConfigHash=repo=>sha(JSON.stringify(policy().profileFor(repo)));
-export function validateReceipt(r,p,{requirePassed=true}={}){
+// `storedConfig` accepts the config hash the receipt was recorded under. A stored receipt was checked
+// against the live profile when it was recorded; a later profile change (a new host) must not void it.
+export function validateReceipt(r,p,{requirePassed=true,storedConfig=false}={}){
  if(!keys(r,"version,run,repo,ticketId,revision,base,baseTree,tree,head,configHash,startedAt,finishedAt,cleanup,checks")||r.version!==1||
   r.run!==p.run||r.repo!==p.repo||r.ticketId!==p.ticketId||r.revision!==p.revision||r.base!==p.base||r.baseTree!==p.baseTree||r.tree!==p.tree||r.head!==p.head||
-  ![r.base,r.baseTree,r.tree,r.head].every(s=>typeof s==="string"&&SHA.test(s))||r.configHash!==checkConfigHash(p.repo)||
+  ![r.base,r.baseTree,r.tree,r.head].every(s=>typeof s==="string"&&SHA.test(s))||(storedConfig?!/^[a-f0-9]{64}$/.test(r.configHash??""):r.configHash!==checkConfigHash(p.repo))||
   !Number.isSafeInteger(r.startedAt)||!Number.isSafeInteger(r.finishedAt)||r.finishedAt<r.startedAt||r.finishedAt-r.startedAt>3600000||
   !["stopped","unconfirmed"].includes(r.cleanup)||!Array.isArray(r.checks))fail();
  const checks=policy().profileFor(p.repo).checks;

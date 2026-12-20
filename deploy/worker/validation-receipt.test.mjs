@@ -21,6 +21,16 @@ test("receipt requires all configured checks on base and exact candidate, with c
  for(const mutate of corruptions){const r=structuredClone(receipt);mutate(r);assert.throws(()=>validateReceipt(r,plan));}
 });
 
+test("a stored receipt stays valid under the config it was recorded with, but only a well-formed one",()=>{
+ const receipt=passingReceipt(plan);
+ const old=structuredClone(receipt);old.configHash="a".repeat(64);          // the profile gained a host since
+ assert.throws(()=>validateReceipt(old,plan));
+ assert.equal(validateReceipt(old,plan,{storedConfig:true}),old);
+ for(const bad of ["f","A".repeat(64),undefined,7]){const r=structuredClone(receipt);r.configHash=bad;assert.throws(()=>validateReceipt(r,plan,{storedConfig:true}));}
+ const other=structuredClone(old);other.checks[0].name="other";assert.throws(()=>validateReceipt(other,plan,{storedConfig:true}),"the checks are still compared");
+ const head=structuredClone(old);head.head="f".repeat(40);assert.throws(()=>validateReceipt(head,plan,{storedConfig:true}));
+});
+
 test("missing or incomplete evidence blocks the first GitHub mutation",async()=>{
  const git=gitMock(),write=githubWriter({token:"write",readToken:"read",repo:args.repo.name,files:["a.py"],fetcher:git.fetcher}),prepared=await write.prepare(args);
  for(const validation of [undefined,true,{...passingReceipt(prepared),checks:[]}])
