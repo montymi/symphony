@@ -54,6 +54,12 @@ test("build composes vercel launcher, scoped writer, broker, limits and spend; s
  assert.equal((await rt.launch(vm,{config,token:"f".repeat(64)})).run,run);
  const written=JSON.stringify(files.map(f=>f.content.toString()));
  for(const s of ["vercel-secret-token","github-write-token","github-read-token",...Object.values(ambient)])assert.ok(!written.includes(s),"secret leaked: "+s);
+ const graph={...config,architecture:"snapshot",contextVerbs:["query","decisions"]};
+ await rt.launch(vm,{config:graph,token:"f".repeat(64)});
+ assert.deepEqual(JSON.parse(files[1].content).config.contextVerbs,graph.contextVerbs);
+ for(const contextVerbs of [[],["query","query"],["tickets"],"query",null])
+  await assert.rejects(rt.launch(vm,{config:{...graph,contextVerbs},token:"f".repeat(64)}),/outside admitted scope/);
+ await assert.rejects(rt.launch(vm,{config:{...config,contextVerbs:["query"]},token:"f".repeat(64)}),/outside admitted scope/);
  // launch refuses extra keys, other repo/commit, out-of-scope files
   // the operator's output limit is the one extra key the controller may add
  await rt.launch(vm,{config:{...config,maxOutputTokens:32768},token:"f".repeat(64)});

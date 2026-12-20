@@ -15,6 +15,7 @@ import {SeamError} from "./dispatch-seams.mjs";
 import {vercelWorker} from "./vercel-launcher.mjs";
 import {policy} from "./policy.mjs";
 import {githubReader} from "./provider-adapters.mjs";
+import {allowedContext} from "./ariadne.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo} from "./repo-policy.mjs";
@@ -22,7 +23,7 @@ import {DISCOVERY_MODE} from "./scope-policy.mjs";
 export const RUNTIME_ENV_KEYS=Object.freeze(["SYMPHONY_RUNTIME_VERCEL_TOKEN","SYMPHONY_RUNTIME_VERCEL_TEAM_ID","SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","SYMPHONY_RUNTIME_SNAPSHOT_ID","SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN","SYMPHONY_RUNTIME_GITHUB_READ_TOKEN","SYMPHONY_RUNTIME_BROKER_MODELS","SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","SYMPHONY_RUNTIME_TOTAL_UNITS","SYMPHONY_RUNTIME_READS","SYMPHONY_RUNTIME_CALLS","SYMPHONY_RUNTIME_SPEND_MICRODOLLARS"]);
 const invalid=()=>new SeamError("invalid_runtime_config");
 const SHA=/^[0-9a-f]{40}$/,SECRET=/^[\x21-\x7e]{8,512}$/,ID=/^[A-Za-z0-9_-]{1,128}$/,MODEL=/^[A-Za-z0-9._\/-]{1,128}$/;
-const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens","readMode","proposalJournal","repairRounds"]);
+const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens","readMode","proposalJournal","repairRounds","contextVerbs"]);
 const secret=v=>{if(typeof v!=="string"||!SECRET.test(v))throw invalid();return v;};
 const int=(v,max)=>{if(typeof v!=="string"||!/^[1-9][0-9]{0,11}$/.test(v))throw invalid();const n=Number(v);if(!Number.isSafeInteger(n)||n>max)throw invalid();return n;};
 const RETIRED="SYMPHONY_RUNTIME_BROKER_URL";
@@ -76,6 +77,10 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
     verifyPR:async(plan,pr)=>(await write.recover(plan,{attempt:()=>false},{allowCreate:false}))===pr,
     // Only the fixed run envelope keys can reach the sandbox, and only for this admitted scope.
     launch:async(vm,{config,token}={})=>{
+     // Only advertise the controller's read tools. The broker still checks the actual run grant.
+     const verbs=config?.contextVerbs;
+     if(verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||verbs.length>4||new Set(verbs).size!==verbs.length||
+        !verbs.every(allowedContext)||typeof config.architecture!=="string"||!config.architecture))throw Error("launch outside admitted scope");
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
         (config.proposalJournal!==undefined&&config.proposalJournal!==true)||(config.repairRounds!==undefined&&!(Number.isSafeInteger(config.repairRounds)&&config.repairRounds>=1&&config.repairRounds<=5))||config.readMode!==scope.readMode||!sameList(config.files,scope.files)||!sameList(config.newFiles??[],scope.newFiles))throw Error("launch outside admitted scope");
      return worker.launch(vm,{config,token});
