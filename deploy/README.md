@@ -228,7 +228,36 @@ A call with no usage report, an odd one (negative or fractional counts, a total 
 
 ## Releasing
 
-The Symphony service deploys from the branch `release`, never from `main`: a restart ends the run in flight, and its claim then waits out the 30-minute lease. A merge deploys nothing. `make release` fast-forwards `release` to `main` once every check on that commit passed, and only if the run store shows no unresolved run (`reserved`, `starting`, `running` or `stopping`) and a free dispatch lock; Railway then deploys it. Controller Docker and pinned Python checks run again on the exact main commit. `make release ARGS=--force-busy` goes past a busy store, for a run that is already lost.
+Railway follows `release`. Merging to `main` leaves the controller running. A restart during a run can cost the remaining 30-minute claim lease.
+
+### See why a release is waiting
+
+An admin can ask Symphony for `runs` through Styx or read the same authenticated `GET /ui/api/runs` response. The `release` object contains four booleans from one SQLite snapshot across all runs, independent of history pagination and visibility.
+
+| Field | Meaning |
+| --- | --- |
+| `open_run` | A run is reserved, starting, running or stopping. |
+| `dispatch_locked` | The controller owns the dispatch slot, including delivery or recovery after a run stops. |
+| `draining` | This deployment has an unexpired release hold. |
+| `idle` | All three blockers are absent. |
+
+An absent `release` means unknown. The result is read-only and cannot reserve a release window. Players receive no global release status. Keep using the command to promote the commit.
+
+### Promote one revision
+
+From a checkout with GitHub CLI access and Railway SSH configured, run `make release` to attempt the current main once. To wait up to 20 minutes for a busy controller while pinning the reviewed revision, use
+
+```sh
+make release ARGS="--sha <full-40-character-main-sha> --wait 1200"
+```
+
+1. The command verifies branch ancestry, the exact GitHub checks including the three required build and test jobs, and Railway's current deployed SHA. On each retry it rechecks these and refuses if either branch moved. A failed read never means idle.
+2. On the outgoing deployment the helper checks both tables and claims a hold in one SQLite write transaction. Dispatch and reservation use that same transaction boundary. A competing hold, any active run or any dispatch lock blocks the release. No ticket or dispatch lock is cleared.
+3. The command rechecks the branches, fast-forwards `release` and waits up to 15 minutes for Railway to report `SUCCESS` on the pinned commit. Rerunning with an unchanged branch verifies the rollout again. Check the changed behavior on the live service separately.
+
+**First rollout.** While the running commit predates `hold-release.mjs`, the command uses the previous read-only SQLite check over SSH. Keep the ready queue empty during this one rollout. A helper error on a newer version stops the command.
+
+**Interrupted rollout.** A new deployment has its own ID and can take work immediately. The outgoing deployment's hold expires after 30 minutes, even if the push or build failed. If the command times out, inspect Railway before retrying. Cancel a stuck build before the hold expires to avoid a late restart interrupting a new run. Reserve `make release ARGS=--force-busy` for explicit operator recovery of a run already lost. It bypasses both the check and hold.
 
 A manual Railway redeploy or a crash still ends a run in flight. Recovery then takes the lease (30 minutes), then `recover`, then a new `ready` and a new admission.
 

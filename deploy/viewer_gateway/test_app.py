@@ -722,6 +722,13 @@ def test_browser_and_connect_enforce_the_same_policy_with_the_real_controller(tm
                 connect_list = say(client, "runs", token).json()["result"]
                 assert {r["name"] for r in browser_list["runs"]} == {r["name"] for r in connect_list["runs"]} == set(expected)
                 assert browser_list["visibility"] == connect_list["visibility"] == mode
+                for listing in (browser_list, connect_list):
+                    if "admin" in roles:
+                        assert listing["release"] == {
+                            "open_run": True, "dispatch_locked": False, "draining": False, "idle": False,
+                        }
+                    else:
+                        assert "release" not in listing
                 for name in names:
                     status = 200 if name in expected else 404
                     for verb, tail in (("run", ""), ("events", "/events"), ("usage", "/usage")):

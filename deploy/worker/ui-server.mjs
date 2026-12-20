@@ -15,6 +15,7 @@ export function parseRunVisibility(value){
  return value;
 }
 function viewerFromHeader(value,issuer){
+ if(typeof issuer!=="string"||!ISSUER.test(issuer))return undefined;
  if(typeof value!=="string"||value.length>2048||!/^[A-Za-z0-9_-]+$/.test(value))return undefined;
  try{
   const raw=Buffer.from(value,"base64url");
@@ -25,6 +26,15 @@ function viewerFromHeader(value,issuer){
      /[\x00-\x1f\x7f]/.test(viewer.subject)||!viewer.subject.isWellFormed()||typeof viewer.admin!=="boolean")return undefined;
   return viewer;
  }catch{return undefined;}
+}
+
+// A missing or unreadable snapshot leaves release status unknown. Keep the run list usable.
+function releaseSnapshot(store){
+ try{
+  const {open_run,dispatch_locked,draining,idle}=store.releaseStatus();
+  if(typeof open_run==="boolean"&&typeof dispatch_locked==="boolean"&&typeof draining==="boolean"&&
+     idle===(!open_run&&!dispatch_locked&&!draining))return {open_run,dispatch_locked,draining,idle};
+ }catch{}
 }
 
 export function createUi({store,token,visibility="shared",issuer}){
@@ -47,10 +57,14 @@ export function createUi({store,token,visibility="shared",issuer}){
    const requestedVisibility=req.headers["x-symphony-run-visibility"];
    if((visibility==="per-initiator"&&requestedVisibility===undefined)||
       (requestedVisibility!==undefined&&requestedVisibility!==visibility))return json(res,503,{error:"run visibility configuration mismatch"});
-   const viewer=visibility==="per-initiator"?viewerFromHeader(req.headers["x-symphony-viewer"],issuer):undefined;
+   // Both gateway modes project an authenticated principal. Only private mode
+   // scopes history by that identity. Global release status always requires admin.
+   const principal=requestedVisibility===visibility?viewerFromHeader(req.headers["x-symphony-viewer"],issuer):undefined;
+   const viewer=visibility==="per-initiator"?principal:undefined;
    if(visibility==="per-initiator"&&viewer===undefined)return json(res,401,{error:"unauthorized"});
    const review=viewer?.admin===true;
    if(path==="/ui/api/runs"&&url.search==="")return json(res,200,{now:Date.now(),visibility,review,
+    release:principal?.admin===true?releaseSnapshot(store):undefined,
     ...(review?{legacy_unassigned:store.unassignedRunCount()}:{}),runs:store.listRuns(30,viewer)});
    // One call's complete reasoning, fetched when the viewer opens it (the events carry only a preview).
    const mr=/^\/ui\/api\/runs\/(sesh-[0-9a-f]{64})\/events\/([1-9][0-9]{0,8})\/reasoning$/.exec(path);

@@ -37,6 +37,43 @@ export const TRACE_MAX_EVENTS = 3000, TRACE_MAX_BYTES = 6 * 1024 * 1024, TRACE_K
 // few calls). It goes in its own table with its own per-run cap, and the event keeps a preview and a flag.
 export const BLOB_MAX_BYTES = 64 * 1024 * 1024;
 export const MODEL_CALL_MAX_BYTES=16*1024*1024;
+const RELEASE_HOLD_MS=30*60*1000;
+function immediate(db,fn) {
+  db.exec("BEGIN IMMEDIATE");
+  try { const r=fn(); db.exec("COMMIT"); return r; }
+  catch(e) { db.exec("ROLLBACK"); throw e; }
+}
+
+// A single read snapshot across the whole store. A stopped sandbox may still hold
+// the delivery slot. The viewer's paginated list cannot determine release safety.
+function releaseStatus(db,deploymentId,now) {
+  const {open,locked,draining}=db.prepare(`SELECT
+    EXISTS(SELECT 1 FROM runs WHERE state!='stopped') AS open,
+    EXISTS(SELECT 1 FROM dispatch_lock) AS locked,
+    EXISTS(SELECT 1 FROM release_hold WHERE deployment_id=? AND expires_at>?) AS draining`)
+    .get(deploymentId??null,now);
+  return {open_run:open===1,dispatch_locked:locked===1,draining:draining===1,idle:open===0&&locked===0&&draining===0};
+}
+
+// Operator-only CLI. Use an existing initialized store. The same write boundary
+// protects the idle check and the two controller paths that can start new work.
+export function holdRelease(db,{deploymentId,commit},now=Date.now()) {
+  const expires_at=now+RELEASE_HOLD_MS;
+  if(typeof deploymentId!=="string"||!/^[a-zA-Z0-9_-]{1,128}$/.test(deploymentId)||deploymentId!==process.env.RAILWAY_DEPLOYMENT_ID||
+     typeof commit!=="string"||!/^[a-f0-9]{40}$/.test(commit)||!Number.isSafeInteger(now)||now<0||
+     !Number.isSafeInteger(expires_at))throw Error("invalid release hold");
+  return immediate(db,()=>{
+    const status=releaseStatus(db,deploymentId,now);
+    if(status.open_run)return {held:false,reason:"open_run"};
+    if(status.dispatch_locked)return {held:false,reason:"dispatch_locked"};
+    if(status.draining)return {held:false,reason:"draining"};
+    if(!status.idle)throw Error("release status unavailable");
+    db.prepare("DELETE FROM release_hold WHERE expires_at<=?").run(now);
+    db.prepare("INSERT INTO release_hold(deployment_id,commit_sha,expires_at) VALUES(?,?,?)").run(deploymentId,commit,expires_at);
+    return {held:true,expires_at};
+  });
+}
+
 export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
@@ -47,6 +84,9 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
   const file = lstatSync(path);
   if (!file.isFile() || file.nlink !== 1 || (file.mode & 0o077) !== 0) throw Error("private regular store file required");
   const db = new DatabaseSync(path);
+  const deploymentId=process.env.RAILWAY_DEPLOYMENT_ID;
+  const draining=now=>db.prepare("SELECT 1 FROM release_hold WHERE deployment_id=? AND expires_at>?")
+    .get(deploymentId??null,now)!==undefined;
   chmodSync(path,0o600);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS runs (
@@ -112,6 +152,9 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
+  ) STRICT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS release_hold (
+    deployment_id TEXT PRIMARY KEY, commit_sha TEXT NOT NULL CHECK(length(commit_sha)=40), expires_at INTEGER NOT NULL
   ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS admission_statements (
     statement_id TEXT PRIMARY KEY CHECK(length(statement_id)=32), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -180,11 +223,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
     if(v.id!==receiptId(v.receipt)||JSON.stringify(plan.validation)!==JSON.stringify(v.receipt))throw Error("validation receipt conflict");
     return v;
   };
-  const transaction = fn => {
-    db.exec("BEGIN IMMEDIATE");
-    try { const r=fn(); db.exec("COMMIT"); return r; }
-    catch(e) { db.exec("ROLLBACK"); throw e; }
-  };
+  const transaction = fn => immediate(db,fn);
   const authorize=(token,request,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
        typeof request.runId!=="string"||typeof request.requestId!=="string"||
@@ -331,6 +370,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
       if(!Number.isSafeInteger(ticketId)||ticketId<1||!Number.isSafeInteger(revision)||revision<1||
          typeof owner!=="string"||!/^[0-9a-f]{32}$/.test(owner)||!Number.isSafeInteger(now))throw Error("invalid dispatch lock");
       return transaction(()=>{
+        if(draining(now))return {acquired:false,reason:"draining"};
         const row=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get();
         if(row?.owner===owner)return {acquired:false,reason:"in_flight"};
         if(db.prepare("SELECT 1 AS found FROM runs WHERE state!='stopped'").get())return {acquired:false,reason:"unresolved_run"};
@@ -394,6 +434,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
       const canonical = planRun(claim,plan.repo,now);
       if (canonical.name !== plan.name || canonical.expiresAt !== plan.expiresAt) throw Error("reservation binding mismatch");
       return transaction(()=>{
+        if(draining(now))throw Error("release draining");
         db.prepare("INSERT INTO runs VALUES(?,?,?,?,?,?,?,'reserved',?)")
           .run(plan.name,claim.id,claim.ready_revision,claim.claim_id,plan.repo.name,plan.repo.commit,plan.expiresAt,now);
         if(owner !== undefined)db.prepare("INSERT INTO run_owners VALUES(?,?,?)").run(plan.name,owner.issuer,owner.subject);
@@ -694,6 +735,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
       return db.prepare("SELECT seq,at,kind,data FROM run_events WHERE run_name=? AND seq>? ORDER BY seq LIMIT ?").all(runName,after,limit)
         .map(r=>({seq:r.seq,at:r.at,kind:r.kind,data:JSON.parse(r.data)}));
     },
+    releaseStatus(now=Date.now()) {return releaseStatus(db,deploymentId,now);},
     // The runs the viewer lists, newest first, with what the broker counted for each.
     listRuns(limit=30,viewer) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100 || (viewer !== undefined && !viewerIdentity(viewer)))return [];
