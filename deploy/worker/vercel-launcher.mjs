@@ -1,9 +1,10 @@
 // Trusted controller adapter. Snapshot is prepared and reviewed outside any run.
 import {readFile} from "node:fs/promises";
 import {MAX_SANDBOX_MS} from "./lifecycle.mjs";
+import {RESULT_MAX_BYTES,ENVELOPE_IN_BYTES} from "./envelope.mjs";
 const ORIGIN=/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 const RUN=/^sesh-[0-9a-f]{64}$/;
-const MAX=65536;
+const MAX=RESULT_MAX_BYTES;
 // The worker's stderr is discarded (it could carry a credential), so it says why it failed by its exit
 // code, a fixed secret-free reason. Keep in step with EXIT in deepagents_worker.py. The wrapper adds 11
 // (result over the size limit) and passes the rest through; anything else is "worker_failed".
@@ -33,16 +34,16 @@ async function finish(started,{retries=POLL_RETRIES,backoff=POLL_BACKOFF_MS,wait
  }
 }
 export {finish as waitForWorker};
-export const workerWrapper=String.raw`
+export const workerWrapper=`
 import os, resource, subprocess, sys, tempfile
 from pathlib import Path
 p=Path("symphony-envelope.json")
 data=p.read_bytes()
 p.unlink()
-if len(data)>65536: sys.exit(3)
+if len(data)>${ENVELOPE_IN_BYTES}: sys.exit(3)
 with tempfile.TemporaryFile() as out:
     def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE,(65536,65536))
+        resource.setrlimit(resource.RLIMIT_FSIZE,(${RESULT_MAX_BYTES},${RESULT_MAX_BYTES}))
     r=subprocess.run([sys.executable,"symphony-worker.py"],input=data,stdout=out,stderr=subprocess.DEVNULL,preexec_fn=limit)
     if r.returncode == -25: sys.exit(11)  # SIGXFSZ: the result outgrew the file size limit
     if r.returncode:
@@ -51,8 +52,8 @@ with tempfile.TemporaryFile() as out:
             sys.stdout.write("".join(c for c in out.read(96).decode("ascii", "ignore") if c.isalpha() or c == "_")[:48])
         sys.exit(r.returncode if 2 <= r.returncode <= 10 else 1)
     out.seek(0)
-    result=out.read(65537)
-    if len(result)>65536: sys.exit(11)
+    result=out.read(${RESULT_MAX_BYTES + 1})
+    if len(result)>${RESULT_MAX_BYTES}: sys.exit(11)
     sys.stdout.buffer.write(result)
 `;
 // `broker` is the one origin the worker may reach, from the operator policy (never a constant here).

@@ -108,9 +108,6 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(result["edits"],[{"path":"a.py","old":"answer = 1","new":"answer = 2"}])
         self.assertGreaterEqual(len(seen),3)
 
-if __name__=="__main__":
-    unittest.main()
-
     def _scripted(self, steps, files=("a.py",), source="answer = 1\n"):
         """Run the real agent against a scripted model: steps are (tool, args) pairs, then a final plain reply."""
         token = "c"*64
@@ -146,11 +143,16 @@ if __name__=="__main__":
     def test_a_run_that_hit_the_patch_budget_fails_instead_of_returning_a_partial_proposal(self):
         from deepagents_worker import ToolError, exit_code, EXIT
         big = "x" * 16000
-        source = "".join("L%d\n" % i for i in range(40))
-        steps = [("propose_edit", {"path": "a.py", "old": "L%d\n" % i, "new": big + "\n"}) for i in range(6)]
+        source = "".join("L%d\n" % i for i in range(100))
+        # 70 edits of 16,000 bytes each is over the 1,000,000 byte result budget, so the run must end as a budget stop
+        steps = [("propose_edit", {"path": "a.py", "old": "L%d\n" % i, "new": big + "\n"}) for i in range(70)]
         cfg, token, broker, seen = self._scripted(steps, source=source)
         with self.assertRaises(ToolError) as caught:
             run(cfg, token, transport=httpx.MockTransport(broker))
         self.assertIn("patch budget", str(caught.exception))
         self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
         self.assertTrue(any(r.startswith("Refused: patch budget exhausted (") for r in seen["replies"]))
+
+
+if __name__=="__main__":
+    unittest.main()

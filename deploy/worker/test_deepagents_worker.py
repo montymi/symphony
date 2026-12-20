@@ -148,7 +148,7 @@ class ProposalTest(unittest.TestCase):
 
     def test_a_reply_can_hold_an_edit_and_the_result_fits_the_sandbox_wrapper(self):
         self.assertGreaterEqual(MAX_OUTPUT_TOKENS, 8192)
-        self.assertLess(RESULT_BUDGET, 65536)            # the wrapper refuses anything over 64 KiB
+        self.assertLessEqual(RESULT_BUDGET, 1048576)     # the wrapper refuses anything over RESULT_MAX_BYTES (1 MiB, envelope.mjs)
 
     def test_a_marathon_run_has_the_time_and_steps_it_needs(self):
         self.assertLess(MODEL_TIMEOUT_SECONDS, 295)      # the broker proxy waits 295 s; the worker gives up first
@@ -156,8 +156,11 @@ class ProposalTest(unittest.TestCase):
         self.assertGreaterEqual(RECURSION_LIMIT, 200)    # each call is a model step and a tool step
 
     def test_budget_errors_map_to_their_own_exit_code(self):
+        p = Proposal([], ["n%d.py" % i for i in range(5)])
+        for i in range(3):
+            p.new_file("n%d.py" % i, "q" * MAX_NEW_FILE)     # 3 x 256 KiB fits the 1,000,000 byte budget
         with self.assertRaises(ToolError) as caught:
-            self.p.new_file("n.py", "q" * MAX_NEW_FILE)      # over the result budget on its own
+            p.new_file("n3.py", "q" * MAX_NEW_FILE)          # the fourth does not
         self.assertEqual(exit_code(caught.exception), EXIT["patch_budget"])
 
 class GuardTest(unittest.TestCase):
@@ -227,8 +230,10 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(g.refused, 0)
 
     def test_a_budget_refusal_is_a_reply_too_so_the_agent_can_finish_what_it_has(self):
-        p = Proposal(["a.py"], ["n.py"])
-        reply = Guard().call(lambda: p.new_file("n.py", "q" * 65536))
+        p = Proposal(["a.py"], ["n%d.py" % i for i in range(5)])
+        for i in range(3):
+            p.new_file("n%d.py" % i, "q" * MAX_NEW_FILE)
+        reply = Guard().call(lambda: p.new_file("n3.py", "q" * MAX_NEW_FILE))
         self.assertIn("patch budget", reply)
 
 if __name__ == "__main__":
