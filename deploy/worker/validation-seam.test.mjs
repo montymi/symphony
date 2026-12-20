@@ -22,7 +22,7 @@ function fakeSandbox(over={}){
  const result=(cmd,a,cwd)=>{
   const override=over.resultAt?over.resultAt(cmd,a,cwd):over.result?.(cmd,a);if(override)return override;
   let text="";
-  if(cmd==="git"&&a[0]==="rev-parse")text=a[1]==="HEAD"?head:tree;
+  if(cmd==="git"&&a[0]==="rev-parse")text=a[1]==="--show-toplevel"?cwd:a[1]==="HEAD"?head:tree;
   if(cmd==="git"&&a[0]==="write-tree")text=args.plan.tree;
   if(cmd==="env")text=args.plan.head;
   if(cmd==="git"&&a[0]==="checkout"){head=a.at(-1);tree=args.plan.tree;}
@@ -270,4 +270,24 @@ test("create timeout refuses even if the SDK ignores abort and the late VM is st
  resolve({stop:async()=>{stopped++;}});
  await new Promise(setImmediate);
  assert.equal(stopped,1);
+});
+
+test("the smoke refuses a parent repository and preserves provider errors during clone discovery",async()=>{
+ for(const status of [null,503]){
+  const sb=fakeSandbox({result:()=>{
+   if(status)throw Object.assign(Error("private"),{status});
+   return {exitCode:0,stdout:async()=>"/vercel"};
+  }});
+  const r=await validatorPreflight({env:good,repo:args.repo,loadSandbox:sb.load});
+  assert.deepEqual([r.stage,r.category,r.providerStatus,r.cleanup],["verify_root",status?"provider_outage":"test_failed",status,"stopped"]);
+ }
+});
+
+test("changing the environment after startup cannot redirect preflight to a different project",async()=>{
+ const env={...good},sb=fakeSandbox();
+ const seam=createValidationSeam({env,loadSandbox:sb.load,log:()=>{}});
+ env.SYMPHONY_VALIDATION_VERCEL_PROJECT_ID="other";
+ const r=await seam.preflight(args.repo);
+ assert.equal(r.passed,true);
+ assert.equal(sb.log.created.projectId,good.SYMPHONY_VALIDATION_VERCEL_PROJECT_ID);
 });

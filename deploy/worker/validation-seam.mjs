@@ -77,9 +77,14 @@ function sandboxOptions(c,profile,repo,timeout){
   persistent:false,timeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}};
 }
 
-async function cloneRoot(vm,repo,ms){
+async function cloneRoot(vm,repo,ms,strict=false){
  for(const cwd of [`/vercel/${repo.name.split("/")[1]}`,"/vercel/sandbox"]){
-  try{await run(vm,{cmd:"git",args:["rev-parse","--show-toplevel"],cwd},ms);return cwd;}catch{}
+  try{
+   const root=await run(vm,{cmd:"git",args:["rev-parse","--show-toplevel"],cwd},ms);
+   if(!strict||root.trim()===cwd)return cwd;
+  }catch(error){
+   if(strict&&error?.code!=="validation_check_failed")throw error;
+  }
  }
 }
 
@@ -123,7 +128,7 @@ export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,
    throw e;
   }
   receipt.stage="verify_root";
-  const cwd=await bounded(cloneRoot(vm,repo,5000),12000);
+  const cwd=await bounded(cloneRoot(vm,repo,5000,true),12000);
   if(!cwd)throw refused("missing_checkout");
   const git=args=>bounded(run(vm,{cmd:"git",args,cwd},5000),6000);
   receipt.stage="verify_head";
@@ -155,7 +160,10 @@ export async function validatorPreflight({env,repo,loadSandbox:load=loadSandbox,
  return Object.freeze(receipt);
 }
 export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.now,log=console.log}){
+ // Pin preflight to the same configuration snapshot as candidate validation.
  const c=parseValidation(env);
+ const keys=[...VALIDATION_ENV_KEYS,"SYMPHONY_RUNTIME_MAX_SANDBOX_MS","RAILWAY_GIT_COMMIT_SHA","RAILWAY_ENVIRONMENT_NAME"];
+ env=Object.freeze(Object.fromEntries(keys.map(key=>[key,env[key]])));
  return Object.freeze({configured:true,
   async preflight(repo){
    const receipt=await validatorPreflight({env,repo,loadSandbox:load,now});
