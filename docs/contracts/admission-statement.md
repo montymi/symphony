@@ -53,7 +53,7 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
 | `base_commit` | exact 40 hex commit SHA |
 | `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, with optional `readMode:"repository"`: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
 | `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` (plus `readMode:"repository"` as the final key only when explicitly approved), computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
-| `service` | `{id:"symphony", styx_subject:"404153149151043513", grants:["sesh.claim@1","sesh.submit@1","sesh.tickets@1"]}`, grants exactly this sorted list |
+| `service` | `{id:"symphony", styx_subject:"404153149151043513", grants:["sesh.claim@1","sesh.release@1","sesh.submit@1","sesh.tickets@1"]}`, grants exactly this sorted list (`sesh.release@1` was added 2026-12-20, with its catalog pin, law line and policy digest `53adc8b0e8f8`; see claim-release.md) |
 | `user_authorized` | `true` only if the initiating user is entitled to Sesh and `montymi/sesh` now |
 | `service_authorized` | `true` only if Symphony's grants cover this exact repo, commit and file scope now |
 | `ariadne` | decision object, below |

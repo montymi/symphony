@@ -1,7 +1,9 @@
 # Claim release: giving a claim back
 
-Status: accepted after security review (2026-12-17). Nothing here is implemented yet; this is the contract the Sesh and
-Symphony changes are built and reviewed against. The review's changes are folded in: an enumerated reason list, the
+Status: accepted after security review (2026-12-17); implemented and rolled out 2026-12-20 (Sesh PR 92 `c58d28d`, the
+catalog re-pin, law version 10, Symphony's service grant, and the matching operator policy on both sides, digest
+`53adc8b0e8f8`). No failed run has given a claim back in production yet. This is the contract the Sesh and Symphony
+changes were built and reviewed against. The review's changes are folded in: an enumerated reason list, the
 expired-lease and race rules, idempotent retry, the "fences, does not stop" statement, the durable record, and the
 exact-grant-set rollout order.
 
