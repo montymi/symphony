@@ -3,6 +3,7 @@
 import {createHash,randomBytes,createCipheriv,createDecipheriv} from "node:crypto";
 import {blobId,treeId,commitId} from "./git-objects.mjs";
 import {checkScopePaths,fileScopeHash} from "./scope-policy.mjs";
+import {currentBinding,previousRun,matchingPrior} from "./resume-binding.mjs";
 const sha=value=>createHash("sha256").update(value).digest("hex");
 const hex=(v,n)=>typeof v==="string"&&v.length===n&&/^[0-9a-f]+$/.test(v);
 const integer=v=>Number.isSafeInteger(v)&&v>=0;
@@ -85,6 +86,9 @@ export function createCandidateCheckpoints(db,key){
  CREATE TABLE IF NOT EXISTS candidate_checkpoint_fences (
   run_name TEXT PRIMARY KEY REFERENCES runs(name), at INTEGER NOT NULL,
   operations_hash TEXT NOT NULL, model_calls_hash TEXT NOT NULL, model_identities_hash TEXT NOT NULL
+ ) STRICT;
+ CREATE TABLE IF NOT EXISTS candidate_checkpoint_reuses (
+  run_name TEXT PRIMARY KEY REFERENCES runs(name), source_run TEXT NOT NULL REFERENCES runs(name), source_id TEXT NOT NULL
  ) STRICT;`);
  const prune=now=>{
   db.prepare("DELETE FROM candidate_checkpoints WHERE expires_at<=?").run(now);
@@ -110,7 +114,7 @@ export function createCandidateCheckpoints(db,key){
  // Controller storage diagnostic only. There is deliberately no public or
  // worker integration of this reader; the caller supplies an independently
  // verified exact admission binding, not a checkpoint-supplied grant.
- function read(run,id,binding,now){
+ function read(run,id,binding,now,historical=false){
   try{
    if(!key||!integer(now)||!hex(id,64))fail();
    const saved=row(run);
@@ -119,7 +123,7 @@ export function createCandidateCheckpoints(db,key){
    const bytes=unseal(key,run,"manifest",id,saved.envelope,MAX_MANIFEST);
    const m=JSON.parse(bytes.toString("utf8"));
    if(m.version!==1||m.kind!=="candidate-only"||m.run!==run||m.checkpointAt!==saved.created_at||!binding||
-      !integer(binding.expiresAt)||binding.expiresAt<=now||
+      !integer(binding.expiresAt)||(!historical&&binding.expiresAt<=now)||
       m.repo!==binding.repo||m.ticketId!==binding.ticketId||m.revision!==binding.revision||
       m.textHash!==binding.textHash||m.base!==binding.base||m.scopeHash!==binding.scopeHash||
       m.admissionDigest!==binding.admissionDigest||m.claimId!==binding.claimId||m.claimExpiresAt!==binding.expiresAt||
@@ -188,5 +192,39 @@ export function createCandidateCheckpoints(db,key){
   for(const [blob,bytes] of content)db.prepare("INSERT INTO candidate_checkpoint_blobs VALUES(?,?,?)").run(runName,blob,seal(key,runName,"blob",blob,bytes));
   return id;
  }
- return Object.freeze({capture,read,prune,fence});
+ // A new admission can read a retained historical candidate; the old claim
+ // is never renewed, and the old candidate's validation receipt is never reused.
+ function restore(name,scope,now){
+  if(!key)return undefined;
+  const current=currentBinding(db,name,scope,now,["reserved"]);
+  if(!current)return undefined;
+  const prior=previousRun(db,current);
+  if(!prior||prior.run.commit_sha!==current.run.commit_sha)return undefined;
+  // A candidate known to fail its checks needs repair, rather than repeatedly
+  // running precisely the same candidate. A missing/preflight receipt can retry.
+  const check=db.prepare("SELECT receipt FROM validation_receipts WHERE run_name=?").get(prior.run.name);
+  if(check){
+   try{if(JSON.parse(check.receipt).checks.some(c=>c.on==="candidate"&&!["passed","not_run"].includes(c.outcome)))return undefined;}
+   catch{return undefined;}
+  }
+  const link=db.prepare("SELECT * FROM candidate_checkpoint_reuses WHERE run_name=?").get(prior.run.name);
+  const source=link?matchingPrior(db,current,link.source_run):prior;
+  if(!source||source.run.commit_sha!==current.run.commit_sha)return undefined;
+  const saved=row(source.run.name);
+  if(!saved||saved.expires_at<=now||(link&&saved.id!==link.source_id))return undefined;
+  let restored;
+  try{
+   restored=read(source.run.name,saved.id,{repo:source.run.repo,ticketId:source.run.ticket_id,revision:source.run.revision,
+    textHash:source.pre.text_hash,base:source.run.commit_sha,scopeHash:source.scopeHash,admissionDigest:source.pre.admission_digest,
+    claimId:source.run.claim_id,expiresAt:source.run.expires_at},now,true);
+  }catch{return undefined;}
+  const paths=new Set([...scope.files,...scope.newFiles]);
+  if(Object.keys(restored.replacements).some(p=>!paths.has(p)))return undefined;
+  db.prepare("INSERT INTO candidate_checkpoint_reuses VALUES(?,?,?)").run(name,source.run.name,saved.id);
+  // No sandbox is created. This CAS is the only direct reserved -> stopped
+  // transition, gated by a verified historical candidate and current admission.
+  if(db.prepare("UPDATE runs SET state='stopped',updated_at=? WHERE name=? AND state='reserved'").run(now,name).changes!==1)fail();
+  return {sourceRun:source.run.name,id:saved.id,tree:restored.manifest.tree,baseTree:restored.manifest.baseTree,replacements:restored.replacements};
+ }
+ return Object.freeze({capture,read:(run,id,binding,now)=>read(run,id,binding,now),prune,fence,restore});
 }

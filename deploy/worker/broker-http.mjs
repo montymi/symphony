@@ -57,6 +57,13 @@ export function brokerHandler({store,readFile,infer,ui}){
           catch(e){if(e?.code==="call_conflict")return send(res,409,{error:"call_conflict"});throw e;}
         }
       }
+      // Run-scoped proposal operations use the existing authenticated ingress,
+      // but never enter the inference/repository-provider dispatch path.
+      if(!match&&["proposal.save","proposal.resume"].includes(request?.kind)){
+        const result=store.proposalOperation(auth.slice(7),request);
+        if(request.kind==="proposal.save"&&!result.replayed)try{store.recordTrace?.(request.runId,"proposal.saved",{seq:result.seq,head:result.head});}catch{}
+        return send(res,200,result);
+      }
       const op=store.authorizeBroker(auth.slice(7),request);
       const run=op.runId??request.runId;
       const call=match?tracer.request(run,{model:request.model,maxTokens:request.maxOutputTokens,chat:request.chat}):0;

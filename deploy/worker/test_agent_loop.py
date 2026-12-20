@@ -177,5 +177,47 @@ class AgentLoopTest(unittest.TestCase):
         self.assertTrue(any(r.startswith("No matches in the 0 files") for r in replies), replies)
 
 
+    def test_resumed_proposal_is_streamed_with_stable_sequence_after_lost_ack(self):
+        cfg, token, fallback, seen = self._scripted(
+            [("propose_edit", {"path": "a.py", "old": "answer = 2", "new": "answer = 3"})])
+        cfg["proposalJournal"] = True
+        saves = []
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                if body["kind"] == "proposal.resume":
+                    return httpx.Response(200, json={"seq": 0, "head": "a"*64, "parent": "sesh-"+"d"*64, "dropped": 0,
+                        "state": {"edits": [{"path": "a.py", "old": "answer = 1", "new": "answer = 2"}], "newFiles": {}}})
+                if body["kind"] == "proposal.save":
+                    saves.append(body)
+                    if len(saves) == 1:
+                        return httpx.Response(502, json={"error": "lost acknowledgement"})
+                    return httpx.Response(200, json={"seq": 1, "head": "b"*64, "replayed": True})
+            else:
+                if seen["infer"] == 0:
+                    self.assertTrue(any(m["role"] == "tool" and "answer = 2" in m["content"] for m in body["messages"]))
+            return fallback(req)
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(saves[0], saves[1])
+        self.assertEqual(saves[0]["proposal"], {"kind": "edit", "path": "a.py", "old": "answer = 2", "new": "answer = 3"})
+        self.assertEqual(result["journal"], {"seq": 1, "head": "b"*64})
+        self.assertNotIn("edits", result)
+
+    def test_refused_journal_acknowledgement_never_returns_a_completion(self):
+        cfg, token, fallback, seen = self._scripted(
+            [("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        cfg["proposalJournal"] = True
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                if body["kind"] == "proposal.resume":
+                    return httpx.Response(200, json={"seq": 0, "head": "a"*64, "parent": None, "dropped": 0,
+                        "state": {"edits": [], "newFiles": {}}})
+                if body["kind"] == "proposal.save":
+                    return httpx.Response(403, json={"error": "refused"})
+            return fallback(req)
+        with self.assertRaises(Exception):
+            run(cfg, token, transport=httpx.MockTransport(broker))
+
 if __name__=="__main__":
     unittest.main()

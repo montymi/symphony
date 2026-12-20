@@ -146,6 +146,9 @@ class PlaybackTest(unittest.TestCase):
         expect(feed.locator(".ev").first).to_have_attribute("data-seq", "7")
         expect(inspector).to_be_hidden()
 
+        events.append(event(8, now + 25000, "checkpoint.reused", {"sourceRun": "previous-run", "id": "a" * 64}))
+        expect(feed.locator('[data-seq="8"]')).to_contain_text("fresh validation required", timeout=8000)
+
         # Opening a different run clears the old cursor/timers and disables seeking.
         page.locator('[data-name="old-run"]').click()
         expect(status).to_have_text("Waiting for events")

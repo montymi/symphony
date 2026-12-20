@@ -3,6 +3,7 @@
 // local filesystem, never inside a worker or on a shared network filesystem.
 import { DatabaseSync } from "node:sqlite";
 import {createCandidateCheckpoints, checkpointKey} from "./candidate-checkpoints.mjs";
+import {createProposalJournal} from "./proposal-journal.mjs";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -75,7 +76,7 @@ export function holdRelease(db,{deploymentId,commit},now=Date.now()) {
   });
 }
 
-export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateCheckpointKey} = {}) {
+export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateCheckpointKey, resumeProposals=true} = {}) {
   const key=checkpointKey(candidateCheckpointKey);
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
@@ -226,8 +227,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     return v;
   };
   const transaction = fn => immediate(db,fn);
-  const checkpoints=createCandidateCheckpoints(db,key);
-  transaction(()=>checkpoints.prune(Date.now()));
+  const checkpoints=createCandidateCheckpoints(db,key),proposals=createProposalJournal(db,key);
+  transaction(()=>{checkpoints.prune(Date.now());proposals.prune(Date.now());});
   const authorize=(token,request,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
        typeof request.runId!=="string"||typeof request.requestId!=="string"||
@@ -472,6 +473,24 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         if(!run||run.state!=="stopped"||now>=run.expires_at-30000||now<run.updated_at||!Number.isSafeInteger(now))throw Error("delivery denied");
         db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
       });
+    },
+    restoreCandidate(name,scope,now=Date.now()) {
+      if(!key||!resumeProposals)return undefined;
+      return transaction(()=>checkpoints.restore(name,scope,now));
+    },
+    previousProposal(name,scope,now=Date.now()) {
+      if(!key||!resumeProposals)return undefined;
+      return transaction(()=>proposals.previous(name,scope,now));
+    },
+    startProposalJournal(name,scope,seed,now=Date.now()) {
+      if(!key)return false;
+      return transaction(()=>proposals.start(name,scope,seed,now));
+    },
+    proposalOperation(token,request,now=Date.now()) {
+      return transaction(()=>{const {run}=modelGrant(token,request.runId,now);return proposals.active(run,request,now);});
+    },
+    finishProposalJournal(name,marker,now=Date.now()) {
+      return transaction(()=>proposals.finish(name,marker,now));
     },
     // Optional candidate preservation; no read/replay API, and never a validation receipt.
     saveCandidateCheckpoint(name,plan,replacements,now=Date.now()) {
