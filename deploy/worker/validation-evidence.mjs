@@ -11,7 +11,18 @@ const outcomes=["passed","failed","timeout","output_limit","error","not_run"];
 export function validationEvidence(store,run){
  try{
   const record=store.getValidationReceipt?.(run.name);
-  if(!record)return {status:"unrecorded"};
+  return record?project(record,run):{status:"unrecorded"};
+ }catch{return {status:"unavailable"};}
+}
+// The receipts of the checks the agent asked for while the run was live, oldest first. Each is held to the same rules as the
+// final one; a damaged round shows as unavailable without hiding the others.
+export function validationRounds(store,run){
+ try{
+  return (store.validationRounds?.(run.name)??[]).slice(0,10).map(r=>({round:r.round,at:r.at,...project({id:r.id,receipt:r.receipt},run)}));
+ }catch{return [];}
+}
+function project(record,run){
+ try{
   const {id,receipt:r}=record;
   if(!keys(r,"version,run,repo,ticketId,revision,base,baseTree,tree,head,configHash,startedAt,finishedAt,cleanup,checks")||
      r.version!==1||r.run!==run.name||r.repo!==run.repo||r.ticketId!==run.ticket_id||r.revision!==run.revision||r.base!==run.commit_sha||

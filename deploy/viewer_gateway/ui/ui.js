@@ -363,6 +363,38 @@
     const box = el("section", "qa-box"); box.id = "quality"; box.setAttribute("aria-label", "Quality assurance and code review");
     return box;
   }
+  function checkTable(v) {
+    const wrap = el("div", "table-wrap"), table = el("table", "calls qa-checks"), header = el("tr");
+    for (const h of ["Check", "Target", "Result", "Time"]) header.append(el("th", "", h));
+    table.append(header);
+    for (const c of v.checks) {
+      const row = el("tr");
+      row.append(el("td", "", c.name), el("td", "", c.on === "base" ? "Baseline" : "Candidate"),
+        el("td", "qa-" + (c.outcome === "passed" ? "pass" : c.outcome === "not_run" ? "unknown" : "fail"),
+          ({passed: "Passed", failed: "Failed", timeout: "Timed out", output_limit: "Output limit", error: "Error", not_run: "Not run"})[c.outcome] || "Unknown"),
+        el("td", "", c.outcome === "not_run" ? "—" : span(c.durationMs)));
+      table.append(row);
+    }
+    wrap.append(table);
+    return wrap;
+  }
+  // The checks the agent asked for during the run, one receipt per round, each describing only the candidate it ran on.
+  function roundsSection(rounds) {
+    const sec = el("div", "qa-sub");
+    sec.append(el("h4", "", "Checks run during the run"),
+      el("p", "qa-muted", "Each round validated the agent's edits as they stood, in the trusted check sandbox. A round describes that candidate only, not the final one."));
+    rounds.forEach((rd, i) => {
+      const bad = Array.isArray(rd.checks) ? rd.checks.find(c => !["passed", "not_run"].includes(c.outcome)) : undefined;
+      const word = {passed: "passed", failed: "failed", incomplete: "incomplete"}[rd.status] || "unavailable";
+      const details = el("details", "qa-round"); details.open = i === rounds.length - 1;
+      details.append(el("summary", "", "Round " + rd.round + " · " + word + (bad ? " · " + bad.name + " on the " + (bad.on === "base" ? "baseline" : "candidate") : "") +
+        (Number.isSafeInteger(rd.at) ? " · " + new Date(rd.at).toISOString() : "")));
+      if (Array.isArray(rd.checks)) details.append(checkTable(rd));
+      if (rd.head) { const line = el("div", "qa-hash"); line.append(el("span", "", "Candidate commit"), el("code", "", rd.head)); details.append(line); }
+      sec.append(details);
+    });
+    return sec;
+  }
   function drawQuality() {
     const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
     const status = {passed: ["good", "Recorded checks passed"], failed: ["bad", "Recorded checks failed"],
@@ -372,18 +404,7 @@
     const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
     const content = [head, note];
     if (["passed", "failed", "incomplete"].includes(v.status) && Array.isArray(v.checks)) {
-      const wrap = el("div", "table-wrap"), table = el("table", "calls qa-checks"), header = el("tr");
-      for (const h of ["Check", "Target", "Result", "Time"]) header.append(el("th", "", h));
-      table.append(header);
-      for (const c of v.checks) {
-        const row = el("tr");
-        row.append(el("td", "", c.name), el("td", "", c.on === "base" ? "Baseline" : "Candidate"),
-          el("td", "qa-" + (c.outcome === "passed" ? "pass" : c.outcome === "not_run" ? "unknown" : "fail"),
-            ({passed: "Passed", failed: "Failed", timeout: "Timed out", output_limit: "Output limit", error: "Error", not_run: "Not run"})[c.outcome] || "Unknown"),
-          el("td", "", c.outcome === "not_run" ? "—" : span(c.durationMs)));
-        table.append(row);
-      }
-      wrap.append(table); content.push(wrap);
+      content.push(checkTable(v));
       if (v.cleanup !== "stopped") content.push(el("p", "qa-fail", "Validation environment cleanup unconfirmed."));
       const details = el("details", "qa-binding"); details.open = box.querySelector(".qa-binding")?.open ?? false; details.append(el("summary", "", "Receipt and exact Git objects"));
       for (const [label, value] of [["Receipt", v.id], ["Base commit", v.base], ["Base tree", v.baseTree], ["Candidate commit", v.head], ["Candidate tree", v.tree], ["Check configuration", v.configHash]]) {
@@ -397,8 +418,11 @@
       const code = od?.code ?? row.outcome_code, detail = od?.detail ?? row.outcome_detail;
       if (code === "validation_check_failed" && /^verify_/.test(detail || ""))
         content.push(el("p", "qa-fail", "Blocked before checks: validator could not verify the pinned baseline (" + detail + ")."));
-      else content.push(el("p", "qa-muted", "No independently recorded check results are available. Test execution and outcomes are unverified."));
+      else content.push(el("p", "qa-muted", Array.isArray(meta.rounds) && meta.rounds.length
+        ? "No final validation receipt is recorded for this run. The rounds below ran while it was live."
+        : "No independently recorded check results are available. Test execution and outcomes are unverified."));
     }
+    if (Array.isArray(meta.rounds) && meta.rounds.length) content.push(roundsSection(meta.rounds));
     const proposed = new Set();
     for (const event of trace) {
       if (event.kind !== "model.response") continue;
