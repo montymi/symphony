@@ -586,7 +586,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
           const t=plan.target;
           if(!parent||!t||t.run!==parent.run||t.head!==parent.head||parent.body!==t.priorBody||
             t.contract!==evidence.contract||t.branch!==parent.branch||parent.repo!==run.repo||
-            parent.base!==plan.base||t.head!==evidence.target.head||t.number!==evidence.target.number||
+            (t.base??plan.base)!==parent.base||(plan.base!==parent.base&&plan.commit.parents[1]!==plan.base)||t.head!==evidence.target.head||t.number!==evidence.target.number||
             !db.prepare("SELECT 1 FROM delivery_links WHERE run_name=? AND state='submitted' AND pr=?")
              .get(t.run,"https://github.com/"+plan.repo+"/pull/"+t.number))throw Error("delivery lineage denied");
         }

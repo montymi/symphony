@@ -2,7 +2,8 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {githubWriter} from "./github-writer.mjs";
-import {gitMock,commit,memoryJournal} from "./test-support/github.mjs";
+import {gitMock,commit,memoryJournal,blob} from "./test-support/github.mjs";
+import {blobId,treeId} from "./git-objects.mjs";
 import {validatedWrite,passingReceipt} from "./test-support/validation.mjs";
 async function setup(){
  const git=gitMock(),repo={name:"montymi/sesh",commit};
@@ -93,6 +94,38 @@ test("real Git accepts the exact child but atomically refuses an intervening rew
  assert.equal(git(["rev-parse",ref]),prev);
 });
 
+test("real Git accepts a child with two parents, the draft's head first, and keeps the history sound",async t=>{
+ const cwd=mkdtempSync(join(tmpdir(),"symphony-ref-"));
+ t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+ const git=(args,input)=>{
+  const p=spawnSync("git",args,{cwd,input,encoding:"utf8"});
+  assert.equal(p.status,0,p.stderr);return p.stdout.trim();
+ };
+ git(["init","--bare","--quiet"]);
+ const tree=git(["mktree"],"");
+ const who=["-c","user.name=bot","-c","user.email=bot@example.test"];
+ const base=git([...who,"commit-tree",tree],"base\n");
+ const person={name:"bot",email:"bot@example.test",date:"2026-12-20T12:00:00Z"};
+ const make=(parents,message)=>({tree,parents,author:person,committer:person,message});
+ const write=c=>git(["hash-object","-w","-t","commit","--stdin"],commitBytes(c));
+ const old=write(make([base],"draft\n"));                 // the PR's current head, built on `base`
+ const upstream=git([...who,"commit-tree",tree,"-p",base],"main moved on\n");
+ const child=make([old,upstream],"refinement\n");
+ const branch="montymi/sesh/30/edit",ref="refs/heads/"+branch;
+ const plan={repo:"montymi/sesh",branch,baseName:"main",target:{head:old},commit:child,head:write(child)};
+ assert.equal(plan.head,commitId(child));
+ const send=async(url,opts)=>new Response(git(["receive-pack","--stateless-rpc","."],opts.body));
+ git(["update-ref",ref,old]);
+ await advanceRef(plan,"test",send);
+ assert.equal(git(["rev-parse",ref]),plan.head);
+ assert.equal(git(["rev-parse",plan.head+"^1"]),old,"the draft's head is the first parent");
+ assert.equal(git(["rev-parse",plan.head+"^2"]),upstream);
+ git(["fsck","--strict","--no-dangling"]);
+ // and it is still an atomic compare-and-set on the old head
+ git(["update-ref",ref,base]);
+ await advanceRef(plan,"test",send);
+ assert.equal(git(["rev-parse",ref]),base);
+});
 const MOVED="e".repeat(40);
 const ahead=(files,extra={})=>(from,to)=>from===commit&&to===MOVED?{status:"ahead",behind_by:0,total_commits:1,files,...extra}:undefined;
 const named=names=>names.map(filename=>({filename}));
@@ -134,4 +167,58 @@ test("a new PR, unlike a refinement, still requires main exactly where its tree 
  const {target,...fresh}=child;
  await assert.rejects(adapter.prepare(fresh),e=>e.code==="delivery_base_changed");
  assert.ok(git.calls.slice(before).every(c=>!c.path.startsWith("/compare/")),"no comparison is even asked for");
+});
+
+// Sesh main moved on to a new commit that adds a file nobody here may write.
+const NEXT="9".repeat(40);
+function moveBase(git,files=[{filename:"authkit.py"}],status="ahead"){
+ const kit=blobId("k=1\n");
+ const entries=[{path:"a.py",mode:"100644",type:"blob",sha:blob},{path:"authkit.py",mode:"100644",type:"blob",sha:kit}];
+ git.blobs.set(kit,"k=1\n");git.trees.set(treeId(entries),structuredClone(entries));
+ git.commits.set(NEXT,{sha:NEXT,tree:{sha:treeId(entries)}});
+ git.refs.set("main",NEXT);
+ git.compare=(from,to)=>from===commit&&to===NEXT?{status,behind_by:status==="ahead"?0:1,total_commits:1,files}:undefined;
+ return {name:"montymi/sesh",commit:NEXT};
+}
+test("a refinement signed on a newer main is one commit with two parents: the draft's head and the new base",async()=>{
+ const {adapter,p,child,url,git}=await setup();
+ const repo=moveBase(git),target={...child.target,base:commit};
+ const next={...child,repo,target};
+ // the parent's proposal replays here to the draft's own file; the files that differ by design are not compared
+ await adapter.verifyParent(target,repo,{"a.py":"x=2\n"});
+ const prepared=await adapter.prepare(next);
+ assert.equal(prepared.base,NEXT);
+ assert.deepEqual(prepared.commit.parents,[p.head,NEXT]);
+ assert.notEqual(prepared.baseTree,p.baseTree);
+ assert.equal(await validatedWrite(adapter,next),url);
+ assert.equal(git.prs.length,1);assert.equal(git.prs[0].head.sha,prepared.head);
+ assert.deepEqual(git.commits.get(prepared.head).parents.map(x=>x.sha),[p.head,NEXT]);
+ assert.ok(git.prs[0].body.includes(p.body));
+ assert.equal(await adapter.recover(next.journal.plan,next.journal),url);
+ assert.equal(git.calls.filter(c=>c.method==="POST"&&c.path==="/git/refs").length,1,"the branch was advanced by the exact push, not recreated");
+});
+test("a draft built on an older base is refused unless its files replay exactly and the signed files are untouched",async()=>{
+ const cases={
+  "the replayed proposal differs from the draft's file":[()=>moveBase(gitOf.git),{"a.py":"x=9\n"},"delivery_parent_mismatch"],
+  "a signed file changed on main":[()=>moveBase(gitOf.git,[{filename:"a.py"}]),{"a.py":"x=2\n"},"delivery_base_changed"],
+  "the draft's base is not in main's history":[()=>moveBase(gitOf.git,[{filename:"x.py"}],"diverged"),{"a.py":"x=2\n"},"delivery_base_changed"]
+ };
+ let gitOf;
+ for(const [why,[move,replacements,code]] of Object.entries(cases)){
+  const {adapter,child,git}=await setup();gitOf={git};
+  const repo=move(),target={...child.target,base:commit};
+  await assert.rejects(adapter.verifyParent(target,repo,replacements),e=>e.code===code,why);
+ }
+});
+test("a two-parent plan must have exactly the draft's head and the signed base as its parents",async()=>{
+ const {adapter,p,child,git}=await setup();
+ const repo=moveBase(git),target={...child.target,base:commit};
+ const prepared=await adapter.prepare({...child,repo,target});
+ const {commitId}=await import("./git-objects.mjs");
+ for(const parents of [[p.head],[NEXT,p.head],[p.head,commit]]){
+  const tampered={...prepared,commit:{...prepared.commit,parents}};
+  tampered.head=commitId(tampered.commit);
+  await assert.rejects(adapter({...child,repo,target,prepared:tampered,validation:passingReceipt(tampered)}),e=>e.code==="delivery_plan_invalid");
+ }
+ assert.throws(()=>commitId({...prepared.commit,parents:[p.head,NEXT,commit]}),/invalid Git commit/,"three parents cannot even be written");
 });

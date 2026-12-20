@@ -10,7 +10,8 @@ import {openRunStore} from "./run-store.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {digest} from "./contract.mjs";
-import {gitMock,commit} from "./test-support/github.mjs";
+import {gitMock,commit,blob} from "./test-support/github.mjs";
+import {blobId,treeId} from "./git-objects.mjs";
 import {passingReceipt} from "./test-support/validation.mjs";
 import {qualityEvidence} from "./quality-review.mjs";
 import {validationEvidence} from "./validation-evidence.mjs";
@@ -437,4 +438,47 @@ test("when the first suite matches, the worker sees the missing behavior and the
   assert.throws(()=>save(fix),/contract phase/);
   throw Error("test finished");
  },child.description+"\nB8 | a.py | test_a.py | Given padding When saving Then preserve it"),/test finished/);
+});
+
+test("a child signed on a newer main replays the parent's files, delivers a two-parent commit and keeps its lineage",async t=>{
+ const {args,original,git,head}=await fixture(t);
+ // Sesh main moves on to a commit that adds a file this contract never mentions
+ const NEXT="9".repeat(40),kit=blobId("k=1\n");
+ const entries=[{path:"a.py",mode:"100644",type:"blob",sha:blob},{path:"authkit.py",mode:"100644",type:"blob",sha:kit}];
+ git.blobs.set(kit,"k=1\n");git.trees.set(treeId(entries),structuredClone(entries));
+ git.commits.set(NEXT,{sha:NEXT,tree:{sha:treeId(entries)}});git.refs.set("main",NEXT);
+ git.compare=(from,to)=>from===commit&&to===NEXT?{status:"ahead",behind_by:0,total_commits:1,files:[{filename:"authkit.py"}]}:undefined;
+ const next={...graph,commit:NEXT,results:{...graph.results,repos:{rows:[{repo:"sesh",as_of:NEXT}]}}};
+ args.repo={name:"montymi/sesh",commit:NEXT};
+ const admit=args.admit;
+ args.admit=async(b,r,sc)=>({...await admit(b,r,sc),ariadne:{status:"available",serviceAuthorized:true,userRepoVisible:true,snapshot:"s1",asOf:NEXT,
+  queries:Object.keys(next.results),context:JSON.stringify(next)}});
+ args.readTicket=async()=>ticket(31,"Refine",["Symphony-Spec/1 "+NEXT+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice",
+  "Technical Preserve both values","B1 | a.py | test_a.py | Given two edits When one changes Then show a choice"].join("\n"));
+ args.requireContract=true;
+ const child=await dispatchOnce(args);
+ const store=args.store,intent=store.getDeliveryIntent(child.run);
+ assert.equal(child.pr,original.pr);assert.equal(git.prs.length,1);
+ assert.deepEqual(intent.commit.parents,[head,NEXT]);
+ assert.equal(intent.base,NEXT);assert.equal(intent.target.base,commit,"the parent's own base is recorded on the lineage");
+ assert.equal(store.getDelivery(child.run).state,"submitted");
+ assert.equal(git.prs[0].head.sha,intent.head);
+ assert.deepEqual(git.commits.get(intent.head).parents.map(x=>x.sha),[head,NEXT]);
+});
+test("a child on a newer main is refused before any worker when the files it may write changed upstream",async t=>{
+ const {args,original,git,head,claims}=await fixture(t);
+ const NEXT="9".repeat(40);
+ git.commits.set(NEXT,{sha:NEXT,tree:{sha:git.commits.get(commit).tree.sha}});git.refs.set("main",NEXT);
+ git.compare=()=>({status:"ahead",behind_by:0,total_commits:1,files:[{filename:"a.py"}]});
+ const next={...graph,commit:NEXT,results:{...graph.results,repos:{rows:[{repo:"sesh",as_of:NEXT}]}}};
+ args.repo={name:"montymi/sesh",commit:NEXT};
+ const admit=args.admit;
+ args.admit=async(b,r,sc)=>({...await admit(b,r,sc),ariadne:{status:"available",serviceAuthorized:true,userRepoVisible:true,snapshot:"s1",asOf:NEXT,
+  queries:Object.keys(next.results),context:JSON.stringify(next)}});
+ args.readTicket=async()=>ticket(31,"Refine",["Symphony-Spec/1 "+NEXT+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice",
+  "Technical Preserve both values","B1 | a.py | test_a.py | Given two edits When one changes Then show a choice"].join("\n"));
+ args.requireContract=true;
+ await assert.rejects(dispatchOnce(args),e=>e.code==="delivery_base_changed");
+ assert.deepEqual(claims,[30],"no claim was taken for the refused refinement");
+ assert.equal(git.prs[0].head.sha,head,"the draft is untouched");
 });

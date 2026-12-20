@@ -26,5 +26,10 @@ test("planned blobs, mixed-mode trees and explicit commits match Git's own objec
   const parent=git(["-c","commit.gpgsign=false","commit-tree",tree],"baseline\n");
   const payload={tree,parents:[parent],author:person,committer:person,message:"Approved change\n\nExact durable intent.\n"};
   assert.equal(commitId(payload),git(["-c","commit.gpgsign=false","commit-tree",tree,"-p",parent],payload.message));
+  // a draft brought up to date with its base branch: two parents, in this order, exactly as Git writes them
+  const other=git(["-c","commit.gpgsign=false","commit-tree",tree],"upstream\n");
+  const merge={...payload,parents:[parent,other]};
+  assert.equal(commitId(merge),git(["-c","commit.gpgsign=false","commit-tree",tree,"-p",parent,"-p",other],payload.message));
+  for(const parents of [[],[parent,other,parent],[parent,parent],[parent,"nope"]])assert.throws(()=>commitId({...payload,parents}),/invalid Git commit/);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
