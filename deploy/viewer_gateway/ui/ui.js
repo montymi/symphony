@@ -17,7 +17,7 @@
 
   const ACTIVE = ["running", "starting", "reserved", "stopping"];
   let current = null, last = 0, timer = null, runsTimer = null, tick = null, ticks = 0;
-  let trace = [], meta = null, usage = null, listed = new Map(), expanded = null, selected = null, range = 0, announced = "";
+  let trace = [], meta = null, usage = null, listed = new Map(), expanded, selected = null, range = 0, announced = "";
 
   // The codes the controller records, in words. The code itself stays on the page, small, for anyone who needs to search for it.
   const REASONS = {
@@ -69,45 +69,63 @@
         ? (review ? "Admin review: all runs. " + num(legacy_unassigned ?? 0) + " legacy runs have no assigned initiator." : "Your runs. Symphony admins can review all run history.")
         : "Shared runs. All admitted viewers can see this history.";
       listed = new Map(runs.map((r) => [r.name, r]));
-      const nav = $("runs"); nav.replaceChildren(el("h2", "rail-title", "Runs"));
-      if (!runs.length) nav.append(el("p", "empty", "No runs yet."));
-      const groups = new Map();
-      for (const r of runs) { if (!groups.has(r.ticket_id)) groups.set(r.ticket_id, []); groups.get(r.ticket_id).push(r); }
-      if (expanded === null && runs.length) expanded = runs[0].ticket_id;
-      for (const [ticket, rs] of groups) {
-        rs.sort((a, b) => b.updated_at - a.updated_at);
-        const open_ = ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state));
-        const group = el("section", "group" + (open_ ? " open" : ""));
-        const head = el("button", "group-head"); head.type = "button"; head.setAttribute("aria-expanded", String(open_));
-        head.append(el("span", "g-title", "Ticket #" + ticket), el("span", "g-sub", rs.length + (rs.length === 1 ? " run" : " runs") + " · " + usd(rs.reduce((n, r) => n + Number(r.charged_microdollars ?? 0), 0))));
-        if (live) head.prepend(el("span", "glyph live", "●"));
-        head.addEventListener("click", () => { expanded = expanded === ticket ? null : ticket; loadRunsNow(); });
-        group.append(head);
-        if (open_) {
-          const list = el("ol", "run-list");
-          for (const r of rs) {
-            const v = verdict(r), li = el("li"), b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button"; b.dataset.name = r.name;
-            b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word),
-              el("span", "ri-meta", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " · " + num(r.model_calls) + " calls"));
-            b.addEventListener("click", () => open(r.name, true));
-            li.append(b); list.append(li);
-          }
-          group.append(list);
-        }
-        nav.append(group);
-      }
+      renderRuns();
       if (!current && runs.length) open(runs[0].name);
     } catch (e) { if (e.message !== "auth") link("unavailable", false); }
     runsTimer = setTimeout(loadRuns, 10000);
   }
-  function loadRunsNow() { clearTimeout(runsTimer); loadRuns(); }
+  // undefined = initial view; null = the viewer explicitly collapsed every ticket.
+  function renderRuns() {
+    const nav = $("runs"), runs = [...listed.values()];
+    const scroll = nav.scrollTop;
+    const focus = nav.contains(document.activeElement) ? document.activeElement.dataset : null;
+    nav.replaceChildren(el("h2", "rail-title", "Runs"));
+    if (!runs.length) nav.append(el("p", "empty", "No runs yet."));
+    const groups = new Map();
+    for (const r of runs) { if (!groups.has(r.ticket_id)) groups.set(r.ticket_id, []); groups.get(r.ticket_id).push(r); }
+    if (expanded === undefined && runs.length) expanded = runs[0].ticket_id;
+    for (const [ticket, rs] of groups) {
+      rs.sort((a, b) => b.updated_at - a.updated_at);
+      const open_ = ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state));
+      const group = el("section", "group" + (open_ ? " open" : ""));
+      const head = el("button", "group-head"); head.type = "button"; head.dataset.ticket = String(ticket);
+      head.setAttribute("aria-expanded", String(open_)); head.setAttribute("aria-controls", "runs-ticket-" + ticket);
+      head.append(el("span", "g-title", "Ticket #" + ticket), el("span", "g-sub", rs.length + (rs.length === 1 ? " run" : " runs") + " · " + usd(rs.reduce((n, r) => n + Number(r.charged_microdollars ?? 0), 0))));
+      if (live) head.prepend(el("span", "glyph live", "●"));
+      head.addEventListener("click", () => { expanded = open_ ? null : ticket; renderRuns(); });
+      group.append(head);
+      const list = el("ol", "run-list"); list.id = "runs-ticket-" + ticket; list.hidden = !open_;
+      if (open_) {
+        for (const r of rs) {
+          const v = verdict(r), li = el("li"), b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button"; b.dataset.name = r.name;
+          if (r.name === current) b.setAttribute("aria-current", "true");
+          b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word),
+            el("span", "ri-meta", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " · " + num(r.model_calls) + " calls"));
+          b.addEventListener("click", () => open(r.name, true));
+          li.append(b); list.append(li);
+        }
+      }
+      group.append(list); nav.append(group);
+    }
+    // Replacing the live list must not steal keyboard focus or reset the history scroll.
+    if (focus) {
+      const target = [...nav.querySelectorAll("button")].find((b) =>
+        (focus.ticket !== undefined && b.dataset.ticket === focus.ticket) || (focus.name !== undefined && b.dataset.name === focus.name));
+      if (target) target.focus({ preventScroll: true });
+    }
+    nav.scrollTop = scroll;
+  }
 
   // ---- one run -------------------------------------------------------------------------------------------
   async function open(name, byTap) {
     current = name; last = 0; trace = []; meta = null; usage = null; selected = null; range = 0; announced = "";
     clearTimeout(timer); clearInterval(tick);
     const pane = $("run"); pane.replaceChildren(el("p", "empty", "Loading…"));
-    for (const b of document.querySelectorAll(".run-item")) b.classList.toggle("active", b.dataset.name === name);
+    for (const b of document.querySelectorAll(".run-item")) {
+      const active = b.dataset.name === name;
+      b.classList.toggle("active", active);
+      if (active) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+    }
     await refresh(true);
     tick = setInterval(() => { ticks++; drawLive(); if (ticks % 5 === 0 && meta && ACTIVE.includes(meta.run.state)) drawTimeline(); }, 1000);
     if (byTap && window.matchMedia && window.matchMedia("(max-width:1099px)").matches) pane.scrollIntoView({ block: "start" });

@@ -43,11 +43,14 @@ h3{margin:0;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:u
 
 /* the page: a run list on the left, the run filling the rest. One column on a phone. */
 .viewer{display:flex;flex-direction:column}
-.rail{padding:12px var(--pad);display:grid;gap:8px;align-content:start}
+.rail{padding:12px var(--pad);display:flex;flex-direction:column;gap:8px;min-height:0;max-height:45vh;max-height:45dvh;overflow-y:auto}
+.rail>*{flex:none}
 .rail-title{margin:0 0 2px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
 .group{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);overflow:hidden}
 .group.open{border-color:var(--line)}
 .group-head{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;padding:6px 10px;border:0;border-radius:0;background:transparent;text-align:left;justify-content:flex-start}
+.group-head::before{content:"";width:.55em;height:.55em;flex:none;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);color:var(--dim)}
+.group-head[aria-expanded="true"]::before{transform:rotate(45deg)}
 .g-title{font-weight:600}
 .g-sub{margin-left:auto;color:var(--dim);font-size:12.5px}
 .run-list{list-style:none;margin:0;padding:0 6px 6px;display:grid;gap:4px}
@@ -197,8 +200,9 @@ details.reasoning pre,details.raw pre{max-height:22rem;overflow:auto;margin:4px 
 @media (min-width:900px){
   body{height:100vh;height:100dvh;display:flex;flex-direction:column}
   #app{flex:1;min-height:0}
-  .viewer{display:grid;grid-template-columns:290px minmax(0,1fr);height:100%}
-  .rail{overflow:auto;border-right:1px solid var(--line)}
+  .viewer{display:grid;grid-template-columns:290px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;min-height:0}
+  .rail{max-height:none;overscroll-behavior-y:contain;border-right:1px solid var(--line)}
+  .run{min-height:0;overflow:auto}
   .run-head{grid-template-columns:1fr auto;align-items:center}
   .rh-sub{grid-column:1}
   .rh-actions{grid-column:2;grid-row:1/3}
