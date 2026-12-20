@@ -6,8 +6,20 @@ import { isRepo } from "./repo-policy.mjs";
 import { policy } from "./policy.mjs";
 
 const hex = (v,n) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
-// A sandbox may live as long as the claim lease allows, up to this. The lease (30 minutes) is what binds in practice.
+// A sandbox may live as long as the claim lease allows, up to this cap. The cap and the delivery reserve are settings so
+// they can follow the sandbox provider's plan (Hobby: 45 minutes, Pro: 24 hours) and the claim lease Sesh grants
+// (SESH_CLAIM_LEASE_MINUTES); unset they are today's values. See docs/contracts/run-continuity.md.
 export const MAX_SANDBOX_MS = 2_400_000;
+const bounded = (raw, fallback, lo, hi) => {
+  if (typeof raw !== "string" || !/^[0-9]{1,9}$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return n >= lo && n <= hi ? n : fallback;
+};
+// The longest a worker sandbox may be asked to live: SYMPHONY_RUNTIME_MAX_SANDBOX_MS, 1 minute to 24 hours.
+export const maxSandboxMs = (env = process.env) => bounded(env.SYMPHONY_RUNTIME_MAX_SANDBOX_MS, MAX_SANDBOX_MS, 60_000, 86_400_000);
+// Time kept after the worker's deadline for delivery (validation and the pull request), which must also finish before the
+// claim expires: SYMPHONY_DELIVERY_RESERVE_MS, 0 to 1 hour. Unset it is 0, which is today's behaviour.
+export const deliveryReserveMs = (env = process.env) => bounded(env.SYMPHONY_DELIVERY_RESERVE_MS, 0, 0, 3_600_000);
 
 export function planRun(claim, repo, now = Date.now()) {
   if (!claim || claim.service !== policy().service.id ||
@@ -19,7 +31,7 @@ export function planRun(claim, repo, now = Date.now()) {
   if (!repo || !isRepo(repo.name) ||
       !hex(repo.commit,40)) throw Error("invalid repository binding");
   const expiry = Date.parse(claim.expires_at);
-  const timeout = Math.min(MAX_SANDBOX_MS, expiry - now - 30_000);
+  const timeout = Math.min(maxSandboxMs(), expiry - now - 30_000 - deliveryReserveMs());
   if (!Number.isFinite(timeout) || timeout < 10_000) throw Error("claim lease too short");
   const binding = JSON.stringify([claim.id, claim.claim_id, claim.ready_revision, claim.text_hash, claim.nonce, repo.name, repo.commit]);
   const name = "sesh-" + createHash("sha256").update(binding).digest("hex");
