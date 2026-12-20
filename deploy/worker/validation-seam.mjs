@@ -43,6 +43,20 @@ export function createReason(e){
  if(n>=500&&n<600)return"create_upstream";
  return"create";
 }
+const MAX_TAIL=12288;
+// What a failing check printed, made safe to hand to an agent and a person: no escape sequences or control characters, no
+// credential-shaped text, and only the end of it (where test runners print what failed). It is data, never an instruction.
+export function scrubOutput(text){
+ let s=String(text).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g,"").replace(/\r\n?/g,"\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,"");
+ s=s.replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi,"$1***@")
+  .replace(/\b(authorization\s*[:=]\s*)(bearer\s+)?\S+/gi,"$1***")
+  .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,"***")
+  .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,"***")
+  .replace(/\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Za-z0-9_]*)\s*[=:]\s*\S+/gi,"$1=***");
+ const b=Buffer.from(s);
+ if(b.length>MAX_TAIL)s="[earlier output omitted]\n"+b.subarray(b.length-MAX_TAIL).toString("utf8").replace(/^\uFFFD+/,"");
+ return s;
+}
 async function bounded(p,ms){ // overall deadline independent of the SDK honouring the abort signal
  let timer;
  try{return await Promise.race([p,new Promise((_,rej)=>{timer=setTimeout(()=>rej(refused("timeout")),ms);})]);}
@@ -52,13 +66,13 @@ async function run(vm,spec,ms){
  const r=await bounded(vm.runCommand({cmd:spec.cmd,args:[...spec.args],...(spec.cwd?{cwd:spec.cwd}:{}),signal:AbortSignal.timeout(ms)}),ms);
  const out=await bounded(r.stdout(),ms),err=await bounded(r.stderr?.()??"",ms);
  if(typeof out!=="string"||typeof err!=="string"||Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT)throw refused("output_truncated");
- if(r.exitCode!==0)throw refused("check_failed");
+ if(r.exitCode!==0)throw Object.assign(refused("check_failed"),{output:scrubOutput(out+(out&&err?"\n":"")+err)});
  return out;
 }
 export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.now}){
  const c=parseValidation(env);
  return Object.freeze({configured:true,
-  async validate({repo,replacements,claim,plan}={}){
+  async validate({repo,replacements,claim,plan,onFailure}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
    if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
@@ -106,7 +120,12 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
       const r=receipt.checks[(on==="base"?0:profile.checks.length)+i],start=now();
       Object.assign(r,{commit:head,tree});
       try{await inRoot(check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
-      catch(e){r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";throw e;}
+      catch(e){
+       r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";
+       // Only the first failure is reported (the checks stop there), outside the receipt, and a broken callback never changes the result.
+       if(typeof onFailure==="function")try{onFailure({on,name:check.name,outcome:r.outcome,output:typeof e?.output==="string"?e.output:""});}catch{}
+       throw e;
+      }
       finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
      }
     };

@@ -64,6 +64,20 @@ export function brokerHandler({store,readFile,infer,ui}){
         if(request.kind==="proposal.save"&&!result.replayed)try{store.recordTrace?.(request.runId,"proposal.saved",{seq:result.seq,head:result.head});}catch{}
         return send(res,200,result);
       }
+      // The in-run repair loop. Like the proposal operations it never reaches inference or repository providers; it needs only a live
+      // grant for this exact run, because the controller's own closure, round limit and lease floor decide everything else.
+      if(!match&&["checks.start","checks.poll"].includes(request?.kind)){
+        const run=request.runId;
+        if(typeof run!=="string"||!/^sesh-[0-9a-f]{64}$/.test(run)||!store.grantKnown(auth.slice(7),run))return send(res,403,{error:"refused"});
+        if(request.kind==="checks.start"){
+          if(Object.keys(request).sort().join()!=="kind,runId,state"||!request.state||typeof request.state!=="object"||Array.isArray(request.state))return send(res,400,{error:"invalid request"});
+          const r=store.repairChecks.start(run,request.state);
+          if(r.status==="started")try{store.recordTrace?.(run,"checks.started",{round:r.round});}catch{}
+          return send(res,200,r);
+        }
+        if(Object.keys(request).sort().join()!=="id,kind,runId"||!/^[0-9a-f]{32}$/.test(request.id??""))return send(res,400,{error:"invalid request"});
+        return send(res,200,store.repairChecks.poll(run,request.id));
+      }
       const op=store.authorizeBroker(auth.slice(7),request);
       const run=op.runId??request.runId;
       const call=match?tracer.request(run,{model:request.model,maxTokens:request.maxOutputTokens,chat:request.chat}):0;

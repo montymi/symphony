@@ -6,6 +6,7 @@ import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
+import {reportText} from "./repair-checks.mjs";
 export async function executeApproved({store,claim,repo,session,task,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
@@ -16,6 +17,9 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  // The subject came from dispatchOnce's verified admission, never the worker or ticket text. Bind it to
  // the operator-pinned token authority so a future issuer change cannot reuse another issuer's subject.
  const owner=architecture===undefined?undefined:{issuer:policy().connect.issuer,subject:architecture.subject};
+ // The in-run repair loop needs the checks, the pinned source and a place to register; without any of them the run is as before.
+ const repairing=typeof validate==="function"&&typeof preparePR==="function"&&typeof readSource==="function"&&store.repairChecks!==undefined;
+ let lastGood;
  const plan=planRun(claim,repo),reservation=store.reserve(plan,claim,Date.now(),owner);
  const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
  const restored=store.restoreCandidate?.(plan.name,scope);
@@ -29,6 +33,29 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
+     if(repairing)store.repairChecks.register(plan.name,{deadline:plan.expiresAt,check:async(state,round)=>{
+       // The agent's current proposal, held to the same rules as its final one, then the same trusted checks that delivery requires.
+       const roundsLeft=store.repairChecks.rounds-round,say=r=>({passed:r.passed===true,text:reportText({round,roundsLeft,...r})});
+       if(!state||!Array.isArray(state.edits)||(state.newFiles!==undefined&&(typeof state.newFiles!=="object"||state.newFiles===null||Array.isArray(state.newFiles))))return say({passed:false,invalid:true});
+       const originals={};
+       try{
+         for(const path of new Set(state.edits.map(e=>e?.path))){
+           if(!files.includes(path))return say({passed:false,invalid:true});
+           originals[path]=await readSource(path);
+         }
+         const candidate=applyEdits({edits:state.edits,newFiles:state.newFiles??{},files,addable:newFiles,originals});
+         const prepared=await preparePR({repo,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
+         let failure;
+         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onFailure:o=>{failure??=o;}});
+         const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
+         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed:!bad&&receipt.cleanup==="stopped",...(bad?{on:bad.on,check:bad.name,outcome:bad.outcome}:{})});}catch{}
+         if(!bad&&receipt.cleanup==="stopped"){lastGood={head:prepared.head,validation:receipt};return say({passed:true});}
+         return say({passed:false,failed:bad&&{on:bad.on,name:bad.name,outcome:bad.outcome,output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
+       }catch{
+         try{store.recordTrace?.(plan.name,"checks.finished",{round,passed:false,incomplete:true});}catch{}
+         return say({passed:false});
+       }
+     }});
      const previous=store.previousProposal?.(plan.name,scope);
      let seed;
      if(previous&&typeof readSource==="function"){
@@ -37,8 +64,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
      }
      streaming=store.startProposalJournal?.(plan.name,scope,seed)===true;
      if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped});}catch{}
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(streaming?{proposalJournal:true}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
-   }finally{store.revokeBroker(plan.name);}
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+   }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
  if(streaming){
@@ -77,7 +104,8 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
   // or block an otherwise valid delivery. Never put source or exception text in trace.
   try{store.recordTrace?.(plan.name,"checkpoint.unavailable",{kind:"candidate-only"});}catch{}
  }
- const validation=await validate({repo,replacements,claim,plan:prepared});
+ // A passing round on exactly this commit already is the independent validation of it; anything else is validated now.
+ const validation=lastGood&&lastGood.head===prepared.head?lastGood.validation:await validate({repo,replacements,claim,plan:prepared});
  store.saveValidationReceipt(plan.name,prepared,validation);
  store.requireValidationReceipt(plan.name,{...prepared,validation});
  if(Date.now()>=plan.expiresAt-30000)throw Error("claim expired");

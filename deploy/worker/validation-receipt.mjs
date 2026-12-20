@@ -5,6 +5,9 @@ const sha=s=>createHash("sha256").update(s).digest("hex");
 const SHA=/^[0-9a-f]{40}$/;
 const keys=(v,expected)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join()===expected.split(",").sort().join();
 const fail=()=>{throw Object.assign(Error("validation_receipt_mismatch"),{code:"validation_receipt_mismatch"});};
+// A well-formed receipt that records a failed check is a result, not tampering: name it as one. The detail is the stage
+// (base_checks or candidate_checks), the same words the seam uses; the receipt itself says which check.
+const refused=(code,detail)=>{throw Object.assign(Error(code),{code,detail});};
 export const checkConfigHash=repo=>sha(JSON.stringify(policy().profileFor(repo)));
 export function validateReceipt(r,p,{requirePassed=true}={}){
  if(!keys(r,"version,run,repo,ticketId,revision,base,baseTree,tree,head,configHash,startedAt,finishedAt,cleanup,checks")||r.version!==1||
@@ -23,7 +26,11 @@ export function validateReceipt(r,p,{requirePassed=true}={}){
   else if(c.commit!==(on==="base"?p.base:p.head)||c.tree!==(on==="base"?p.baseTree:p.tree))fail();
  }
  if(Buffer.byteLength(JSON.stringify(r))>32768)fail();
- if(requirePassed&&(r.cleanup!=="stopped"||r.checks.some(c=>c.outcome!=="passed")))fail();
+ if(requirePassed){
+  const bad=r.checks.find(c=>c.outcome!=="passed");
+  if(bad)refused("validation_check_failed",bad.on+"_checks");
+  if(r.cleanup!=="stopped")refused("validation_cleanup_failed","cleanup");
+ }
  return r;
 }
 export const receiptId=r=>sha(JSON.stringify(r));

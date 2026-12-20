@@ -395,8 +395,8 @@
       const outcome = [...trace].reverse().find(e => e.kind === "run.outcome");
       const od = outcome ? parse(outcome.data) : {}, row = listed.get(r.name) || {};
       const code = od?.code ?? row.outcome_code, detail = od?.detail ?? row.outcome_detail;
-      if (code === "validation_check_failed" && detail === "verify_base")
-        content.push(el("p", "qa-fail", "Blocked before checks: validator could not verify the pinned baseline (verify_base)."));
+      if (code === "validation_check_failed" && /^verify_/.test(detail || ""))
+        content.push(el("p", "qa-fail", "Blocked before checks: validator could not verify the pinned baseline (" + detail + ")."));
       else content.push(el("p", "qa-muted", "No independently recorded check results are available. Test execution and outcomes are unverified."));
     }
     const proposed = new Set();
