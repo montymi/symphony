@@ -203,6 +203,59 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(result["journal"], {"seq": 1, "head": "b"*64})
         self.assertNotIn("edits", result)
 
+    def test_resumed_new_test_accepts_incremental_edits_until_red_and_journals_whole_files(self):
+        from unittest.mock import patch
+
+        path = "test_a.py"
+        inherited = "from a import answer\n\ndef test_original(): assert answer > 0\n"
+        addition = "\ndef test_SPEC_B1(): assert answer == 2\n"
+        extended = inherited + addition
+        final = extended.replace("== 2", "== 3")
+        fix = {"path": "a.py", "old": "answer = 1", "new": "answer = 3"}
+        cfg, token, fallback, seen = self._scripted([
+            ("read_source", {"path": path}),
+            ("propose_edit", {"path": path, "old": "answer > 0\n", "new": "answer > 0\n" + addition}),
+            ("propose_edit", {"path": path, "old": "== 2", "new": "== 3"}),
+            ("read_source", {"path": path}),
+            ("run_checks", {}),
+            ("propose_edit", {"path": path, "old": "== 3", "new": "> 0"}),
+            ("propose_edit", fix),
+        ])
+        cfg.update(proposalJournal=True, newFiles=[path], repairRounds=3,
+                   task="Refine\n\nSymphony-Spec/1 " + cfg["commit"] +
+                   "\nPRD Right answer\nDesign Show three\nTechnical Return three\n"
+                   "B1 | a.py | test_a.py | Given one When evaluating Then return three")
+        saves, snapshots, reads = [], [], []
+
+        def broker(req):
+            body = json.loads(req.content)
+            kind = body.get("kind")
+            if kind == "proposal.resume":
+                return httpx.Response(200, json={"seq": 0, "head": "a"*64, "parent": "sesh-"+"d"*64,
+                    "dropped": 0, "state": {"edits": [], "newFiles": {path: inherited}}})
+            if kind == "proposal.save":
+                saves.append((body["seq"], body["proposal"]))
+                return httpx.Response(200, json={"seq": body["seq"], "head": "b"*64})
+            if kind == "checks.start":
+                snapshots.append(body["state"])
+                return httpx.Response(200, json={"status": "started", "id": "1"})
+            if kind == "checks.poll":
+                return httpx.Response(200, json={"status": "done", "report": {"text": "RED recorded. Implement."}})
+            if kind == "repo.read":
+                reads.append(body["path"])
+            return fallback(req)
+
+        with patch("deepagents_worker.CHECK_POLL_SECONDS", 0):
+            result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(reads, ["a.py"])
+        self.assertEqual(snapshots, [{"edits": [], "newFiles": {path: final}}])
+        self.assertEqual(saves, [(1, {"kind": "new_file", "path": path, "content": extended}),
+                                 (2, {"kind": "new_file", "path": path, "content": final}),
+                                 (3, {"kind": "edit", **fix})])
+        self.assertIn(final, seen["replies"])
+        self.assertTrue(any("Keep the tests unchanged" in r for r in seen["replies"]))
+        self.assertEqual(result["journal"], {"seq": 3, "head": "b"*64})
+
     def test_refused_journal_acknowledgement_never_returns_a_completion(self):
         cfg, token, fallback, seen = self._scripted(
             [("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])

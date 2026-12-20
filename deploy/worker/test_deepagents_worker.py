@@ -103,6 +103,39 @@ class ProposalTest(unittest.TestCase):
         self.refused(p.record_source, "n.py", "x", message="outside scope")      # a new file is never read
         self.refused(p.edit, "n.py", "x", "y")
 
+    def test_refine_a_file_added_by_the_parent_without_retyping_it(self):
+        self.p.new_file("n.py", "def test_old():\n    pass\n")
+        self.p.edit("n.py", "test_old", "test_SPEC_B2")
+        self.p.edit("n.py", "pass", "assert actual == expected")
+        result = self.p.result(CFG)
+        self.assertEqual(result["newFiles"], {"n.py": "def test_SPEC_B2():\n    assert actual == expected\n"})
+        self.assertEqual(result["edits"], [])
+        self.assertNotIn("n.py", self.p.originals)
+        self.assertNotIn("n.py", self.p.working)
+
+    def test_refining_a_created_file_preserves_exact_match_and_file_limits(self):
+        self.p.new_file("n.py", "one,one")
+        for old, new in [("absent", "two"), ("one", "two"), ("one,one", ""), ("one", "x\x00"),
+                         ("one,one", "a" * (MAX_EDIT_SIDE + 1))]:
+            with self.subTest(old=old):
+                self.refused(self.p.edit, "n.py", old, new)
+                self.assertEqual(self.p.created, {"n.py": "one,one"})
+        full = "!" + "x" * (MAX_NEW_FILE - 1)
+        self.p.new_file("n.py", full)
+        self.refused(self.p.edit, "n.py", "!", "é")
+        self.assertEqual(self.p.created["n.py"], full)
+        self.p.edit("n.py", "!", "?")
+        self.assertEqual(self.p.created["n.py"], "?" + full[1:])
+
+    def test_edits_to_new_and_existing_files_share_the_edit_limit(self):
+        self.p.new_file("n.py", "0")
+        self.p.edit("a.py", "one", "1")
+        for i in range(MAX_EDITS - 1):
+            self.p.edit("n.py", str(i), str(i + 1))
+        self.refused(self.p.edit, "n.py", str(MAX_EDITS - 1), "changed", message="patch budget")
+        self.refused(self.p.edit, "b.py", "beta", "2", message="patch budget")
+        self.assertEqual(self.p.created["n.py"], str(MAX_EDITS - 1))
+
     def test_the_edit_itself_is_checked(self):
         for old, new in [("", "x"), ("two", "two"), ("two", "x\x00"), ("tw\x00o", "x"), (5, "x"), ("two", None),
                          ("two", "y" * (MAX_EDIT_SIDE + 1)), ("y" * (MAX_EDIT_SIDE + 1), "x")]:

@@ -390,6 +390,7 @@ class Proposal:
         self.working = {}
         self.edits = []
         self.created = {}
+        self.edit_count = 0
         # Set when any proposal was refused for the result budget. A refusal is only a reply the model reads, so
         # without this a run that ran out of room would end "normally" with a partial proposal; run() fails it.
         self.budget_hit = False
@@ -409,27 +410,40 @@ class Proposal:
         self.working[path] = text
 
     def edit(self, path, old, new):
-        if path not in self.originals:
+        """Apply a unique replacement and return its controller journal event."""
+        created = path in self.created
+        if not created and path in self.new_files:
+            raise ToolError("create the approved file with propose_new_file before editing it")
+        if not created and path not in self.originals:
             raise ToolError("read the approved source first")
         if (not isinstance(old, str) or not isinstance(new, str) or not old or old == new
                 or "\x00" in old or "\x00" in new
                 or len(old.encode()) > MAX_EDIT_SIDE or len(new.encode()) > MAX_EDIT_SIDE):
             raise ToolError("invalid edit: old must be non-empty text that differs from new, each under 16 KiB")
-        current = self.working[path]
+        current = self.created[path] if created else self.working[path]
         at = current.find(old)
         if at < 0:
             raise ToolError("old text not found in the file as it now is; read it again")
         if current.find(old, at + 1) >= 0:
             raise ToolError("old text occurs %d times; include more surrounding lines so it is unique" % max(2, current.count(old)))
-        if len(self.edits) >= MAX_EDITS:
+        if self.edit_count >= MAX_EDITS:
             self.budget_hit = True
             raise ToolError("patch budget exhausted")
+        updated = current.replace(old, new, 1)
+        if created:
+            # An inherited addition has no base blob to replay an edit against.
+            # Keep its full text in both the checks snapshot and the journal.
+            self.new_file(path, updated)
+            self.edit_count += 1
+            return {"kind": "new_file", "path": path, "content": updated}
         self.edits.append({"path": path, "old": old, "new": new})
         if self.size() > RESULT_BUDGET:
             self.edits.pop()
             self.budget_hit = True
             raise ToolError("patch budget exhausted (%d of %d bytes used)" % (self.size(), RESULT_BUDGET))
-        self.working[path] = current.replace(old, new, 1)
+        self.working[path] = updated
+        self.edit_count += 1
+        return {"kind": "edit", **self.edits[-1]}
 
     def new_file(self, path, content):
         if (path not in self.new_files or not isinstance(content, str) or not content or "\x00" in content
@@ -657,8 +671,7 @@ def run(config, token, *, transport=None, verify=True):
                 old, new = old_string, new_string
             def change():
                 permit_change(path)
-                proposal.edit(path, old, new)
-                save_proposal({"kind": "edit", "path": path, "old": old, "new": new})
+                save_proposal(proposal.edit(path, old, new))
                 return recorded()
             return guard.call(change)
 
@@ -706,7 +719,8 @@ def run(config, token, *, transport=None, verify=True):
                           "only for one that was not read or to see it again after your edits. Change a file "
                           "with propose_edit: give the exact old text (it must occur once, so include enough surrounding "
                           "lines) and the new text. Make several small edits, not one large one. Never retype a whole file. "
-                          "For approved newFiles paths only, give the complete new file with propose_new_file, without a read. "
+                          "Use propose_edit for files inherited from the prior proposal, including its newFiles. "
+                          "For an approved newFiles path with no content yet, create it once with propose_new_file, then use propose_edit. "
                           "When independently approved read-only discovery is available, use list_source before guessing paths, "
                           "and read_source for dependencies; neither extends the exact mutation scope. For unapproved "
                           "required changes, report the missing write authorization instead of trying to widen it. "
