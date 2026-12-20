@@ -45,6 +45,16 @@ export async function executeApproved({store,claim,repo,session,task,files,newFi
  if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
  const deliveryArgs={repo,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
  const prepared=await preparePR(deliveryArgs);
+ // Optional preservation occurs only after the worker is stopped and its exact
+ // Git candidate is prepared, but before validation. No checkpoint adds authority.
+ try{
+  const id=store.saveCandidateCheckpoint?.(plan.name,prepared,replacements);
+  if(id)store.recordTrace?.(plan.name,"checkpoint.saved",{id,kind:"candidate-only"});
+ }catch{
+  // A disabled/unavailable checkpoint cannot substitute for independent validation
+  // or block an otherwise valid delivery. Never put source or exception text in trace.
+  try{store.recordTrace?.(plan.name,"checkpoint.unavailable",{kind:"candidate-only"});}catch{}
+ }
  const validation=await validate({repo,replacements,claim,plan:prepared});
  store.saveValidationReceipt(plan.name,prepared,validation);
  store.requireValidationReceipt(plan.name,{...prepared,validation});
