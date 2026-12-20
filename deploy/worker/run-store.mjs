@@ -2,6 +2,7 @@
 // Requires Node >=22.13 with node:sqlite. Place DB on a dedicated persistent
 // local filesystem, never inside a worker or on a shared network filesystem.
 import { DatabaseSync } from "node:sqlite";
+import {createCandidateCheckpoints, checkpointKey} from "./candidate-checkpoints.mjs";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -74,7 +75,8 @@ export function holdRelease(db,{deploymentId,commit},now=Date.now()) {
   });
 }
 
-export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
+export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateCheckpointKey} = {}) {
+  const key=checkpointKey(candidateCheckpointKey);
   if (typeof path !== "string" || !isAbsolute(path)) throw Error("absolute store path required");
   mkdirSync(dirname(path), {recursive:true, mode:0o700});
   const parent = lstatSync(dirname(path));
@@ -224,6 +226,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
     return v;
   };
   const transaction = fn => immediate(db,fn);
+  const checkpoints=createCandidateCheckpoints(db,key);
+  transaction(()=>checkpoints.prune(Date.now()));
   const authorize=(token,request,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
        typeof request.runId!=="string"||typeof request.requestId!=="string"||
@@ -454,6 +458,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
         if(result.changes!==1) throw Error("run transition conflict");
         // A stopped/fenced worker can no longer read calls. Keep identity tombstones, not its full source
         // and replies, so many short runs cannot fill the persistent volume with inaccessible payloads.
+        if(next==="stopping"&&key){try{checkpoints.fence(name,now);}catch{ /* checkpoint capture remains unavailable */ }}
         if(next==="stopping"||next==="stopped")db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='run_stopped',updated_at=? WHERE run_name=?")
           .run(now,name);
         return get(name);
@@ -467,6 +472,11 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES} = {}) {
         if(!run||run.state!=="stopped"||now>=run.expires_at-30000||now<run.updated_at||!Number.isSafeInteger(now))throw Error("delivery denied");
         db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
       });
+    },
+    // Optional candidate preservation; no read/replay API, and never a validation receipt.
+    saveCandidateCheckpoint(name,plan,replacements,now=Date.now()) {
+      if(!key)return undefined;
+      return transaction(()=>checkpoints.capture(name,plan,replacements,now));
     },
     saveValidationReceipt(name,plan,receipt,now=Date.now()) {
       return transaction(()=>{

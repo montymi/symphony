@@ -5,11 +5,13 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {treeId,blobId,commitId} from "./git-objects.mjs";
 import {executeApproved} from "./controller.mjs";
 import {passingReceipt,prepareFake,fakeWrite} from "./test-support/validation.mjs";
 import {policy} from "./policy.mjs";
-function setup(t){
- const dir=mkdtempSync(join(tmpdir(),"controller-")),store=openRunStore(join(dir,"runs.sqlite"));
+function setup(t,options){
+ const dir=mkdtempSync(join(tmpdir(),"controller-")),path=join(dir,"runs.sqlite"),store=openRunStore(path,options);
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
  const events=[],repo={name:"montymi/sesh",commit:"c".repeat(40)},claim={service:"symphony",id:30,claim_id:1,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),nonce:"b".repeat(32),expires_at:new Date(Date.now()+120000).toISOString()};
  const args={store,repo,claim,task:"Change a.py",files:["a.py"],broker:"https://symphony.montymi.com",limits:{models:["test"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
@@ -19,7 +21,7 @@ function setup(t){
  validate:async({plan})=>{events.push("validate");return passingReceipt(plan)},
  writePR:async a=>{events.push("pr");return fakeWrite(a,"https://github.com/montymi/sesh/pull/1")},
  submit:async()=>{events.push("submit");return true}};
- return {args,events};
+ return {args,events,path};
 }
 test("approved scope enforced and ordered stop, validation, PR, submit",async t=>{const {args,events}=setup(t);const result=await executeApproved(args);assert.equal(result.pr,"https://github.com/montymi/sesh/pull/1");assert.deepEqual(events,["launch","stop","validate","pr","submit"]);assert.equal(args.store.get(result.run).state,"stopped");assert.equal(args.store.getDelivery(result.run).state,"submitted");});
 test("verified admission attribution is stored before the worker starts and never sent as worker authority",async t=>{
@@ -156,4 +158,25 @@ test("legacy grant cannot opt itself into repository discovery",async t=>{
   return {run:config.run,repo:config.repo,commit:config.commit,replacements:{"a.py":"allowed"}};
  };
  await executeApproved(args);
+});
+
+test("candidate checkpoint can survive a validator failure without permitting delivery",async t=>{
+ const {args,events,path}=setup(t,{candidateCheckpointKey:"a1".repeat(32)});
+ args.preparePR=async a=>{
+  const p=prepareFake(args.store,a),blobs=Object.values(a.replacements).map(content=>({content,sha:blobId(content)}));
+  const tree=Object.entries(a.replacements).map(([path,content])=>({path,mode:"100644",type:"blob",sha:blobId(content)}));
+  const root=treeId(tree),commit={...p.commit,tree:root};
+  return {...p,tree:root,head:commitId(commit),commit,payload:{blobs,trees:[{sha:root,tree}]}};
+ };
+ args.validate=async()=>{events.push("validate");throw Error("validation unavailable");};
+ await assert.rejects(executeApproved(args),/validation unavailable/);
+ assert.deepEqual(events,["launch","stop","validate"]);
+ const db=new DatabaseSync(path);
+ try{
+  const cp=db.prepare("SELECT run_name,id FROM candidate_checkpoints").get();
+  assert.match(cp.id,/^[0-9a-f]{64}$/);
+  assert.equal(args.store.getDelivery(cp.run_name),undefined);
+  assert.equal(args.store.getValidationReceipt(cp.run_name),undefined);
+  assert.equal(db.prepare("SELECT count(*) n FROM run_events WHERE kind='checkpoint.saved'").get().n,1);
+ }finally{db.close();}
 });
