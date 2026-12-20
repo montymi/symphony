@@ -161,3 +161,13 @@ test("the sandbox is never asked to live longer than the plan ceiling, and a cre
   assert.equal(e.code,"validation_failed");assert.equal(e.detail,want);assert.ok(!JSON.stringify(e).includes("secret"));
  }
 });
+
+test("a refusal while verifying the base names the git command that refused",async()=>{
+ for(const [sub,want] of [["rev-parse","verify_head"],["diff","verify_diff"]]){
+  const sb=fakeSandbox({result:(c,a)=>c==="git"&&a[0]===sub?{exitCode:sub==="diff"?1:128,stdout:async()=>"",stderr:async()=>""}:undefined});
+  const e=await seamFor(sb).validate(args).catch(x=>x);
+  assert.equal(e.code,"validation_check_failed");assert.equal(e.detail,want);assert.equal(sb.log.stopped,1);
+ }
+ const second=fakeSandbox({result:(c,a)=>c==="git"&&a[1]==="HEAD^{tree}"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined});
+ assert.equal((await seamFor(second).validate(args).catch(x=>x)).detail,"verify_tree");
+});

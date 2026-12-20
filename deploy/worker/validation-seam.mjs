@@ -81,9 +81,16 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
      persistent:false,timeout:sandboxTimeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}});
     stage="verify_base";
     const git=async args=>run(vm,{cmd:"git",args},30000);
-    const exact=async(head,tree)=>{
-     if((await git(["rev-parse","HEAD"])).trim()!==head||(await git(["rev-parse","HEAD^{tree}"])).trim()!==tree)throw refused("commit_mismatch");
+    // `named` makes the first check say which of the three git commands refused (verify_head, verify_tree, verify_diff).
+    const exact=async(head,tree,named)=>{
+     if(named)stage="verify_head";
+     const h=(await git(["rev-parse","HEAD"])).trim();
+     if(named)stage="verify_tree";
+     const t=(await git(["rev-parse","HEAD^{tree}"])).trim();
+     if(h!==head||t!==tree)throw refused("commit_mismatch");
+     if(named)stage="verify_diff";
      await git(["diff","--exit-code","HEAD","--"]);
+     if(named)stage="verify_base";
     };
     const checks=async(on,head,tree)=>{
      for(const [i,check] of profile.checks.entries()){
@@ -95,7 +102,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
       finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
      }
     };
-    await exact(repo.commit,plan.baseTree);
+    await exact(repo.commit,plan.baseTree,true);
     stage="base_checks";
     await checks("base",repo.commit,plan.baseTree);
     stage="clean";
