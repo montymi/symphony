@@ -137,6 +137,13 @@ defmodule StyxBootstrap.Health do
   # decision: the gateway checks the session before it asks the controller for anything. Off with the gateway
   # (no token, secret or viewer subject configured): 404, like any other path.
   @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/theme\.js|/ui/palettes\.js|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
+  @viewer_icons ~w(
+    /favicon.ico /apple-touch-icon.png /brand/favicon.svg /brand/favicon-96x96.png
+    /brand/safari-pinned-tab.svg /brand/symphony-mark-dark.svg /brand/symphony-mark-primary.svg
+    /brand/site.webmanifest /brand/icons/symphony-dark-192.png /brand/icons/symphony-dark-512.png
+    /brand/icons/symphony-dark-1024.png /brand/icons/symphony-dark-maskable-512.png
+    /brand/icons/symphony-dark-maskable-1024.png /brand/icons/symphony-monochrome-512.png
+  )
   @viewer_relay ~w(content-type location set-cookie cache-control content-security-policy x-content-type-options referrer-policy cross-origin-resource-policy)
 
   # The base address is the viewer's front door: where the viewer is up, send the browser to /ui. Off with the gateway,
@@ -150,7 +157,9 @@ defmodule StyxBootstrap.Health do
   end
 
   def call(%Plug.Conn{method: method, request_path: path} = conn, _opts) when method in ["GET", "POST"] do
-    if viewer_up?() and ((method == "GET" and Regex.match?(@viewer_get, path)) or (method == "POST" and path == "/api/auth/logout")) do
+    viewer_get? = method == "GET" and (path in @viewer_icons or Regex.match?(@viewer_get, path))
+
+    if viewer_up?() and (viewer_get? or (method == "POST" and path == "/api/auth/logout")) do
       url = @viewer_base <> path <> if(conn.query_string == "", do: "", else: "?" <> String.slice(conn.query_string, 0, 2048))
       headers = for name <- ["cookie", "accept"], [value] <- [get_req_header(conn, name)], do: {name, value}
 

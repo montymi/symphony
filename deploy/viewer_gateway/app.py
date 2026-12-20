@@ -54,7 +54,7 @@ API_PATH = re.compile(rf"^(runs|runs/{RUN}|runs/{RUN}/events|runs/{RUN}/usage|ru
 API_QUERY = re.compile(r"^(?:(?:after|limit)=[0-9]{1,9}(?:&(?:after|limit)=[0-9]{1,9})?)?$")
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
-    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    "manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 HEADERS = {
     "Cache-Control": "no-store",
@@ -439,6 +439,14 @@ def create_app(
         return JSONResponse(jsonable_encoder(result), status_code=status)
 
     # ---- the page: no data in it, so no credential to fetch it ----
+    def static_file(name: str, kind: str):
+        body = (UI_DIR / name).read_bytes()
+
+        async def serve() -> Response:
+            return Response(body, media_type=kind)
+
+        return serve
+
     for path, name, kind in (
         ("/ui", "index.html", "text/html; charset=utf-8"),
         ("/ui/", "index.html", "text/html; charset=utf-8"),
@@ -446,9 +454,27 @@ def create_app(
         ("/ui/ui.css", "ui.css", "text/css; charset=utf-8"),
         ("/ui/theme.js", "theme.js", "text/javascript; charset=utf-8"),
         ("/ui/palettes.js", "palettes.js", "text/javascript; charset=utf-8"),
+        ("/favicon.ico", "brand/favicon.ico", "image/x-icon"),
+        ("/apple-touch-icon.png", "brand/apple-touch-icon.png", "image/png"),
     ):
-        body = (UI_DIR / name).read_bytes()
-        app.add_api_route(path, lambda body=body, kind=kind: Response(body, media_type=kind), methods=["GET"], include_in_schema=False)
+        app.add_api_route(path, static_file(name, kind), methods=["GET"], include_in_schema=False)
+
+    # Only the artwork referenced by the viewer and its manifest is public.
+    for asset, kind in (
+        ("favicon.svg", "image/svg+xml"),
+        ("favicon-96x96.png", "image/png"),
+        ("safari-pinned-tab.svg", "image/svg+xml"),
+        ("symphony-mark-dark.svg", "image/svg+xml"),
+        ("symphony-mark-primary.svg", "image/svg+xml"),
+        ("site.webmanifest", "application/manifest+json"),
+        ("icons/symphony-dark-192.png", "image/png"),
+        ("icons/symphony-dark-512.png", "image/png"),
+        ("icons/symphony-dark-1024.png", "image/png"),
+        ("icons/symphony-dark-maskable-512.png", "image/png"),
+        ("icons/symphony-dark-maskable-1024.png", "image/png"),
+        ("icons/symphony-monochrome-512.png", "image/png"),
+    ):
+        app.add_api_route(f"/brand/{asset}", static_file(f"brand/{asset}", kind), methods=["GET"], include_in_schema=False)
 
     # ---- the data: the viewer only, through the internal token ----
     @app.get("/ui/api/{path:path}")

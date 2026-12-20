@@ -132,4 +132,25 @@ defmodule ViewerRelayTest do
 
     assert Health.call(Plug.Test.conn(:get, "/ui/other.js"), []).status == 404
   end
+
+  test "the viewer relays only the shipped icon files and only while enabled" do
+    brand = Path.join(__DIR__, "viewer_gateway/ui/brand")
+    files = Path.wildcard(Path.join(brand, "**/*")) |> Enum.filter(&File.regular?/1)
+    assert files != []
+
+    for file <- files do
+      name = Path.relative_to(file, brand)
+      prefix = if name in ["favicon.ico", "apple-touch-icon.png"], do: "/", else: "/brand/"
+      path = prefix <> name
+      assert Health.call(Plug.Test.conn(:get, path), []).status == 200
+      assert_received {:forwarded, req, _}
+      assert request_url(req) == "http://127.0.0.1:8090" <> path
+    end
+
+    assert Health.call(Plug.Test.conn(:get, "/brand/unlisted.svg"), []).status == 404
+    assert Health.call(Plug.Test.conn(:post, "/brand/site.webmanifest"), []).status == 404
+    :persistent_term.put(@key, false)
+    assert Health.call(Plug.Test.conn(:get, "/favicon.ico"), []).status == 404
+    refute_received {:forwarded, _, _}
+  end
 end

@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
+from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -129,7 +130,47 @@ def test_page_is_served_with_a_strict_csp():
     r = client.get("/ui")
     assert r.status_code == 200 and "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert "manifest-src 'self'" in r.headers["content-security-policy"]
     assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ui.css", "theme.js", "palettes.js"))
+
+
+def test_maestro_is_available_before_sign_in_without_reading_runs():
+    client, seen, _ = make(on=False)
+    page = client.get("/ui").text
+    css = client.get("/ui/ui.css").text
+    manifest = "/brand/site.webmanifest"
+    for path, mime in (
+        ("/favicon.ico", "image/x-icon"),
+        ("/apple-touch-icon.png", "image/png"),
+        ("/brand/favicon.svg", "image/svg+xml"),
+        ("/brand/favicon-96x96.png", "image/png"),
+        ("/brand/safari-pinned-tab.svg", "image/svg+xml"),
+        (manifest, "application/manifest+json"),
+    ):
+        assert f'href="{path}"' in page
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers["content-type"] == mime
+
+    for theme in ("primary", "dark"):
+        path = f"/brand/symphony-mark-{theme}.svg"
+        assert path in css
+        response = client.get(path)
+        assert response.headers["content-type"] == "image/svg+xml" and "<svg" in response.text
+
+    spec = client.get(manifest).json()
+    assert spec["name"] == "Symphony" and spec["start_url"] == "/"
+    assert {icon["purpose"] for icon in spec["icons"]} == {"any", "maskable", "monochrome"}
+    for icon in spec["icons"]:
+        response = client.get(urljoin(manifest, icon["src"]))
+        assert response.status_code == 200 and response.headers["content-type"] == icon["type"] == "image/png"
+        assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+        width, height = (int.from_bytes(response.content[i:i + 4], "big") for i in (16, 20))
+        assert icon["sizes"] == f"{width}x{height}"
+
+    assert client.get("/brand/unlisted.svg").status_code == 404
+    assert client.post(manifest).status_code == 405
+    assert client.get("/ui/api/runs").status_code == 401
+    assert not seen
 
 
 def test_the_owner_sees_data_through_the_internal_token_only():
