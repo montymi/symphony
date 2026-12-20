@@ -70,7 +70,8 @@ class AgentLoopTest(unittest.TestCase):
             if i == 0:
                 self.assertIn("list_source", {t["function"]["name"] for t in body["tools"]})
             if i == 3:
-                self.assertTrue(any(m["role"]=="tool" and "Refused:" in m["content"] for m in body["messages"]))
+                self.assertTrue(any(m["role"]=="tool" and "outside the approved write scope" in m["content"]
+                                    for m in body["messages"]))
             message = {"role":"assistant","content":None if i < len(steps) else "Done"}
             if i < len(steps):
                 name, args = steps[i]
@@ -109,7 +110,7 @@ class AgentLoopTest(unittest.TestCase):
         self.assertGreaterEqual(len(seen),3)
 
     def _scripted(self, steps, files=("a.py",), source="answer = 1\n"):
-        """Run the real agent against a scripted model: steps are (tool, args) pairs, then a final plain reply."""
+        """A step is one (tool, args) pair or a list of calls in the same reply."""
         token = "c"*64
         cfg = dict(broker="https://broker.example.com", run="sesh-"+"a"*64, repo="montymi/sesh", commit="b"*40,
                    task="Change it", files=list(files))
@@ -125,13 +126,53 @@ class AgentLoopTest(unittest.TestCase):
             seen["infer"] += 1
             message = {"role": "assistant", "content": "Done"}
             if n < len(steps):
-                name, args = steps[n]
+                calls = steps[n] if isinstance(steps[n], list) else [steps[n]]
                 message = {"role": "assistant", "content": None, "tool_calls": [
-                    {"id": "call_%d" % n, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+                    {"id": "call_%d_%d" % (n, i), "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                    for i, (name, args) in enumerate(calls)]}
             return httpx.Response(200, json={"id": "m%d" % n, "object": "chat.completion", "created": 1, "model": MODEL,
                 "choices": [{"index": 0, "message": message, "finish_reason": "stop" if n >= len(steps) else "tool_calls"}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
         return cfg, token, broker, seen
+
+    def test_batch_preserves_read_then_edit_and_dependent_edits_across_turns(self):
+        from itertools import count
+        from threading import Event
+        from unittest.mock import patch
+        from deepagents_worker import Guard
+
+        read = ("read_source", {"path": "a.py"})
+        edits = [{"path": "a.py", "old": "answer = %d" % i, "new": "answer = %d" % (i+1)}
+                 for i in range(1, 4)]
+        cfg, token, fallback, seen = self._scripted([
+            [read, ("propose_edit", edits[0]), ("propose_edit", edits[1])],
+            read, ("propose_edit", edits[2]), read,
+        ])
+        reads = []
+        def broker(req):
+            if req.url.path == "/v1/operation":
+                reads.append(json.loads(req.content)["path"])
+                if len(reads) == 1:
+                    return httpx.Response(502)  # Preload unavailable. The explicit read must run first.
+            return fallback(req)
+
+        # Give later tools a chance to overtake the first one before the guard lock.
+        # A lock alone protects state but does not enforce the order of a batch.
+        original, completed, calls = Guard.call, Event(), count()
+        def delayed(guard, action, done=None):
+            if next(calls) == 0:
+                completed.wait(0.25)
+            result = original(guard, action, done)
+            completed.set()
+            return result
+
+        with patch.object(Guard, "call", delayed):
+            result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"], edits)
+        self.assertEqual(reads, ["a.py", "a.py"])
+        self.assertIn("answer = 3\n", seen["replies"])
+        self.assertIn("answer = 4\n", seen["replies"])
+        self.assertFalse(any(r.startswith("Refused:") for r in seen["replies"]))
 
     def test_the_common_edit_argument_names_are_accepted(self):
         cfg, token, broker, seen = self._scripted(
@@ -213,8 +254,9 @@ class AgentLoopTest(unittest.TestCase):
         final = extended.replace("== 2", "== 3")
         fix = {"path": "a.py", "old": "answer = 1", "new": "answer = 3"}
         cfg, token, fallback, seen = self._scripted([
+            [("read_source", {"path": path}),
+             ("propose_edit", {"path": path, "old": "answer > 0\n", "new": "answer > 0\n" + addition})],
             ("read_source", {"path": path}),
-            ("propose_edit", {"path": path, "old": "answer > 0\n", "new": "answer > 0\n" + addition}),
             ("propose_edit", {"path": path, "old": "== 2", "new": "== 3"}),
             ("read_source", {"path": path}),
             ("run_checks", {}),
