@@ -121,6 +121,19 @@ button.replay:disabled{opacity:.55;cursor:default}
 .tl [role=button]:focus-visible,.tl [role=button].sel{stroke:var(--text);stroke-width:2.5}
 .tl text.x:focus-visible,.tl text.x.sel{fill:var(--text)}
 .tl-sum{margin:6px 0 0;font-size:12.5px;color:var(--dim)}
+.tl .playhead{stroke:var(--ac);stroke-width:2;pointer-events:none}
+.tl .playhead-knob{fill:var(--ac);pointer-events:none}
+.playback{display:grid;gap:6px;margin-top:8px;padding:8px 0;border-top:1px solid var(--line)}
+.pb-times{display:flex;justify-content:space-between;align-items:center;gap:8px;font:12px var(--mono);color:var(--dim);font-variant-numeric:tabular-nums}
+.pb-status{font:12px var(--sans);text-align:center}
+.pb-slider{width:100%;margin:0;min-width:0;height:30px;accent-color:var(--ac);cursor:pointer}
+.pb-slider:focus-visible,.pb-speed:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.pb-controls{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.pb-btn,.pb-speed{min-height:36px;padding:0 10px;font:13px var(--sans)}
+.pb-speed{background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:var(--r)}
+.pb-btn:disabled,.pb-slider:disabled{opacity:.5;cursor:default}
+#pb-live{margin-left:auto}
+@media (pointer:coarse){.pb-btn,.pb-speed,.pb-slider{min-height:var(--tap)}}
 
 /* the selected event sits right under the timeline */
 .inspector{margin-top:12px;border:1px solid var(--focus);border-radius:var(--r);background:var(--panel);padding:8px 10px}
@@ -158,6 +171,10 @@ ol.events{list-style:none;margin:0;padding:0;display:grid;gap:6px}
 ol.events.hide-reads .ev-reporead{display:none}
 ol.events.hide-requests .ev-modelrequest{display:none}
 ol.events.only-problems .ev:not(.is-bad){display:none}
+ol.events .ev.sel{display:block}
+ol.events:not(.analysis) .ev-modelrequest .ev-body{display:none}
+ol.events.analysis .ev-modelrequest{margin-right:16px;border-left-color:var(--focus)}
+ol.events.analysis .ev-modelresponse{margin-left:16px}
 .ev.fresh{animation:fresh 2.4s ease-out}
 @keyframes fresh{from{background:color-mix(in srgb,var(--focus) 22%,var(--panel))}to{background:var(--panel)}}
 .ev-body{margin:4px 0 0 0}

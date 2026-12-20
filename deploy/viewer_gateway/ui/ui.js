@@ -18,6 +18,7 @@
   const ACTIVE = ["running", "starting", "reserved", "stopping"];
   let current = null, last = 0, timer = null, runsTimer = null, tick = null, ticks = 0;
   let trace = [], meta = null, usage = null, listed = new Map(), expanded, selected = null, range = 0, announced = "";
+  let generation = 0, historyLoading = false, playable = [], recorded = null, playhead = null, playbackTimer = null, playbackSpeed = 8, timelineScale = null;
 
   // The codes the controller records, in words. The code itself stays on the page, small, for anyone who needs to search for it.
   const REASONS = {
@@ -42,7 +43,7 @@
     $("viewer").hidden = true; $("gate").hidden = false; $("signout-form").hidden = true; $("visibility").hidden = true;
     $("gate-note").textContent = message || "Sign in to see Symphony's runs.";
     $("signin").hidden = message !== null && message !== undefined;
-    clearTimeout(timer); clearTimeout(runsTimer); clearInterval(tick); link("signed out", false);
+    clearTimeout(timer); clearTimeout(runsTimer); clearInterval(tick); pausePlayback(); link("signed out", false);
   }
   function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; $("signout-form").hidden = false; }
   const announce = (text) => { if (text && text !== announced) { announced = text; const a = $("announce"); if (a) a.textContent = text; } };
@@ -118,6 +119,8 @@
 
   // ---- one run -------------------------------------------------------------------------------------------
   async function open(name, byTap) {
+    const version = ++generation;
+    pausePlayback(); playhead = null; playable = []; recorded = null; timelineScale = null; historyLoading = true;
     current = name; last = 0; trace = []; meta = null; usage = null; selected = null; range = 0; announced = "";
     clearTimeout(timer); clearInterval(tick);
     const pane = $("run"); pane.replaceChildren(el("p", "empty", "Loading…"));
@@ -127,6 +130,7 @@
       if (active) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
     }
     await refresh(true);
+    if (version !== generation || $("viewer").hidden) return;
     tick = setInterval(() => { ticks++; drawLive(); if (ticks % 5 === 0 && meta && ACTIVE.includes(meta.run.state)) drawTimeline(); }, 1000);
     if (byTap && window.matchMedia && window.matchMedia("(max-width:1099px)").matches) pane.scrollIntoView({ block: "start" });
   }
@@ -136,7 +140,7 @@
     const head = el("header", "run-head");
     const title = el("div", "rh-title"); title.append(el("h2", "", ""), el("span", "pill", ""), el("span", "code", ""));
     const sub = el("p", "rh-sub", ""); sub.id = "rh-sub";
-    const side = el("div", "rh-actions"); side.append(replayButton(name));
+    const side = el("div", "rh-actions"); side.append(replayButton());
     head.append(title, sub, side);
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
@@ -145,7 +149,7 @@
     const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
     left.append(calls);
     const feed = el("section", "feed");
-    const fh = el("div", "feed-head"); fh.append(el("h3", "", "Events, newest first"), filters());
+    const fh = el("div", "feed-head"); const heading = el("h3", "", "Events, newest first"); heading.id = "event-heading"; fh.append(heading, filters());
     feed.append(fh, el("ol", "events hide-reads"));
     const work = el("div", "work"); work.append(left, feed);
     pane.replaceChildren(head, metrics, work);
@@ -169,19 +173,25 @@
 
   async function refresh(first) {
     if (!current) return;
-    const name = current;
+    const name = current, version = generation;
     try {
       const [m, u, ev] = await Promise.all([get(`/ui/api/runs/${name}`), get(`/ui/api/runs/${name}/usage`), get(`/ui/api/runs/${name}/events?after=${first ? 0 : last}&limit=200`)]);
-      if (name !== current) return;
+      if (version !== generation) return;
       meta = m; usage = u;
       if (first) skeleton(name);
       const list = $("run").querySelector("ol.events");
-      // Newest on top: each batch is laid down oldest to newest, each at the top, so nothing needs scrolling.
-      for (const e of ev.events) { trace.push(e); const li = drawEvent(e); if (!first) li.classList.add("fresh"); list.prepend(li); }
-      last = ev.last;
-      drawHead(); drawMetrics(); drawUsage($("usage"), u); drawTimeline();
+      // Polling remains active while browsing history. Preserve existing event nodes and filter state.
+      const seen = new Set(trace.map((e) => e.seq));
+      for (const e of ev.events) {
+        if (seen.has(e.seq)) continue;
+        seen.add(e.seq); trace.push(e); const li = drawEvent(e);
+        if (playhead === null) { if (!first) li.classList.add("fresh"); list.prepend(li); }
+        else list.append(li);
+      }
+      last = Math.max(last, ev.last); historyLoading = ev.events.length === 200;
+      updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawTimeline(); paintPlayback();
       timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) ? 2500 : 8000);
-    } catch (e) { if (e.message !== "auth") link("unavailable", false); timer = setTimeout(() => refresh(false), 8000); }
+    } catch (e) { if (version !== generation || e.message === "auth") return; link("unavailable", false); timer = setTimeout(() => refresh(!$("timeline")), 8000); }
   }
 
   function drawHead() {
@@ -197,8 +207,8 @@
   }
   // What changes every second without a request: elapsed time, how long it has been quiet.
   function drawLive() {
-    const sub = $("rh-sub"); if (!sub || !meta || !trace.length) return;
-    const r = meta.run, live = ACTIVE.includes(r.state), first = Number(trace[0].at), lastAt = Number(trace[trace.length - 1].at);
+    const sub = $("rh-sub"); if (!sub || !meta || !recorded) return;
+    const r = meta.run, live = ACTIVE.includes(r.state), first = recorded.start, lastAt = recorded.end;
     const quiet = Date.now() - lastAt, bits = [];
     bits.push("Started " + clock(first) + " " + zoneName());
     bits.push((live ? "running for " : "ran for ") + span((live ? Date.now() : lastAt) - first));
@@ -231,22 +241,121 @@
     drawLive();
   }
 
-  function replayButton(name) {
-    const b = el("button", "replay", "Replay run"); b.type = "button";
-    b.addEventListener("click", async () => {
-      b.disabled = true; clearTimeout(timer);
-      try {
-        const all = []; let after = 0;
-        for (let i = 0; i < 40; i++) { const ev = await get(`/ui/api/runs/${name}/events?after=${after}&limit=200`); all.push(...ev.events); after = ev.last; if (ev.events.length < 200) break; }
-        if (name !== current) return;
-        const list = $("run").querySelector("ol.events"); list.replaceChildren(); trace = []; selected = null;
-        const quick = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        for (const e of all) { trace.push(e); list.prepend(drawEvent(e)); drawTimeline(); if (!quick) await new Promise((r) => setTimeout(r, 120)); if (name !== current) return; }
-        last = after;
-      } catch (e) { if (e.message !== "auth") link("unavailable", false); }
-      finally { b.disabled = false; if (name === current) timer = setTimeout(() => refresh(false), 3000); }
-    });
+  // Playback is a read-only view over the event log. Inference, tools and delivery are never replayed.
+  function replayButton() {
+    const b = el("button", "replay", "Replay run"); b.type = "button"; b.id = "replay-run"; b.disabled = true;
+    b.addEventListener("click", () => playPlayback(true));
     return b;
+  }
+
+  function updateRecorded() {
+    playable = trace.filter((e) => typeof e.at === "number" && Number.isFinite(e.at)).slice().sort((a, b) => Number(a.at) - Number(b.at) || a.seq - b.seq);
+    if (!playable.length) { recorded = null; return; }
+    let start = Number(playable[0].at);
+    for (const e of playable) {
+      const latency = e.kind === "model.response" ? Number(parse(e.data)?.latencyMs || 0) : 0;
+      start = Math.min(start, Number(e.at) - (Number.isFinite(latency) ? Math.max(0, latency) : 0));
+    }
+    recorded = { start, end: Number(playable[playable.length - 1].at) };
+  }
+
+  function playbackBox() {
+    const box = el("div", "playback"); box.setAttribute("aria-label", "Recorded playback"); box.setAttribute("role", "group");
+    const times = el("div", "pb-times"), elapsed = el("span", "", "0s"); elapsed.id = "pb-elapsed";
+    const status = el("span", "pb-status", "Waiting for events"); status.id = "pb-status";
+    const total = el("span", "", "0s"); total.id = "pb-total"; times.append(elapsed, status, total);
+    const slider = el("input", "pb-slider"); slider.type = "range"; slider.min = "0"; slider.max = "0"; slider.step = "1"; slider.value = "0";
+    slider.id = "pb-slider"; slider.disabled = true; slider.setAttribute("aria-label", "Seek recorded execution");
+    slider.addEventListener("input", () => { if (recorded) { pausePlayback(); seek(recorded.start + Number(slider.value)); } });
+    slider.addEventListener("keydown", (ev) => {
+      if (!recorded || !["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(ev.key)) return;
+      ev.preventDefault(); pausePlayback();
+      const base = playhead ?? recorded.end;
+      const next = ev.key === "Home" ? recorded.start : ev.key === "End" ? recorded.end :
+        base + (["ArrowLeft", "ArrowDown", "PageDown"].includes(ev.key) ? -1 : 1) * (ev.key.startsWith("Page") ? 30000 : 5000);
+      seek(next);
+    });
+    const controls = el("div", "pb-controls");
+    const btn = (id, label, aria, action) => { const b = el("button", "pb-btn", label); b.id = id; b.type = "button"; b.disabled = true; b.setAttribute("aria-label", aria); b.addEventListener("click", action); return b; };
+    const prev = btn("pb-prev", "⏮", "Previous recorded event", () => step(selected, -1));
+    const play = btn("pb-play", "▶ Play", "Play recorded history", () => playbackTimer === null ? playPlayback(false) : (pausePlayback(), paintPlayback()));
+    const next = btn("pb-next", "⏭", "Next recorded event", () => step(selected, 1));
+    const speed = el("select", "pb-speed"); speed.id = "pb-speed"; speed.setAttribute("aria-label", "Playback speed");
+    for (const n of [1, 4, 8, 16, 64]) { const option = el("option", "", n + "×"); option.value = String(n); speed.append(option); }
+    speed.value = String(playbackSpeed); speed.addEventListener("change", () => { playbackSpeed = Number(speed.value); });
+    const live = btn("pb-live", "Latest", "Return to latest events", goLatest);
+    controls.append(prev, play, next, speed, live); box.append(times, slider, controls);
+    return box;
+  }
+
+  function setAnalysis(on) {
+    const list = $("run").querySelector("ol.events"), h = $("event-heading");
+    if (!list || list.classList.contains("analysis") === on) return;
+    list.classList.toggle("analysis", on);
+    // Preserve the existing nodes (including expanded event details) rather than rerendering.
+    list.append(...Array.from(list.children).reverse());
+    if (h) h.textContent = on ? "Execution transcript" : "Events, newest first";
+  }
+
+  function eventAt(time) {
+    let lo = 0, hi = playable.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (Number(playable[mid].at) <= time) lo = mid + 1; else hi = mid; }
+    return playable[lo - 1];
+  }
+
+  function seek(time, seq) {
+    if (!recorded) return;
+    playhead = Math.max(recorded.start, Math.min(recorded.end, time));
+    setAnalysis(true);
+    const event = seq === undefined ? eventAt(playhead) : trace.find((e) => e.seq === seq);
+    setSelected(event?.seq ?? null, true);
+    if (!timelineScale || playhead < timelineScale.t0 || playhead > timelineScale.t1) drawTimeline();
+    paintPlayback();
+  }
+
+  function pausePlayback() {
+    if (playbackTimer !== null) clearInterval(playbackTimer);
+    playbackTimer = null;
+  }
+
+  function playPlayback(restart) {
+    if (!recorded) return;
+    pausePlayback();
+    if (restart || playhead === null || playhead >= recorded.end) seek(recorded.start);
+    let previous = performance.now();
+    playbackTimer = setInterval(() => {
+      const now = performance.now(), next = (playhead ?? recorded.start) + (now - previous) * playbackSpeed;
+      previous = now;
+      seek(next);
+      if (next >= recorded.end) { pausePlayback(); paintPlayback(); }
+    }, 100);
+    paintPlayback();
+  }
+
+  function goLatest() {
+    pausePlayback(); playhead = null; setAnalysis(false); setSelected(null, false); drawTimeline(); paintPlayback();
+    const feed = $("run").querySelector(".feed"); if (feed) feed.scrollTop = 0;
+  }
+
+  function paintPlayback() {
+    const slider = $("pb-slider"); if (!slider) return;
+    const active = recorded !== null, live = !!meta && ACTIVE.includes(meta.run.state);
+    const duration = active ? Math.max(0, recorded.end - recorded.start) : 0;
+    const position = active ? Math.max(0, Math.min(duration, (playhead ?? recorded.end) - recorded.start)) : 0;
+    slider.max = String(Math.ceil(duration)); slider.value = String(Math.round(position)); slider.disabled = !active;
+    slider.setAttribute("aria-valuetext", span(position) + " of " + span(duration));
+    $("pb-elapsed").textContent = span(position); $("pb-total").textContent = span(duration);
+    $("pb-status").textContent = historyLoading ? "Loading recorded history…" : trace.some((e) => e.kind === "trace.truncated") ? "Recording truncated" : !active ? "Waiting for events" : playhead === null ? (live ? "Live" : "Latest recorded event") : "Viewing recorded history";
+    const playing = playbackTimer !== null, play = $("pb-play");
+    play.textContent = playing ? "Ⅱ Pause" : "▶ Play"; play.setAttribute("aria-label", playing ? "Pause recorded history" : "Play recorded history");
+    for (const id of ["pb-play", "pb-prev", "pb-next", "replay-run"]) $(id).disabled = !active;
+    const latest = $("pb-live"); latest.textContent = live ? "Go live" : "Latest"; latest.disabled = playhead === null;
+    const line = $("playhead-line"), knob = $("playhead-knob");
+    if (line && knob && timelineScale) {
+      const visible = playhead !== null && playhead >= timelineScale.t0 && playhead <= timelineScale.t1;
+      line.setAttribute("visibility", visible ? "visible" : "hidden"); knob.setAttribute("visibility", visible ? "visible" : "hidden");
+      if (visible) { const px = timelineScale.x(playhead); line.setAttribute("x1", px); line.setAttribute("x2", px); knob.setAttribute("cx", px); }
+    }
   }
 
   function drawUsage(box, u) {
@@ -400,11 +509,11 @@
   }
 
   function drawEvent(e, inspector) {
-    const kind = String(e.kind ?? ""), d = parse(e.data ?? e.detail ?? e.payload ?? {}), at = Number(e.at ?? e.ts ?? Date.now());
+    const kind = String(e.kind ?? ""), d = parse(e.data ?? e.detail ?? e.payload ?? {}), timestamp = e.at ?? e.ts, at = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : null;
     const x = typeof d === "object" && d !== null ? describe(kind, d, e.seq) : { label: kind, text: String(d), body: el("div", "ev-body"), bad: false };
     const li = el(inspector ? "div" : "li", "ev ev-" + kind.replace(/[^a-z]/g, "") + (x.bad ? " is-bad" : "") + (!inspector && selected === e.seq ? " sel" : ""));
-    li.dataset.at = String(at); li.dataset.seq = String(e.seq ?? "");
-    const w = el("span", "when", clock(at)); w.dataset.at = String(at);
+    li.dataset.seq = String(e.seq ?? "");
+    const w = el("span", "when", at === null ? "Unknown time" : clock(at)); if (at !== null) { li.dataset.at = String(at); w.dataset.at = String(at); }
     const head = el(inspector ? "div" : "button", "ev-line"); if (!inspector) { head.type = "button"; head.setAttribute("aria-label", "Show details: " + x.label + " " + x.text); head.addEventListener("click", () => select(e.seq)); }
     head.append(w, el("span", "kind", (x.bad ? "✕ " : "") + x.label), el("span", "ev-text", x.text));
     li.append(head);
@@ -412,7 +521,7 @@
       if (x.body.childNodes.length) li.append(x.body);
       const raw = el("details", "raw"); raw.append(el("summary", "", "Raw data"), el("pre", "", typeof d === "string" ? d : JSON.stringify(d, null, 2)));
       li.append(raw);
-    } else if (x.body.childNodes.length && (kind === "run.outcome" || kind === "model.response")) li.append(x.body);
+    } else if (x.body.childNodes.length && ["run.outcome", "model.response", "model.request"].includes(kind)) li.append(x.body);
     return li;
   }
 
@@ -420,12 +529,11 @@
   // A time axis along the top with its labels, one named lane for each kind of thing (the model, files read, edits,
   // problems), the stretch between calls shaded when it is long, a "now" line while the run is live, and range
   // presets. Selecting a mark shows that event in the inspector beside it; the page does not move.
-  const SELECTABLE = ["model.response", "run.outcome", "model.error", "repo.error"];
   function timelineBox() {
     const box = el("div", "timeline"); box.id = "timeline";
     const bar = el("div", "tl-bar");
     const rg = el("div", "seg"); rg.setAttribute("role", "group"); rg.setAttribute("aria-label", "Range");
-    for (const [ms, label] of [[0, "Whole run"], [300000, "Last 5 min"], [60000, "Last 1 min"]]) {
+    for (const [ms, label] of [[0, "Whole run"], [300000, "5 min window"], [60000, "1 min window"]]) {
       const b = el("button", "tz" + (range === ms ? " on" : ""), label); b.type = "button"; b.dataset.range = String(ms); b.setAttribute("aria-pressed", String(range === ms));
       b.addEventListener("click", () => { range = ms; for (const x of box.querySelectorAll("button[data-range]")) { const on = Number(x.dataset.range) === range; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on)); } drawTimeline(); });
       rg.append(b);
@@ -434,24 +542,25 @@
     tzg.append(el("span", "seg-label", "Times:"));
     for (const [v, label] of [["utc", "UTC"], ["local", "Local"]]) {
       const b = el("button", "tz" + (tz === v ? " on" : ""), label); b.type = "button"; b.dataset.tz = v; b.setAttribute("aria-pressed", String(tz === v));
-      b.addEventListener("click", () => { tz = v; try { localStorage.setItem("symphony.tz", v); } catch {} for (const x of document.querySelectorAll("button[data-tz]")) { x.classList.toggle("on", x.dataset.tz === tz); x.setAttribute("aria-pressed", String(x.dataset.tz === tz)); } for (const w of document.querySelectorAll(".ev .when")) w.textContent = clock(Number(w.dataset.at)); drawTimeline(); drawLive(); });
+      b.addEventListener("click", () => { tz = v; try { localStorage.setItem("symphony.tz", v); } catch {} for (const x of document.querySelectorAll("button[data-tz]")) { x.classList.toggle("on", x.dataset.tz === tz); x.setAttribute("aria-pressed", String(x.dataset.tz === tz)); } for (const w of document.querySelectorAll(".ev .when[data-at]")) w.textContent = clock(Number(w.dataset.at)); drawTimeline(); drawLive(); });
       tzg.append(b);
     }
     bar.append(rg, tzg);
-    box.append(bar, el("div", "tl-svg"), el("p", "tl-sum", ""));
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => drawTimeline()).observe(box);
+    box.append(bar, el("div", "tl-svg"), playbackBox(), el("p", "tl-sum", ""));
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (box === $("timeline")) drawTimeline(); }).observe(box);
     return box;
   }
 
   function drawTimeline() {
-    const box = $("timeline"); if (!box || !trace.length) return;
+    const box = $("timeline"); if (!box || !recorded) return;
     const NS = "http://www.w3.org/2000/svg", wrap = box.querySelector(".tl-svg");
     const W = Math.max(360, Math.floor(wrap.clientWidth || 1000)), GUT = W < 520 ? 66 : 96, H = 214, L = GUT + 4, R = W - 10;
-    const first = Math.min(...trace.map((e) => Number(e.at) - (parse(e.data).latencyMs || 0)));
-    const running = !!meta && ACTIVE.includes(meta.run.state), now = Date.now();
-    const end = Math.max(running ? now : 0, ...trace.map((e) => Number(e.at)));
-    const t0 = range ? Math.max(first, end - range) : first, t1 = end;
+    const first = recorded.start, running = !!meta && ACTIVE.includes(meta.run.state), now = Date.now();
+    const end = Math.max(running ? now : 0, recorded.end);
+    const t1 = range && playhead !== null ? Math.min(end, Math.max(first + range, playhead + range / 2)) : end;
+    const t0 = range ? Math.max(first, t1 - range) : first;
     const x = (t) => L + ((Math.min(Math.max(t, t0), t1) - t0) / Math.max(1, t1 - t0)) * (R - L);
+    timelineScale = { t0, t1, x };
     const mk = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text !== undefined) n.textContent = text; return n; };
     const tip = (node, text) => { const t = document.createElementNS(NS, "title"); t.textContent = text; node.append(t); return node; };
     const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, width: String(W), height: String(H), class: "tl", role: "group", "aria-label": "Run timeline" });
@@ -467,17 +576,17 @@
         mk("text", { x: px, y: 28, class: "axis2", "text-anchor": anchor }, "+" + span(t - first)));
     }
     // the stretches with no model call, when they are long enough to matter
-    const spans = trace.filter((e) => e.kind === "model.response").map((e) => [Number(e.at) - (parse(e.data).latencyMs || 0), Number(e.at)]).sort((a, b) => a[0] - b[0]);
+    const spans = playable.filter((e) => e.kind === "model.response").map((e) => [Number(e.at) - (parse(e.data).latencyMs || 0), Number(e.at)]).sort((a, b) => a[0] - b[0]);
     let cursor = first;
     for (const [a, b] of spans) { if (a - cursor > 5000 && a > t0 && cursor < t1) svg.append(tip(mk("rect", { x: x(cursor), y: lanes.model[0], width: Math.max(1, x(a) - x(cursor)), height: lanes.model[1] - lanes.model[0], class: "gap" }), "No model call for " + span(a - cursor))); cursor = Math.max(cursor, b); }
-    if (running && now - cursor > 5000) svg.append(tip(mk("rect", { x: x(cursor), y: lanes.model[0], width: Math.max(1, x(now) - x(cursor)), height: lanes.model[1] - lanes.model[0], class: "gap" }), "No model call for " + span(now - cursor)));
-    const marks = [], mark = (node, e, name) => { node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.setAttribute("aria-label", name); if (selected === e.seq) node.classList.add("sel"); node.addEventListener("click", () => select(e.seq)); node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(e.seq); } else if (ev.key === "ArrowRight") { ev.preventDefault(); step(e.seq, 1); } else if (ev.key === "ArrowLeft") { ev.preventDefault(); step(e.seq, -1); } }); svg.append(node); marks.push(node); };
+    if (running && now - cursor > 5000 && cursor < t1 && now > t0) svg.append(tip(mk("rect", { x: x(cursor), y: lanes.model[0], width: Math.max(1, x(now) - x(cursor)), height: lanes.model[1] - lanes.model[0], class: "gap" }), "No model call for " + span(now - cursor)));
+    const marks = [], mark = (node, e, name) => { node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.setAttribute("aria-label", name); node.dataset.seq = String(e.seq); if (selected === e.seq) node.classList.add("sel"); node.addEventListener("click", () => select(e.seq)); node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(e.seq); } else if (ev.key === "ArrowRight") { ev.preventDefault(); step(e.seq, 1); } else if (ev.key === "ArrowLeft") { ev.preventDefault(); step(e.seq, -1); } }); svg.append(node); marks.push(node); };
     let modelMs = 0;
-    for (const e of trace) {
+    for (const e of playable) {
       const d = parse(e.data), at = Number(e.at);
       if (e.kind === "model.response") {
         const lat = d.latencyMs || 0, a = x(at - lat), b = x(at); modelMs += lat;
-        if (at < t0) continue;
+        if (at < t0 || at - lat > t1) continue;
         const w = Math.max(2, b - a - 1), slow = lat > 60000;
         const name = `Call ${d.call}, replied in ${span(lat)}, ${num(d.usage?.completion ?? 0)} tokens`;
         const r = tip(mk("rect", { x: a, y: lanes.model[0] + 2, width: w, height: lanes.model[1] - lanes.model[0] - 4, class: "mcall" + (slow ? " slow" : "") }), name + (d.usage?.reasoning != null ? ` (${num(d.usage.reasoning)} reasoning)` : ""));
@@ -486,15 +595,24 @@
         else if (w > 30) svg.append(mk("text", { x: a + 4, y: (lanes.model[0] + lanes.model[1]) / 2 + 4, class: "bar-label" }, `#${d.call}`));
         for (const c of d.toolCalls || []) if (c.name === "propose_edit" || c.name === "propose_new_file") { const cy = (lanes.edit[0] + lanes.edit[1]) / 2, m = tip(mk("path", { d: `M${b} ${cy - 8} l7 8 l-7 8 l-7 -8 z`, class: "prop" }), `${c.name} ${c.path ?? ""}`); mark(m, e, `${c.name === "propose_edit" ? "Edit" : "New file"}: ${fileName(c.path)}, in call ${d.call}`); }
       } else if (e.kind === "repo.read") {
-        if (at >= t0) svg.append(tip(mk("line", { x1: x(at), x2: x(at), y1: lanes.read[0] + 3, y2: lanes.read[1] - 3, class: "read" }), `Read ${d.path ?? ""}`));
+        if (at >= t0 && at <= t1) svg.append(tip(mk("line", { x1: x(at), x2: x(at), y1: lanes.read[0] + 3, y2: lanes.read[1] - 3, class: "read" }), `Read ${d.path ?? ""}`));
       } else if (e.kind === "model.error" || e.kind === "repo.error" || e.kind === "run.outcome") {
-        if (at >= t0) mark(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), e.kind + (d.code ? " " + d.code : "")), e, e.kind === "run.outcome" ? "Result: " + (d.outcome || "ended") : "Error: " + e.kind);
+        if (at >= t0 && at <= t1) mark(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), e.kind + (d.code ? " " + d.code : "")), e, e.kind === "run.outcome" ? "Result: " + (d.outcome || "ended") : "Error: " + e.kind);
       } else if (e.kind === "model.request") {
-        for (const m of d.new || []) if (problem(m) && at >= t0) svg.append(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), "Refused: " + String(m.preview).slice(0, 90)));
+        for (const m of d.new || []) if (problem(m) && at >= t0 && at <= t1) svg.append(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), "Refused: " + String(m.preview).slice(0, 90)));
       }
     }
-    if (running) svg.append(mk("line", { x1: x(now), x2: x(now), y1: 34, y2: 190, class: "now" }), mk("text", { x: Math.min(x(now), R - 4), y: 205, class: "now-label", "text-anchor": "end" }, "now"));
-    wrap.replaceChildren(svg);
+    if (running && now <= t1) svg.append(mk("line", { x1: x(now), x2: x(now), y1: 34, y2: 190, class: "now" }), mk("text", { x: Math.min(x(now), R - 4), y: 205, class: "now-label", "text-anchor": "end" }, "now"));
+    const line = mk("line", { id: "playhead-line", x1: L, x2: L, y1: 34, y2: 190, class: "playhead", "aria-hidden": "true" });
+    const knob = mk("circle", { id: "playhead-knob", cx: L, cy: 34, r: 4, class: "playhead-knob", "aria-hidden": "true" });
+    svg.append(line, knob);
+    svg.addEventListener("click", (ev) => {
+      if (ev.target.closest("[role=button]")) return;
+      const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) * W / rect.width;
+      if (px < L || px > R) return;
+      pausePlayback(); seek(t0 + (px - L) / (R - L) * (t1 - t0));
+    });
+    wrap.replaceChildren(svg); paintPlayback();
     const busy = Math.min(modelMs, end - first), pct = Math.round((busy / Math.max(1, end - first)) * 100);
     box.querySelector(".tl-sum").textContent = `${zoneName()} · ${span(end - first)} in all · the model was working for ${span(busy)} (${pct}%) · ${trace.length} events${running ? " · live" : ""}`;
   }
@@ -505,20 +623,40 @@
     return box;
   }
   function select(seq) {
-    selected = seq;
-    const e = trace.find((x) => x.seq === seq), box = $("inspector"); if (!e || !box) return;
-    const bar = el("div", "insp-bar"), title = el("h3", "", "Selected event");
-    const btn = (label, aria, fn) => { const b = el("button", "insp-btn", label); b.type = "button"; b.setAttribute("aria-label", aria); b.addEventListener("click", fn); return b; };
-    bar.append(title, btn("◀", "Previous event", () => step(seq, -1)), btn("▶", "Next event", () => step(seq, 1)), btn("Close", "Close the selected event", () => deselect()));
-    box.replaceChildren(bar, drawEvent(e, true)); box.hidden = false;
-    for (const n of document.querySelectorAll("#run .sel")) n.classList.remove("sel");
-    const li = document.querySelector(`ol.events .ev[data-seq="${seq}"]`); if (li) li.classList.add("sel");
-    drawTimeline();
+    const e = trace.find((x) => x.seq === seq);
+    if (!e) return;
+    pausePlayback();
+    if (recorded && typeof e.at === "number" && Number.isFinite(e.at)) seek(Number(e.at), seq);
+    else setSelected(seq, true);
   }
-  function deselect() { selected = null; const box = $("inspector"); if (box) { box.hidden = true; box.replaceChildren(); } for (const n of document.querySelectorAll("#run .sel")) n.classList.remove("sel"); drawTimeline(); }
+  function setSelected(seq, scroll) {
+    const box = $("inspector"); if (!box || selected === seq) return;
+    selected = seq;
+    const e = trace.find((x) => x.seq === seq);
+    if (e) {
+      const bar = el("div", "insp-bar"), title = el("h3", "", "Selected event");
+      const btn = (label, aria, fn) => { const b = el("button", "insp-btn", label); b.type = "button"; b.setAttribute("aria-label", aria); b.addEventListener("click", fn); return b; };
+      bar.append(title, btn("◀", "Previous event", () => step(seq, -1)), btn("▶", "Next event", () => step(seq, 1)), btn("Close", "Close the selected event", () => deselect()));
+      box.replaceChildren(bar, drawEvent(e, true)); box.hidden = false;
+    } else { box.hidden = true; box.replaceChildren(); }
+    for (const n of document.querySelectorAll("#run .sel")) n.classList.remove("sel");
+    if (!e) return;
+    for (const n of document.querySelectorAll(".tl [data-seq]")) if (n.dataset.seq === String(seq)) n.classList.add("sel");
+    const feed = $("run").querySelector(".feed"), li = feed?.querySelector(`.ev[data-seq="${seq}"]`);
+    if (!li) return;
+    li.classList.add("sel");
+    // Scroll the transcript, not the page or playback controls.
+    if (scroll && feed.scrollHeight > feed.clientHeight) {
+      const fr = feed.getBoundingClientRect(), lr = li.getBoundingClientRect();
+      if (lr.top < fr.top || lr.top > fr.bottom - 40) feed.scrollTop += lr.top - fr.top;
+    }
+  }
+  function deselect() { pausePlayback(); setSelected(null, false); paintPlayback(); }
   function step(seq, dir) {
-    const list = trace.filter((e) => SELECTABLE.includes(e.kind)), i = list.findIndex((e) => e.seq === seq);
-    const next = list[Math.min(list.length - 1, Math.max(0, (i < 0 ? 0 : i) + dir))]; if (next) select(next.seq);
+    if (!playable.length) return;
+    const i = playable.findIndex((e) => e.seq === seq);
+    const index = i >= 0 ? i + dir : playhead === null ? (dir < 0 ? playable.length - 1 : 0) : playable.findIndex((e) => Number(e.at) >= playhead);
+    const next = playable[Math.min(playable.length - 1, Math.max(0, index))]; if (next) select(next.seq);
   }
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && selected !== null) deselect(); });
 
