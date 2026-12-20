@@ -33,7 +33,10 @@ MODEL_TIMEOUT_SECONDS = 290
 # Reconnection is owned by the durable-call transport. SDK retries would invent a new billable call id.
 MODEL_RETRIES = 0
 OPERATION_RETRIES = 2
-RECURSION_LIMIT = 220
+# Every model call is two graph steps (the model, then its tools) and a run may make up to 320 of them (the floor for a
+# 14-path scope), so 220 stopped a run at 110 calls with 209 still in budget (run 17 of ticket 30). Twice the largest call
+# budget, with margin; the broker's call count stays the real bound.
+RECURSION_LIMIT = 700
 MODEL = "subconscious/deepseek-v4.1-flash-marathon"
 
 def resumable_transport(base, *, timeout=MODEL_TIMEOUT_SECONDS, clock=time.time, pause=time.sleep):
