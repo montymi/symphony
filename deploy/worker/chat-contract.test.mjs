@@ -47,3 +47,17 @@ test("failed spend reservation prevents network access",async()=>{
  const infer=subconsciousInference({token:"fake",baseURL:"https://api.subconscious.dev/v1",model,tariff:{inputPerMillion:300000,outputPerMillion:1200000,overheadTokens:128},reserveSpend:async()=>{throw Error("budget");},fetcher:async()=>assert.fail("network must not run")});
  await assert.rejects(infer({kind:"model.infer",model,chat,maxOutputTokens:128}));
 });
+test("the operator's thinking switch is sent to Subconscious, and unset sends nothing extra",async()=>{
+ const op={kind:"model.infer",model,chat,maxOutputTokens:128,runId:"r",requestId:"q"};
+ const completion={id:"abc",model,choices:[{message:{role:"assistant",content:"ok"},finish_reason:"stop"}]};
+ const sent=async thinking=>{
+  let body;
+  const infer=subconsciousInference({token:"fake",baseURL:"https://api.subconscious.dev/v1",model,tariff:{inputPerMillion:300000,outputPerMillion:1200000,overheadTokens:128},reserveSpend:async()=>{},
+   ...(thinking===undefined?{}:{thinking}),fetcher:async(url,opts)=>{body=JSON.parse(opts.body);return new Response(JSON.stringify(completion));}});
+  await infer(op);return body;
+ };
+ assert.deepEqual(await sent(undefined),{...chat,model,max_tokens:128,stream:false});
+ assert.deepEqual((await sent("on")).chat_template_kwargs,{enable_thinking:true});
+ assert.deepEqual((await sent("off")).chat_template_kwargs,{enable_thinking:false});
+ assert.throws(()=>subconsciousInference({token:"fake",baseURL:"https://api.subconscious.dev/v1",model,tariff:{inputPerMillion:1,outputPerMillion:1,overheadTokens:128},reserveSpend:async()=>{},thinking:"high"}),/invalid Subconscious configuration/);
+});

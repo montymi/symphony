@@ -176,3 +176,11 @@ test("a completion keeps the model's reasoning, clipped to its own window, and t
  assert.equal(summarizeCompletion({choices:[{message:{content:"x",reasoning_content:5}}]}).reasoning,undefined);
  assert.equal(summarizeCompletion({choices:[{message:{content:"x"}}],usage:{completion_tokens_details:{reasoning_tokens:-1}}}).usage.reasoning,undefined);
 });
+
+test("reasoning given as think tags at the start of the content is split from the answer",()=>{
+ const s=summarizeCompletion({choices:[{message:{role:"assistant",content:"<think>plan the edit\nthen do it</think>\n\nDone."},finish_reason:"stop"}]});
+ assert.equal(s.reasoning,"plan the edit\nthen do it");assert.equal(s.content,"Done.");assert.equal(s.contentLength,5);
+ // a real reasoning field wins, and content with no tags is left alone
+ assert.equal(summarizeCompletion({choices:[{message:{content:"<think>x</think>y",reasoning_content:"real"}}]}).reasoning,"real");
+ const plain=summarizeCompletion({choices:[{message:{content:"no tags"}}]});assert.equal(plain.reasoning,undefined);assert.equal(plain.content,"no tags");
+});
