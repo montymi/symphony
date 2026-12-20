@@ -120,6 +120,8 @@ verification of an existing PR, never creation. Only confirmed submission and a 
 lock identity, stopped runs and submitted receipt release the queue. A lost Sesh reply remains recoverable.
 
 Logs use `SESH_DELIVERY released|retained t<id> r<revision> <code>` without source content, nonces or credentials.
+
+A recovery that completes delivery records `delivery.recovered` with the PR in the run trace, so the timeline does not end on the failure that interrupted it. Pull requests are read with the write credential, so the read credential only needs `contents:read`; the write credential needs `contents:write` and `pull_requests:write`.
 `delivery_pr_unknown`, `delivery_pr_ambiguous`, `delivery_*_mismatch` and `delivery_base_changed` need owner review.
 `delivery_claim_expired` needs owner reconciliation; `delivery_github_unavailable` and `delivery_unconfirmed`
 retain the journal for another verification attempt. Old delivery rows without a plan stay manual; their

@@ -127,7 +127,10 @@ export async function reconcileDelivery({store,client,runtime,owner,log=console.
   // after a lost response. Seeing 'review' alone is never treated as submission proof.
   if(await client.submit({claim,pr})!==true)return result(false,"delivery_submit_unconfirmed");
   if(delivery.state!=="submitted")store.markSubmitted(run.name,pr);
-  return store.releaseSubmittedDispatchLock(lock,run.name,pr)?result(true,"delivery_submitted"):result(false,"local_evidence_changed");
+  const released=store.releaseSubmittedDispatchLock(lock,run.name,pr);
+  // The run ended with the failure that interrupted delivery; say that delivery then completed, so the timeline does not end on it.
+  if(released)try{store.recordTrace?.(run.name,"delivery.recovered",{pr});}catch{}
+  return released?result(true,"delivery_submitted"):result(false,"local_evidence_changed");
  }catch(e){
   const code=typeof e?.code==="string"&&/^delivery_[a-z_]{1,32}$/.test(e.code)?e.code:"delivery_unconfirmed";
   return result(false,code);

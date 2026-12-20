@@ -40,9 +40,10 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
  const scope={files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode})};
  const scopeHash=fileScopeHash(scope),allowed=new Set([...files,...newFiles]),additions=new Set(newFiles);
  const fail=(code,status)=>Object.assign(Error(code),{code,...(status===undefined?{}:{status})});
+// Reading pull requests uses the write credential: the read credential stays contents-only, which is all a source read needs.
  const request=async(method,path,body)=>{
   let res;
-  try{res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+(method==="GET"?readToken:token),Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});}
+  try{res=await fetcher(ROOT+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+(method==="GET"&&!path.startsWith("/pulls")?readToken:token),Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});}
   catch{throw Object.assign(fail("delivery_github_unavailable"),{detail:githubDetail(method,path)});}
   if(!res.ok||!res.body)throw Object.assign(fail("delivery_github_refused",res.status),{detail:githubDetail(method,path,res.status)});
   const reader=res.body.getReader();let size=0;const chunks=[];

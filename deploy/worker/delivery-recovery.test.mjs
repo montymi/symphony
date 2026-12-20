@@ -63,6 +63,8 @@ for(const boundary of ["/git/refs","/pulls"]){
   assert.equal(k.store.getDelivery(k.plan.name).state,"writing");
   k.reopen();k.git.hook=undefined;
   assert.deepEqual(await k.recover(),{released:true,code:"delivery_submitted"});
+  const done=k.store.traceEvents(k.plan.name,0,100).filter(e=>e.kind==="delivery.recovered");
+  assert.equal(done.length,1,"recovery says delivery completed");assert.match(done[0].data.pr,/^https:\/\/github\.com\/montymi\/sesh\/pull\/\d+$/);
   assert.equal(k.store.dispatchRecovery(),undefined);assert.equal(k.transitions,1);assert.equal(k.submits,1);
   for(const path of ["/git/commits","/git/refs","/pulls"])assert.equal(posts(k).filter(c=>c.path===path).length,1);
   assert.equal(k.store.getDeliveryIntent(k.plan.name).payload,null);
