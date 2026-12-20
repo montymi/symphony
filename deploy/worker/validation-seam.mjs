@@ -79,23 +79,38 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
      ...(profile.image?{image:profile.image}:{}),
      source:{type:"git",url:repoUrl(repo.name),revision:repo.commit,depth:1,...(c.gitToken?{username:"x-access-token",password:c.gitToken}:{})},
      persistent:false,timeout:sandboxTimeout,resources:{vcpus:2},ports:[],networkPolicy:{allow:[...profile.hosts]}});
+    // Where the clone is. The universal image clones into /vercel/<repo> while commands start in /vercel, so a command with no
+    // directory finds no repository; an older image clones into its default directory. Commands and writes use the clone's own path.
+    let root;
+    for(const d of [`/vercel/${repo.name.split("/")[1]}`,"/vercel/sandbox"]){
+     try{await run(vm,{cmd:"git",args:["rev-parse","--show-toplevel"],cwd:d},30000);root=d;break;}catch{}
+    }
+    const at=cwd=>root?(cwd&&cwd!=="."?`${root}/${cwd}`:root):cwd;
+    const inRoot=(spec,ms)=>run(vm,root?{...spec,cwd:at(spec.cwd)}:spec,ms);
     stage="verify_base";
-    const git=async args=>run(vm,{cmd:"git",args},30000);
-    const exact=async(head,tree)=>{
-     if((await git(["rev-parse","HEAD"])).trim()!==head||(await git(["rev-parse","HEAD^{tree}"])).trim()!==tree)throw refused("commit_mismatch");
+    const git=async args=>inRoot({cmd:"git",args},30000);
+    // `named` makes the first check say which of the three git commands refused (verify_head, verify_tree, verify_diff).
+    const exact=async(head,tree,named)=>{
+     if(named)stage="verify_head";
+     const h=(await git(["rev-parse","HEAD"])).trim();
+     if(named)stage="verify_tree";
+     const t=(await git(["rev-parse","HEAD^{tree}"])).trim();
+     if(h!==head||t!==tree)throw refused("commit_mismatch");
+     if(named)stage="verify_diff";
      await git(["diff","--exit-code","HEAD","--"]);
+     if(named)stage="verify_base";
     };
     const checks=async(on,head,tree)=>{
      for(const [i,check] of profile.checks.entries()){
       await exact(head,tree);
       const r=receipt.checks[(on==="base"?0:profile.checks.length)+i],start=now();
       Object.assign(r,{commit:head,tree});
-      try{await run(vm,check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
+      try{await inRoot(check,check.timeoutMs);await exact(head,tree);r.outcome="passed";}
       catch(e){r.outcome=e?.code==="validation_timeout"?"timeout":e?.code==="validation_output_truncated"?"output_limit":e?.code==="validation_check_failed"?"failed":"error";throw e;}
       finally{r.durationMs=Math.max(0,Math.min(check.timeoutMs+30000,now()-start));}
      }
     };
-    await exact(repo.commit,plan.baseTree);
+    await exact(repo.commit,plan.baseTree,true);
     stage="base_checks";
     await checks("base",repo.commit,plan.baseTree);
     stage="clean";
@@ -103,7 +118,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     // and dependencies). Otherwise a cache can accidentally test base code under a new HEAD.
     await git(["clean","-ffdqx"]);
     stage="write_files";
-    await vm.writeFiles(entries.map(([path,v])=>({path,content:Buffer.from(v)})));
+    await vm.writeFiles(entries.map(([path,v])=>({path:root?`${root}/${path}`:path,content:Buffer.from(v)})));
     stage="git_add";
     await git(["add","--",...entries.map(([path])=>path)]);
     stage="tree";
@@ -112,7 +127,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     const message="/tmp/symphony-validation-commit-message";
     await vm.writeFiles([{path:message,content:Buffer.from(plan.commit.message)}]);
     const a=plan.commit.author,committer=plan.commit.committer;
-    const head=await run(vm,{cmd:"env",args:[`GIT_AUTHOR_NAME=${a.name}`,`GIT_AUTHOR_EMAIL=${a.email}`,`GIT_AUTHOR_DATE=${a.date}`,
+    const head=await inRoot({cmd:"env",args:[`GIT_AUTHOR_NAME=${a.name}`,`GIT_AUTHOR_EMAIL=${a.email}`,`GIT_AUTHOR_DATE=${a.date}`,
      `GIT_COMMITTER_NAME=${committer.name}`,`GIT_COMMITTER_EMAIL=${committer.email}`,`GIT_COMMITTER_DATE=${committer.date}`,
      "git","-c","commit.gpgsign=false","commit-tree",plan.tree,"-p",plan.base,"-F",message]},30000);
     if(head.trim()!==plan.head)throw refused("commit_mismatch");
