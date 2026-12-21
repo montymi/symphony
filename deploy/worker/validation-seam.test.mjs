@@ -110,13 +110,29 @@ test("any policy language runs its exact configured checks on both commits",asyn
  assert.deepEqual(sb.log.created.networkPolicy,{allow:["github.com","crates.io","static.crates.io","index.crates.io"]});
  assert.equal(sb.log.commands.filter(c=>c.cmd==="cargo").length,2);
 });
+test("the exit code decides a pass: a noisy passing check passes, a noisy failing one says what flooded it",async()=>{
+ const warning="Warning: An update to Ticket inside a test was not wrapped in act(...).\n".repeat(20000);
+ const noisy=exitCode=>fakeSandbox({result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode,stdout:async()=>"",stderr:async()=>warning+"Tests: 1 failed\nTOKEN=hunter2secret\n"}:undefined});
+ const quiet=await seamFor(noisy(0)).validate(args);
+ assert.equal(validateReceipt(quiet,args.plan),quiet);
+ const failures=[],receipt=await seamFor(noisy(1)).validate({...args,onFailure:f=>failures.push(f)});
+ assert.equal(receipt.checks[0].outcome,"output_limit");
+ assert.throws(()=>validateReceipt(receipt,args.plan));
+ const [{output,assertionIds}]=failures;
+ assert.equal(assertionIds,undefined);
+ assert.match(output,/^The check exited with code 1 and printed 1\d{6} bytes; only 1048576 are kept/);
+ assert.match(output,/Most repeated lines:\n  \d+x Warning: An update to Ticket inside a test was not wrapped in act\(\.\.\.\)\./);
+ assert.match(output,/Tests: 1 failed\nTOKEN=\*\*\*/);
+ assert.ok(!output.includes("hunter2secret")&&Buffer.byteLength(output)<12000);
+ assert.ok(!JSON.stringify(receipt).includes("act("));
+});
 test("any failing, timing-out, truncated or throwing check refuses and still stops the sandbox",async()=>{
  const cases={
   nonzero:[{result:(c,a)=>c==="python3"&&a[0]==="manage.py"?{exitCode:1,stdout:async()=>"",stderr:async()=>""}:undefined},"validation_check_failed"],
   nonzero_first:[{result:c=>c==="git"?{exitCode:128,stdout:async()=>"",stderr:async()=>""}:undefined},"validation_check_failed"],
   mismatch:[{result:c=>c==="git"?{exitCode:0,stdout:async()=>"1".repeat(40),stderr:async()=>""}:undefined},"validation_commit_mismatch"],
-  bigout:[{result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:0,stdout:async()=>"x".repeat(1048577),stderr:async()=>""}:undefined},"validation_output_truncated"],
-  bigerr:[{result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:0,stdout:async()=>"",stderr:async()=>"x".repeat(1048577)}:undefined},"validation_output_truncated"],
+  bigout:[{result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:1,stdout:async()=>"x".repeat(1048577),stderr:async()=>""}:undefined},"validation_output_truncated"],
+  bigerr:[{result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:1,stdout:async()=>"",stderr:async()=>"x".repeat(1048577)}:undefined},"validation_output_truncated"],
   nonstring:[{result:(c,a)=>c==="python3"&&a[0]==="-m"?{exitCode:0,stdout:async()=>null,stderr:async()=>""}:undefined},"validation_output_truncated"],
   thrown:[{result:(c,a)=>{if(c==="python3"&&a[0]==="-m")throw Error("boom")}},"validation_failed"],
   createFails:[{createFails:true},"validation_failed"],

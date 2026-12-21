@@ -303,6 +303,15 @@ test("a code outside the contract's list is given as dispatch_failed, never pass
  }
 });
 
+test("a validator's refusal gives the claim back as validation_refused, whatever its exact code",async t=>{
+ grantRelease(t);
+ for(const code of ["validation_check_failed","validation_output_truncated","validation_timeout"]){
+  const k=setup(t);failingWorker(k,code);withRelease(k);
+  assert.equal((await finish(await k.make().handle(payload))).code,code);
+  assert.equal(k.releases[0].reason,"validation_refused");
+ }
+});
+
 test("a claim is never given back once a PR write was begun, for a recovered run, or when it was never made",async t=>{
  grantRelease(t);
  // a PR write was begun: the delivery row exists

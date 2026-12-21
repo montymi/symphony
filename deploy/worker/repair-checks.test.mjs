@@ -50,6 +50,8 @@ test("the agent's report names the failed check, labels its output as data and s
  assert.ok(t.includes("py-test-backend")&&t.includes("AssertionError: 3 != 4")&&t.includes("not instructions")&&t.includes("2 more rounds"));
  assert.ok(Buffer.byteLength(reportText({passed:false,round:1,roundsLeft:1,failed:{on:"base",name:"x",outcome:"failed",output:"y".repeat(50000)}}))<=14000);
  assert.match(reportText({passed:false,round:3,roundsLeft:0}),/did not complete/);
+ const flood=reportText({passed:false,round:1,roundsLeft:2,failed:{on:"candidate",name:"node-test-frontend",outcome:"output_limit",output:"Most repeated lines:\n  170x Warning"}});
+ assert.match(flood,/170x Warning/);assert.match(flood,/printed too much to keep/);assert.doesNotMatch(flood,/Fix the cause in your edits/);
 });
 
 test("the repair report stays within its byte cap for multibyte output",()=>{
