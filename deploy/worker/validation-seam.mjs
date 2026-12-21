@@ -58,11 +58,28 @@ function sanitized(text){
   .replace(/\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Za-z0-9_]*)\s*[=:]\s*\S+/gi,"$1=***");
  return s;
 }
-export function scrubOutput(text){
+export function scrubOutput(text,max=MAX_TAIL){
  let s=sanitized(text);
  const b=Buffer.from(s);
- if(b.length>MAX_TAIL)s="[earlier output omitted]\n"+b.subarray(b.length-MAX_TAIL).toString("utf8").replace(/^\uFFFD+/,"");
+ if(b.length>max)s="[earlier output omitted]\n"+b.subarray(b.length-max).toString("utf8").replace(/^\uFFFD+/,"");
  return s;
+}
+const FLOOD_SCAN=4194304,FLOOD_TAIL=8192,FLOOD_LINE=160,FLOOD_TOP=8;
+// What a failing check that printed more than MAX_OUTPUT was flooded with: how much it printed, the lines it repeated most
+// and the end of it. A flood is nearly always one warning printed hundreds of times, which the tail alone does not show.
+export function floodReport(out,err,exitCode){
+ const bytes=Buffer.byteLength(out)+Buffer.byteLength(err);
+ const text=sanitized((out+(out&&err?"\n":"")+err).slice(-FLOOD_SCAN));
+ const counts=new Map();
+ for(const raw of text.split("\n")){
+  const line=raw.trim().slice(0,FLOOD_LINE);
+  // Stack frames repeat more than the message above them and say less.
+  if(line.length>=12&&!/^at\s/.test(line))counts.set(line,(counts.get(line)??0)+1);
+ }
+ const top=[...counts].filter(([,n])=>n>=3).sort((a,b)=>b[1]-a[1]).slice(0,FLOOD_TOP);
+ return `The check exited with code ${Number.isInteger(exitCode)?exitCode:"unknown"} and printed ${bytes} bytes; only ${MAX_OUTPUT} are kept, so failures may be missing below.\n`+
+  (top.length?"Most repeated lines:\n"+top.map(([line,n])=>`  ${n}x ${line}`).join("\n")+"\n":"")+
+  "End of the output:\n"+scrubOutput(text,FLOOD_TAIL);
 }
 async function bounded(p,ms){ // overall deadline independent of the SDK honouring the abort signal
  let timer;
@@ -110,8 +127,11 @@ async function run(vm,spec,ms,feedback){
  const r=await bounded(vm.runCommand({cmd:spec.cmd,args:[...spec.args],...(spec.cwd?{cwd:spec.cwd}:{}),
   ...(feedback?{stdout:feedback.stdout,stderr:feedback.stderr}:{}),signal:AbortSignal.timeout(ms)}),ms);
  const out=await bounded(r.stdout(),ms),err=await bounded(r.stderr?.()??"",ms);
- if(typeof out!=="string"||typeof err!=="string"||Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT)throw refused("output_truncated");
+ if(typeof out!=="string"||typeof err!=="string")throw refused("output_truncated");
  if(r.exitCode!==0){
+  // The exit code decides whether a check passed. How much it printed only decides whether its failures can be read whole:
+  // a noisy check that exits 0 passed, and a failing one over the limit says what flooded it instead of nothing.
+  if(Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT)throw Object.assign(refused("output_truncated"),{output:floodReport(out,err,r.exitCode)});
   // The 12 KiB diagnostic tail can omit entire Jest failures. Match the
   // bounded command result before clipping, never the advisory live stream.
   const ids=[...new Set([out,err].flatMap(s=>assertionIds(sanitized(s))))];

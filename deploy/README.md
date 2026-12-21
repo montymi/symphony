@@ -37,6 +37,7 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
 | `worker_result_too_large` | the result outgrew the size limit |
 | `worker_failed` | any other non-zero exit; `dispatch_failed` means the failure was before or after the worker |
+| `validation_refused` | the trusted validator refused the candidate: any `validation_*` code, such as a failed check, a timeout or an output limit. The run's outcome keeps the exact code |
 
 The lock stays held after an unresolved failure (`lock_retained`). If the claim cannot be given back, the owner
 recovers it with `recover ticket #<id> revision <n>` once its lease expires. Recovering a Sesh claim alone does not
