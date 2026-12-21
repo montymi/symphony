@@ -16,6 +16,15 @@ import {validationProgress,validationReason} from "./validation-progress.mjs";
 // Verify all cumulative edits against the newly admitted base. An invalid
 // newest journal falls back to the already verified submitted PR, never an
 // older attempt or a partial rebase. No saved implementation unlocks itself.
+// The worker caps the task at 16384 bytes. Append the head and as much of the report as fits (cut on a character
+// boundary); undefined when too little room remains to be useful.
+export function fitReport(task,head,report,cap=16384){
+ const room=cap-Buffer.byteLength(task)-Buffer.byteLength(head)-16;
+ let text=report;
+ while(text&&Buffer.byteLength(text)>room)text=text.slice(0,Math.floor(text.length*0.9));
+ if(!text||(text.length<report.length&&text.length<200))return undefined;
+ return task+head+text+(text.length<report.length?"\n[report trimmed]":"");
+}
 async function replayRefinement({prior,scope,readSource,cycle}){
  if(!prior)return;
  try{
@@ -179,9 +188,15 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
           await new Promise(resolve=>setTimeout(resolve,Math.max(1,Math.min(500,until-Date.now()))));
          }
          const left=Math.max(0,Math.round((workerEnds-Date.now())/60000));
-         if(done?.status==="done")agentTask=task+"\n\nThe repository's checks were already run on your saved edits (round "+done.round+"; "+
-          done.roundsLeft+" more round"+(done.roundsLeft===1?"":"s")+" available; about "+left+" minutes remain). Their result follows. Do not run them "+
-          "again until you have changed something.\n"+done.report.text;
+         if(done?.status==="done"){
+          // The worker caps the task at 16384 bytes, and the approved text may already fill most of it. Trim the report to
+          // the room left (by bytes, on a character boundary) and skip it when too little remains to be useful.
+          const head="\n\nThe repository's checks were already run on your saved edits (round "+done.round+"; "+done.roundsLeft+" more round"+
+           (done.roundsLeft===1?"":"s")+" available; about "+left+" minutes remain). Their result follows. Do not run them again until you have changed something.\n";
+          const fitted=fitReport(task,head,String(done.report.text));
+          if(fitted)agentTask=fitted;
+          else try{store.recordTrace?.(plan.name,"checks.resume_unreported",{round:attempt.round,reason:"no_room"});}catch{}
+         }
          else try{store.recordTrace?.(plan.name,"checks.resume_unreported",{round:attempt.round});}catch{}
         }
        }
