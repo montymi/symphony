@@ -10,6 +10,7 @@ import {openRunStore} from "./run-store.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {TEST_POLICY_DOC,TEST_POLICY} from "./test-policy.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
+import {fitReport} from "./controller.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {digest} from "./contract.mjs";
 import {gitMock,commit,blob} from "./test-support/github.mjs";
@@ -283,6 +284,14 @@ test("a GREEN resume has its saved edits checked before the agent starts, and th
   assert.match(config.task,/Checks (passed|FAILED)/);
   assert.equal(config.repairRounds,2,"the controller's round counts against the agent's rounds");
  });
+});
+test("the resume report is trimmed to the worker's byte cap, or left out when no room remains",()=>{
+ const head="\n\nhead\n",report="é".repeat(5000);
+ const fit=fitReport("t".repeat(10000),head,report);
+ assert.ok(Buffer.byteLength(fit)<=16384&&fit.endsWith("[report trimmed]"));
+ assert.equal(fitReport("t".repeat(16300),head,report),undefined);
+ assert.ok(fitReport("task",head,"short report").endsWith("short report"));
+ assert.equal(fitReport("task",head,""),undefined);
 });
 test("a resume round that never finishes does not hold the agent back",async t=>{
  const {args,interrupt,reopen,checks}=await retries(t);
