@@ -491,6 +491,9 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         // A stopped/fenced worker can no longer read calls. Keep identity tombstones, not its full source
         // and replies, so many short runs cannot fill the persistent volume with inaccessible payloads.
         if(next==="stopping"&&key){try{checkpoints.fence(name,now);}catch{ /* checkpoint capture remains unavailable */ }}
+        // A stopped worker holds no live authority. Revoke its grant here, not only in the controller's cleanup, which a killed
+        // process never reaches: resume requires a revoked grant on the earlier run.
+        if(next==="stopping"||next==="stopped")db.prepare("UPDATE broker_grants SET revoked=1 WHERE run_name=?").run(name);
         if(next==="stopping"||next==="stopped")db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='run_stopped',updated_at=? WHERE run_name=?")
           .run(now,name);
         return get(name);

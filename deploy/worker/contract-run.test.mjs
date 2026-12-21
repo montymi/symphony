@@ -259,6 +259,18 @@ test("a RED proved by a candidate-only round resumes, even after the check polic
   assert.equal(seed.phase,"green");
  });
 });
+test("a later attempt killed with a live grant does not strand an earlier verified RED",async t=>{
+ const {args,interrupt,reopen,attempt}=await retries(t);
+ const first=await interrupt(async worker=>{await implemented(worker);});
+ reopen();
+ // The next attempt resumes the first, then dies without cleanup: its grant stays live and nothing new is saved.
+ const dead=await interrupt(({seed})=>{assert.equal(seed.parent,first);});
+ reopen({modify:db=>db.prepare("UPDATE broker_grants SET revoked=0 WHERE run_name=?").run(dead)});
+ await interrupt(({seed})=>{
+  assert.equal(seed.parent,first,"skipped the dead attempt and resumed the verified RED, not the submitted PR");
+  assert.equal(seed.phase,"green");
+ });
+});
 test("reopening a GREEN refinement locks the original tests and validates the unchanged implementation afresh",async t=>{
  const {args,interrupt,reopen,attempt,original,head,git,checks}=await retries(t);
  const prior=await interrupt(async worker=>{

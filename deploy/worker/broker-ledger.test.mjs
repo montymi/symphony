@@ -8,6 +8,7 @@ import {openRunStore} from "./run-store.mjs";
 import {planRun} from "./lifecycle.mjs";
 import {brokerHandler,createBrokerServer} from "./broker-http.mjs";
 import {Readable} from "node:stream";
+import {DatabaseSync} from "node:sqlite";
 function setup(t,totalUnits=20,scope={}){
  const dir=mkdtempSync(join(tmpdir(),"broker-")),path=join(dir,"runs.sqlite");
  const store=openRunStore(path),now=Date.now();
@@ -235,4 +236,12 @@ test("an in-flight graph answer is withheld if the grant is revoked",async t=>{
  assert.equal(response.status,502);
  assert.doesNotMatch(JSON.stringify(response.body),/private/);
  assert.equal(store.traceEvents(plan.name).at(-1).kind,"context.failed");
+});
+
+test("stopping a run revokes its broker grant even when the controller never reached its own cleanup",t=>{
+ const {store,plan,now,path}=setup(t);
+ const grant=()=>{const db=new DatabaseSync(path);try{return db.prepare("SELECT revoked FROM broker_grants WHERE run_name=?").get(plan.name).revoked;}finally{db.close();}};
+ assert.equal(grant(),0);
+ store.mark("stopping",plan.name,"running",now);store.mark("stopped",plan.name,"stopping",now);
+ assert.equal(grant(),1);
 });

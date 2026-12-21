@@ -1,7 +1,7 @@
 // A retry is an exact branch of the submitted proposal, never a fuzzy rebase.
 // The submitted run remains the PR parent even when an interrupted run supplies edits.
 import {baseProven} from "./base-proof.mjs";
-import {currentBinding,matchingPrior,previousRun} from "./resume-binding.mjs";
+import {currentBinding,matchingPrior,priorRuns} from "./resume-binding.mjs";
 import {validateReceipt,receiptId} from "./validation-receipt.mjs";
 
 const refuse=()=>{throw Error("refinement_resume_refused");};
@@ -71,20 +71,38 @@ export function createRefinementResume(db,{read,delivered,loadRed,writeRed}){
   verifyReceipt(prior,data.proof);
   return data.proof;
  }
- function previous(name,scope,spec,now){
-  if(!spec?.parent)return;
-  try{
-   const b=currentBinding(db,name,scope,now,["running"]);
-   const old=b&&previousRun(db,b);
-   if(!old||!same(b,old,spec))return;
-   const root=delivered(spec.parent.run,scope,now),saved=read(old.run.name,now),s=saved.seed;
+ function attempt(b,old,spec,now){
+  // Ineligible (live grant, other binding) returns undefined and is skipped; a corrupt or unreadable journal throws and ends the walk.
+  {
+   if(!same(b,old,spec))return;
+   const root=delivered(spec.parent.run,scope0,now),saved=read(old.run.name,now),s=saved.seed;
    if(s.scopeHash!==b.scopeHash||s.textHash!==b.pre.text_hash||s.admissionDigest!==old.pre.admission_digest||
       s.base!==spec.base||s.ticketId!==b.run.ticket_id||s.revision!==old.run.revision||s.dropped!==0||
       (s.retry?s.retry.root!==root.head:s.parent!==root.parent||s.parentHead!==root.head))return;
    const {tests,implementation}=testProjection(root.state,saved.state,spec);
    const red=priorRed(b,spec,s.retry?.redRun??old.run.name,now);
    return {parent:old.run.name,head:saved.head,state:saved.state,dropped:0,tests,implementation,red,root:root.head};
-  }catch{return undefined;} // An invalid newest attempt cannot displace the verified PR.
+  }
+ }
+ let scope0;
+ // Newest verified attempt wins, except that an attempt with a verified RED proof beats a newer one without: a dead or empty
+ // attempt in between must not strand tests already proven to fail for the right reason.
+ function previous(name,scope,spec,now){
+  if(!spec?.parent)return;
+  try{
+   scope0=scope;
+   const b=currentBinding(db,name,scope,now,["running"]);
+   if(!b)return;
+   let fallback;
+   for(const old of priorRuns(db,b)){
+    let found;
+    try{found=attempt(b,old,spec,now);}catch{return fallback;} // never reach past a corrupt attempt
+    if(!found)continue;
+    if(found.red)return found;
+    fallback??=found;
+   }
+   return fallback;
+  }catch{return undefined;}
  }
  return {previous,saveRed,priorRed};
 }

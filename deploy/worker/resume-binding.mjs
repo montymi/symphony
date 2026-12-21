@@ -34,3 +34,15 @@ export function previousRun(db,current){
  const prior=get(db,"SELECT name FROM runs WHERE ticket_id=? AND revision<? ORDER BY revision DESC LIMIT 1",current.run.ticket_id,current.run.revision);
  return prior&&matchingPrior(db,current,prior.name);
 }
+
+// Earlier runs of this ticket, newest first, up to `limit`, that still match the current intent, owner and scope. The walk stops at the
+// first run that does not match (a different text, scope or owner, an unfinished run, a delivery): work is never resurrected across one.
+export function priorRuns(db,current,limit=6){
+ const out=[];
+ for(const row of db.prepare("SELECT name FROM runs WHERE ticket_id=? AND revision<? ORDER BY revision DESC LIMIT ?").all(current.run.ticket_id,current.run.revision,limit)){
+  const old=matchingPrior(db,current,row.name);
+  if(!old)break;
+  out.push(old);
+ }
+ return out;
+}
