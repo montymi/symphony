@@ -10,7 +10,7 @@ import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt,checkConfigHash} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
-const BASE_PROOF_MS=6*3600*1000;
+const BASE_PROOF_MS=6*3600*1000,RESUME_ROUND_WAIT_MS=8*60*1000;
 import {validationProgress,validationReason} from "./validation-progress.mjs";
 
 // Verify all cumulative edits against the newly admitted base. An invalid
@@ -28,7 +28,7 @@ async function replayRefinement({prior,scope,readSource,cycle}){
   return prior;
  }catch{return undefined;}
 }
-export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource}){
+export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource,resumeRoundWaitMs=RESUME_ROUND_WAIT_MS}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -62,7 +62,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     let redRound,usedRounds=0,baseOk=false;
+     let redRound,usedRounds=0,baseOk=false,agentTask=task;
      const persistRed=()=>{
       if(!parent||!redRound)return;
       try{store.saveRefinementRed(plan.name,scope,contract,redRound,cycle.proof);}
@@ -161,6 +161,30 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          await store.repairChecks.wait(plan.name,attempt.id);
         }
        }
+       // A GREEN resume already holds a verified RED and a saved implementation. Check that candidate now, before the agent
+       // starts, so its first message is a real failure report instead of a long read-and-guess. Bounded: a slow or failed round
+       // never blocks the agent, which then runs exactly as before. The round counts against the agent's rounds.
+       if(cycle.ready&&usedRounds===0&&prior.implementation&&(prior.state.edits.length||Object.keys(prior.state.newFiles).length)){
+        const attempt=store.repairChecks.start(plan.name,structuredClone(prior.state));
+        if(attempt.status==="started"){
+         usedRounds=attempt.round;
+         try{store.recordTrace?.(plan.name,"checks.started",{round:attempt.round,reason:"resume"});}catch{}
+         // Poll rather than wait(): wait() holds a timer to the worker deadline, which an abandoned wait would leak.
+         const until=Math.min(Date.now()+resumeRoundWaitMs,workerEnds);
+         let done;
+         for(;;){
+          const r=store.repairChecks.poll(plan.name,attempt.id);
+          if(r.status!=="running"){done=r;break;}
+          if(Date.now()>=until)break;
+          await new Promise(resolve=>setTimeout(resolve,Math.max(1,Math.min(500,until-Date.now()))));
+         }
+         const left=Math.max(0,Math.round((workerEnds-Date.now())/60000));
+         if(done?.status==="done")agentTask=task+"\n\nThe repository's checks were already run on your saved edits (round "+done.round+"; "+
+          done.roundsLeft+" more round"+(done.roundsLeft===1?"":"s")+" available; about "+left+" minutes remain). Their result follows. Do not run them "+
+          "again until you have changed something.\n"+done.report.text;
+         else try{store.recordTrace?.(plan.name,"checks.resume_unreported",{round:attempt.round});}catch{}
+        }
+       }
        seed={parent:prior.parent,head:prior.head,dropped:0,phase:cycle.ready?"green":"red",
         implementationWithheld:prior.implementation&&!cycle.ready,
         state:cycle.ready?prior.state:prior.tests};
@@ -173,7 +197,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
      if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped,
       ...(seed.phase?{phase:seed.phase}:{}),...(seed.implementationWithheld?{implementationWithheld:true}:{}),
       ...(cycle?.ready?{redRun:cycle.proof.redRun??plan.name,redRound:cycle.proof.redRound??redRound}:{})});}catch{}
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds-usedRounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task:agentTask,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds-usedRounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
