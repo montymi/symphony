@@ -177,7 +177,7 @@ async function retries(t){
     assert.equal(result.status,"done");
     return result.report;
    };
-   await work({run,seed,save,check});
+   await work({run,seed,save,check,config});
    return {run,repo,commit,journal};
   }});
  };
@@ -269,6 +269,41 @@ test("a later attempt killed with a live grant does not strand an earlier verifi
  await interrupt(({seed})=>{
   assert.equal(seed.parent,first,"skipped the dead attempt and resumed the verified RED, not the submitted PR");
   assert.equal(seed.phase,"green");
+ });
+});
+test("a GREEN resume has its saved edits checked before the agent starts, and the agent reads the result",async t=>{
+ const {args,interrupt,reopen,checks}=await retries(t);
+ await interrupt(async worker=>{await implemented(worker);});
+ const before=checks.length;
+ reopen();
+ await interrupt(({seed,config})=>{
+  assert.equal(seed.phase,"green");
+  assert.ok(checks.length>before,"a round ran before the agent started");
+  assert.match(config.task,/already run on your saved edits \(round 1; 2 more rounds available/);
+  assert.match(config.task,/Checks (passed|FAILED)/);
+  assert.equal(config.repairRounds,2,"the controller's round counts against the agent's rounds");
+ });
+});
+test("a resume round that never finishes does not hold the agent back",async t=>{
+ const {args,interrupt,reopen,checks}=await retries(t);
+ await interrupt(async worker=>{await implemented(worker);});
+ reopen();
+ const inner=args.validate;
+ args.validate=()=>new Promise(()=>{});
+ args.resumeRoundWaitMs=50;
+ const started=Date.now();
+ await interrupt(({seed,config})=>{
+  assert.equal(seed.phase,"green");
+  assert.ok(Date.now()-started<5000,"the agent started after the bound");
+  assert.ok(!/already run on your saved edits/.test(config.task),"no report to give");
+ });
+ args.validate=inner;
+});
+test("a first-time refinement run, with nothing saved, starts no round of its own",async t=>{
+ const {interrupt,checks}=await retries(t);
+ await interrupt(({config})=>{
+  assert.equal(checks.length,0);
+  assert.ok(!/already run on your saved edits/.test(config.task));
  });
 });
 test("reopening a GREEN refinement locks the original tests and validates the unchanged implementation afresh",async t=>{
@@ -395,7 +430,8 @@ test("multiple retries use the latest edits but keep the original RED round and 
   assert.throws(()=>save(draft),/contract phase/);
  });
  const {store}=args,run=store.getRun(delivered.run);
- assert.deepEqual(checks.map(c=>[c.run,c.source]),[[first,"x=2\n"],[run.name,"x=4\n"]]);
+ // The second resume checks its saved edits before the agent starts; the third reuses that kind of round at delivery.
+ assert.deepEqual(checks.map(c=>[c.run,c.source]),[[first,"x=2\n"],[second,"x=3\n"],[run.name,"x=4\n"]]);
  const {matrix}=qualityEvidence(store,run,validationEvidence(store,run));
  assert.equal(matrix.contract.redRun,first);
  assert.equal(matrix.contract.parent,original.run);
