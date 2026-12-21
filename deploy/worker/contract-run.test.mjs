@@ -7,6 +7,8 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {setTimeout as wait} from "node:timers/promises";
 import {openRunStore} from "./run-store.mjs";
+import {parsePolicy,configurePolicy} from "./policy.mjs";
+import {TEST_POLICY_DOC,TEST_POLICY} from "./test-policy.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {digest} from "./contract.mjs";
@@ -216,6 +218,47 @@ async function implemented({save,check}){
  assert.match((await check()).text,/RED recorded/);
  save(fix);
 }
+test("saved RED still resumes after the check policy changed, so a later policy edit cannot strand saved work",async t=>{
+ const {args,interrupt,reopen,attempt}=await retries(t);
+ const prior=await interrupt(async worker=>{
+  await implemented(worker);
+ });
+ const doc=JSON.parse(JSON.stringify(TEST_POLICY_DOC));
+ for(const p of Object.values(doc.profiles))for(const c of p.checks)c.args=[...c.args,"--parallel"];
+ configurePolicy(parsePolicy(doc));
+ t.after(()=>configurePolicy(TEST_POLICY));
+ reopen();
+ await interrupt(({seed})=>{
+  assert.equal(seed.parent,prior,"resumed from the previous attempt, not from the submitted PR");
+  assert.equal(seed.phase,"green");
+ });
+});
+test("a RED proved by a candidate-only round resumes, even after the check policy changed",async t=>{
+ const {args,interrupt,reopen,attempt}=await retries(t);
+ const inner=args.validate,skipped=[];
+ args.validate=async input=>{
+  // The first round's candidate passes, so it proves the base but records no RED.
+  const first=skipped.length===0,r=await inner(first?{...input,onFailure:()=>{}}:input);
+  if(first)for(const c of r.checks)c.outcome="passed";
+  skipped.push(input.skipBase===true);
+  if(input.skipBase===true)for(const c of r.checks.filter(c=>c.on==="base"))Object.assign(c,{outcome:"not_run",durationMs:0,commit:null,tree:null});
+  return r;
+ };
+ // Attempt 1 runs one full round (base proven, RED still missing); attempt 2 records RED on the candidate alone.
+ await interrupt(async({save,check})=>{save(regression);assert.match((await check()).text,/RED missing/);});
+ reopen();
+ const red=await interrupt(async({save,check})=>{save(regression);assert.match((await check()).text,/RED recorded/);});
+ assert.deepEqual(skipped,[false,true],"the second round reused the proven base");
+ const doc=JSON.parse(JSON.stringify(TEST_POLICY_DOC));
+ for(const p of Object.values(doc.profiles))for(const c of p.checks)c.args=[...c.args,"--parallel"];
+ configurePolicy(parsePolicy(doc));
+ t.after(()=>configurePolicy(TEST_POLICY));
+ reopen();
+ await interrupt(({seed})=>{
+  assert.equal(seed.parent,red,"resumed from the candidate-only RED, not from the submitted PR");
+  assert.equal(seed.phase,"green");
+ });
+});
 test("reopening a GREEN refinement locks the original tests and validates the unchanged implementation afresh",async t=>{
  const {args,interrupt,reopen,attempt,original,head,git,checks}=await retries(t);
  const prior=await interrupt(async worker=>{

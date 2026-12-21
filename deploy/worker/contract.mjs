@@ -108,9 +108,10 @@ export function testCycle(spec,initial={}){
    locked=files;
    evidence=proof;
   },
-  red(r,receipt,f){
+  // `baseSkipped`: the round proved only the candidate because the controller already holds a recorded proof of this base.
+  red(r,receipt,f,baseSkipped=false){
    check(r);
-   if(locked||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"))return false;
+   if(locked||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"||(baseSkipped===true&&c.outcome==="not_run")))return false;
    const failures=Array.isArray(f)?f:[f];
    const failed=[...new Set(failures.flatMap(matches))];
    if(failed.length!==spec.cases.length||failures.some(x=>!matches(x).length||

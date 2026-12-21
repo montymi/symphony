@@ -112,7 +112,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
          if(cycle&&!cycle.ready){
-          const accepted=cycle.red(candidate,receipt,failures);
+          const accepted=cycle.red(candidate,receipt,failures,skipBase);
           if(accepted){
            redRound=round;
            if(streaming)persistRed();
