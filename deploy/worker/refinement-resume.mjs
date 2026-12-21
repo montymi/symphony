@@ -1,5 +1,6 @@
 // A retry is an exact branch of the submitted proposal, never a fuzzy rebase.
 // The submitted run remains the PR parent even when an interrupted run supplies edits.
+import {baseProven} from "./base-proof.mjs";
 import {currentBinding,matchingPrior,previousRun} from "./resume-binding.mjs";
 import {validateReceipt,receiptId} from "./validation-receipt.mjs";
 
@@ -32,9 +33,13 @@ export function createRefinementResume(db,{read,delivered,loadRed,writeRed}){
   const v=evidence.get(b.run.name,proof.redRound);
   if(!v||v.digest!==proof.roundReceipt||proof.redRun!==b.run.name)refuse();
   const receipt=JSON.parse(v.receipt);
-  validateReceipt(receipt,{...receipt,run:b.run.name,repo:b.run.repo,base:b.run.commit_sha,ticketId:b.run.ticket_id,revision:b.run.revision},{requirePassed:false});
-  if(receiptId(receipt)!==v.digest||receipt.cleanup!=="stopped"||
-     receipt.checks.some(c=>c.on==="base"&&c.outcome!=="passed")||
+  // A stored receipt is judged against the config it recorded, not today's: a later policy edit must not strand saved work.
+  validateReceipt(receipt,{...receipt,run:b.run.name,repo:b.run.repo,base:b.run.commit_sha,ticketId:b.run.ticket_id,revision:b.run.revision},{requirePassed:false,storedConfig:true});
+  // The base must have passed: in this round, or (a candidate-only round) in a recorded round on the same base tree and config.
+  const baseGreen=receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed")||
+   (receipt.checks.filter(c=>c.on==="base").every(c=>["passed","not_run"].includes(c.outcome))&&
+    baseProven(db,{repo:receipt.repo,base:receipt.base,baseTree:receipt.baseTree,configHash:receipt.configHash,since:0}));
+  if(receiptId(receipt)!==v.digest||receipt.cleanup!=="stopped"||!baseGreen||
      !proof.failed.every(id=>receipt.checks.some(c=>c.name===proof.checks[id]&&c.on==="candidate"&&c.outcome==="failed")))refuse();
  }
  function same(b,prior,spec){
