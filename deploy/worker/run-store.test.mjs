@@ -225,3 +225,27 @@ test("recovery cannot clear a slot while an unrelated run is unresolved",t=>{
  assert.equal(store.get(plan.name).state,"reserved");
  assert.equal(store.dispatchRecovery().lock.ticket_id,31);
 });
+test("baseProven finds only a recent stopped round whose base checks all passed on this exact base tree and config",t=>{
+  const {path,claim,plan,now}=fixture(t);
+  const db=openRunStore(path);
+  try{
+    db.reserve(plan,claim,now);
+    const base="c".repeat(40),baseTree="d".repeat(40),configHash="e".repeat(64);
+    const check=(on,outcome)=>({name:"t",on,outcome,durationMs:1,commit:outcome==="not_run"?null:(on==="base"?base:"f".repeat(40)),tree:outcome==="not_run"?null:(on==="base"?baseTree:"1".repeat(40))});
+    const receipt=(over={})=>({repo:"montymi/sesh",base,baseTree,configHash,cleanup:"stopped",checks:[check("base","passed"),check("candidate","failed")],...over});
+    const raw=new DatabaseSync(path);
+    let n=0;
+    const put=(r,at)=>raw.prepare("INSERT INTO validation_rounds VALUES(?,?,?,?,?)").run(plan.name,++n,"x"+n,JSON.stringify(r),at);
+    const key={repo:"montymi/sesh",base,baseTree,configHash,since:now-1000};
+    assert.equal(db.baseProven(key),false);
+    put(receipt({configHash:"0".repeat(64)}),now);put(receipt({baseTree:"9".repeat(40)}),now);put(receipt({cleanup:"unconfirmed"}),now);
+    put(receipt({checks:[check("base","failed"),check("candidate","not_run")]}),now);
+    put(receipt({checks:[check("base","not_run"),check("candidate","passed")]}),now);
+    assert.equal(db.baseProven(key),false);
+    put(receipt(),now-5000);assert.equal(db.baseProven(key),false);
+    put(receipt(),now);assert.equal(db.baseProven(key),true);
+    assert.equal(db.baseProven({...key,repo:"montymi/other"}),false);
+    assert.equal(db.baseProven({...key,since:"yesterday"}),false);
+    raw.close();
+  }finally{db.close();}
+});

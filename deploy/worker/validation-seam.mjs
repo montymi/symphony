@@ -222,7 +222,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    log(`SESH_VALIDATOR_PREFLIGHT ${receipt.stage} ${receipt.category??"passed"} ${receipt.cleanup} http_${receipt.providerStatus??"none"}`);
    return receipt;
   },
-  async validate({repo,replacements,claim,plan,onFailure,continueRed,onProgress}={}){
+  async validate({repo,replacements,claim,plan,onFailure,continueRed,onProgress,skipBase=false}={}){
    if(!isRepo(repo?.name)||!SHA.test(repo.commit??"")||!isTicketId(claim?.id)||!replacements||typeof replacements!=="object"||Array.isArray(replacements))throw refused("binding");
    const entries=Object.entries(replacements);
    if(!entries.length||entries.length>MAX_FILES||!withinReplacementLimits(replacements)||
@@ -293,9 +293,13 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
       }
      }
     };
-    await exact(repo.commit,plan.baseTree,true);
-    stage="base_checks";
-    await checks("base",repo.commit,plan.baseTree);
+    // `skipBase`: the controller holds a trusted receipt that these base checks already passed on this exact base tree and config,
+    // so an in-run round proves only the candidate. The base entries stay not_run, and such a receipt can never certify delivery.
+    if(skipBase!==true){
+     await exact(repo.commit,plan.baseTree,true);
+     stage="base_checks";
+     await checks("base",repo.commit,plan.baseTree);
+    }
     emit("candidate");
     stage="clean";
     // Candidate checks start without generated base artifacts (including ignored bytecode
