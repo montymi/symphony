@@ -8,8 +8,9 @@ import {policy} from "./policy.mjs";
 import {contextTools} from "./ariadne.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
-import {validateReceipt} from "./validation-receipt.mjs";
+import {validateReceipt,checkConfigHash} from "./validation-receipt.mjs";
 import {reportText} from "./repair-checks.mjs";
+const BASE_PROOF_MS=6*3600*1000;
 import {validationProgress,validationReason} from "./validation-progress.mjs";
 
 // Verify all cumulative edits against the newly admitted base. An invalid
@@ -61,7 +62,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);
-     let redRound,usedRounds=0;
+     let redRound,usedRounds=0,baseOk=false;
      const persistRed=()=>{
       if(!parent||!redRound)return;
       try{store.saveRefinementRed(plan.name,scope,contract,redRound,cycle.proof);}
@@ -98,10 +99,15 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          }
          const prepared=await preparePR({repo,target,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          const failures=[];
+         // The base is the same commit every round: once a trusted receipt shows its checks passed (in this run, or recently in
+         // another run on the same base tree and check config), a round proves only the candidate. Delivery still runs both.
+         const skipBase=baseOk||store.baseProven?.({repo:repo.name,base:repo.commit,baseTree:prepared.baseTree,configHash:checkConfigHash(repo.name),
+          since:Date.now()-BASE_PROOF_MS})===true;
          const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onProgress,onFailure:o=>failures.push(o),
-          ...(cycle&&!cycle.ready?{continueRed:cycle.mapped}:{})});
+          ...(skipBase?{skipBase:true}:{}),...(cycle&&!cycle.ready?{continueRed:cycle.mapped}:{})});
          const [failure]=failures;
          validateReceipt(receipt,prepared,{requirePassed:false});
+         if(!skipBase&&receipt.cleanup==="stopped"&&receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"))baseOk=true;
          // The viewer and contract use only the content-free receipt.
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
@@ -122,6 +128,13 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          }
          if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
            output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
+         // A candidate-only round is progress, not delivery evidence: leave lastGood unset so delivery validates both sides.
+         if(skipBase){
+          validateReceipt(receipt,prepared,{candidateOnly:true});
+          // Only a receipt that also shows the base passing (the seam ran it anyway) is delivery evidence.
+          if(receipt.checks.every(c=>c.outcome==="passed"))lastGood={head:prepared.head,validation:validateReceipt(receipt,prepared)};
+          return say({passed:true});
+         }
          // Use the delivery guard before reporting success or caching the round.
          validateReceipt(receipt,prepared);
          lastGood={head:prepared.head,validation:receipt};

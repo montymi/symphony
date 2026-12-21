@@ -11,7 +11,7 @@ const refused=(code,detail)=>{throw Object.assign(Error(code),{code,detail});};
 export const checkConfigHash=repo=>sha(JSON.stringify(policy().profileFor(repo)));
 // `storedConfig` accepts the config hash the receipt was recorded under. A stored receipt was checked
 // against the live profile when it was recorded; a later profile change (a new host) must not void it.
-export function validateReceipt(r,p,{requirePassed=true,storedConfig=false}={}){
+export function validateReceipt(r,p,{requirePassed=true,storedConfig=false,candidateOnly=false}={}){
  if(!keys(r,"version,run,repo,ticketId,revision,base,baseTree,tree,head,configHash,startedAt,finishedAt,cleanup,checks")||r.version!==1||
   r.run!==p.run||r.repo!==p.repo||r.ticketId!==p.ticketId||r.revision!==p.revision||r.base!==p.base||r.baseTree!==p.baseTree||r.tree!==p.tree||r.head!==p.head||
   ![r.base,r.baseTree,r.tree,r.head].every(s=>typeof s==="string"&&SHA.test(s))||(storedConfig?!/^[a-f0-9]{64}$/.test(r.configHash??""):r.configHash!==checkConfigHash(p.repo))||
@@ -29,7 +29,8 @@ export function validateReceipt(r,p,{requirePassed=true,storedConfig=false}={}){
  }
  if(Buffer.byteLength(JSON.stringify(r))>32768)fail();
  if(requirePassed){
-  const bad=r.checks.find(c=>c.outcome!=="passed");
+  // A candidate-only round (base proof reused) must show every candidate check passed and no base check failed.
+  const bad=candidateOnly?r.checks.find(c=>c.on==="base"?!["passed","not_run"].includes(c.outcome):c.outcome!=="passed"):r.checks.find(c=>c.outcome!=="passed");
   if(bad)refused("validation_check_failed",bad.on+"_checks");
   if(r.cleanup!=="stopped")refused("validation_cleanup_failed","cleanup");
  }

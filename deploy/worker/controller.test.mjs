@@ -230,6 +230,28 @@ test("a failed check sends the agent back to fix its work in the same run, and t
  assert.equal(shown[0].checks.find(c=>c.outcome==="failed").name,"backend-tests");
  assert.equal(args.store.getValidationReceipt(result.run).receipt.checks.every(c=>c.outcome==="passed"),true,"delivery still has its own final receipt");
 });
+test("after one round proves the base, later rounds check only the candidate and delivery still validates both sides itself",async t=>{
+ const {args}=setup(t);
+ args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};
+ args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);
+ const asked=[];
+ args.validate=async({plan,skipBase,onFailure})=>{
+  asked.push(skipBase===true);
+  const r=asked.length===1?failedReceipt(plan):passingReceipt(plan);
+  if(asked.length===1)onFailure({on:"candidate",name:"backend-tests",outcome:"failed",output:"x"});
+  if(skipBase)for(const c of r.checks.filter(c=>c.on==="base"))Object.assign(c,{outcome:"not_run",durationMs:0,commit:null,tree:null});
+  return r;
+ };
+ args.launch=async(vm,{config})=>{
+  const first=await ask(args.store,config.run,[{path:"a.py",old:"x=1",new:"x=3"}]);
+  const second=await ask(args.store,config.run,[{path:"a.py",old:"x=1",new:"x=2"}]);
+  assert.equal(first.report.passed,false);assert.equal(second.report.passed,true);
+  return {run:config.run,repo:config.repo,commit:config.commit,edits:[{path:"a.py",old:"x=1",new:"x=2"}],newFiles:{}};
+ };
+ const result=await executeApproved(args);
+ assert.deepEqual(asked,[false,true,false],"round 1 proves the base, round 2 skips it, delivery runs everything");
+ assert.equal(args.store.getValidationReceipt(result.run).receipt.checks.every(c=>c.outcome==="passed"),true);
+});
 test("if the agent changes its edits after the last passing round, delivery validates the final candidate itself",async t=>{
  const {args}=setup(t);args.claim={...args.claim,expires_at:new Date(Date.now()+3600000).toISOString()};args.readSource=async()=>"x=1\n";args.preparePR=byContent(args);let calls=0;
  args.validate=async({plan})=>{calls++;return passingReceipt(plan);};

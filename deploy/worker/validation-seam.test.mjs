@@ -91,6 +91,16 @@ test("all checks pass: pinned commit is verified, proposal applied, the profile'
  const anon=fakeSandbox();await seamFor(anon).validate(args);
  assert.deepEqual(Object.keys(anon.log.created.source),["type","url","revision","depth"]);
 });
+test("a round with skipBase proves only the candidate: base checks stay not_run and the receipt cannot certify delivery",async()=>{
+ const sb=fakeSandbox(),receipt=await seamFor(sb).validate({...args,skipBase:true});
+ assert.deepEqual(sb.log.commands.filter(c=>c.cmd==="python3").map(c=>c.args[0]),["-m","manage.py"]);
+ assert.ok(receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="not_run"&&c.commit===null));
+ assert.ok(receipt.checks.filter(c=>c.on==="candidate").every(c=>c.outcome==="passed"));
+ assert.equal(validateReceipt(receipt,args.plan,{candidateOnly:true}),receipt);
+ assert.throws(()=>validateReceipt(receipt,args.plan),e=>e.code==="validation_check_failed");
+ assert.equal(sb.log.stopped,1);
+});
+
 test("any policy language runs its exact configured checks on both commits",async()=>{
  const input={...args,repo:{name:"montymi/rusty",commit},claim:{...args.claim,id:61},replacements:{"src/lib.rs":"fn main(){}\n"}};
  input.plan=fakePlan(input);
