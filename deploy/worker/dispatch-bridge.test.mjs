@@ -444,3 +444,14 @@ test("the live ticket is rechecked after a successful preflight",async t=>{
  assert.equal(done.code,"stale_notification");
  assert.deepEqual([k.eng.claims,k.eng.submits,k.events],[[],[],["admit"]]);
 });
+
+test("a failed delivery is retried by itself, without another wake-up",async t=>{
+ const k=setup(t),build=k.seams.runtime.build;
+ k.seams.runtime.build=async()=>({...await build(),writePR:async()=>{throw Object.assign(Error("delivery_pr_mismatch"),{code:"delivery_pr_mismatch"});}});
+ const waits=[];let finished;const all=new Promise(r=>{finished=r;});
+ const d=k.make({retryDelays:[1,2],wait:async ms=>{waits.push(ms);if(waits.length===2)setImmediate(()=>setImmediate(finished));}});
+ assert.deepEqual(await finish(await d.handle(payload)),{outcome:"failed",code:"delivery_pr_mismatch",retained:true});
+ await all;
+ assert.deepEqual(waits,[1,2]);
+ assert.equal(k.logs.filter(l=>l.startsWith("SESH_DELIVERY retained t30 r1")).length,2);
+});

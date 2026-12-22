@@ -32,7 +32,7 @@ export function validatePayload(p){
  return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
-export function createDispatcher({store,client,seams,requireContract=false,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve()}){
+export function createDispatcher({store,client,seams,requireContract=false,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve(),retryDelays=[15000,60000,180000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms).unref())}){
  const resolved=resolveSeams(seams);
  let checking=false,active=false,recovery;
  const reconcile=()=>{
@@ -43,6 +43,16 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
    return await reconcileDelivery({...args,runtime:resolved.runtime})??await reconcileDispatchLock(args);
   })().finally(()=>{recovery=undefined;});
   return recovery;
+ };
+ // A delivery that failed is tried again while its claim can still be submitted, not only at the next wake-up or
+ // restart. Recovery repeats no worker, claim or PR creation; its own checks end it once the claim expires.
+ const retryDelivery=async()=>{
+  for(const ms of retryDelays){
+   await wait(ms);
+   if(active||!store.dispatchRecovery()?.delivery)return;
+   const r=await reconcile();
+   if(r?.released||["delivery_claim_expired","delivery_sesh_mismatch"].includes(r?.code))return;
+  }
  };
  const run=async(p,recovered)=>{
   const lock={ticketId:p.id,revision:p.ready_revision,owner};
@@ -109,6 +119,7 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
     // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
     try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),retained:r.retained===true,released:r.released===true});}catch{}
     return r;}).finally(()=>{active=false;});
+   done.then(r=>r.outcome==="failed"&&r.retained?retryDelivery():undefined).catch(()=>log("SESH_DELIVERY retry_failed"));
    return {status:"accepted",done};
   }
  });
