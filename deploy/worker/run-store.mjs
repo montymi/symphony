@@ -649,6 +649,17 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
           .run(lock.ticket_id,lock.revision,lock.owner,lock.acquired_at).changes===1;
       });
     },
+    // Only after authoritative Sesh shows this revision done. Delivery rows are left as they are.
+    releaseClosedDeliveryLock(lock,name) {
+      return transaction(()=>{
+        const current=db.prepare("SELECT * FROM dispatch_lock WHERE slot=1").get(),run=get(name);
+        if(!current||["ticket_id","revision","owner","acquired_at"].some(k=>current[k]!==lock[k])||
+          run?.state!=="stopped"||run.ticket_id!==lock.ticket_id||run.revision!==lock.revision||
+          !intent(name)||db.prepare("SELECT 1 FROM runs WHERE state!='stopped'").get())return false;
+        return db.prepare("DELETE FROM dispatch_lock WHERE slot=1 AND ticket_id=? AND revision=? AND owner=? AND acquired_at=?")
+          .run(lock.ticket_id,lock.revision,lock.owner,lock.acquired_at).changes===1;
+      });
+    },
     markSubmitted(name,pr,now=Date.now()) {
       return transaction(()=>{
         const delivery=db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(name);

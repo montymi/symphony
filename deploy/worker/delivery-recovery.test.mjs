@@ -133,10 +133,21 @@ test("legacy delivery without an intent and stale Sesh evidence retain the lock"
  const k=fixture(t);
  assert.deepEqual(await k.recover(),{released:false,code:"delivery_intent_missing"});assert.equal(k.git.calls.length,0);
  crashAfter(k,"/git/refs");await assert.rejects(k.write(k.args));k.git.hook=undefined;
- for(const status of ["open","ready","done"]){k.status=status;assert.deepEqual(await k.recover(),{released:false,code:"delivery_sesh_mismatch"});}
+ for(const status of ["open","ready"]){k.status=status;assert.deepEqual(await k.recover(),{released:false,code:"delivery_sesh_mismatch"});}
  k.status="doing";const before=k.git.calls.length;
  assert.deepEqual(await k.recover({now:()=>Date.parse(k.claim.expires_at)}),{released:false,code:"delivery_claim_expired"});assert.equal(k.git.calls.length,before);
  assert.equal(k.submits,0);
+});
+
+test("a done ticket at the same revision frees the slot without touching GitHub",async t=>{
+ const k=fixture(t);
+ crashAfter(k,"/git/refs");await assert.rejects(k.write(k.args));k.git.hook=undefined;
+ k.status="done";const before=k.git.calls.length;
+ assert.deepEqual(await k.recover({now:()=>Date.parse(k.claim.expires_at)}),{released:true,code:"delivery_ticket_closed"});
+ assert.equal(k.git.calls.length,before);assert.equal(k.submits,0);
+ assert.equal(k.store.dispatchRecovery(),undefined);
+ assert.equal(k.store.getDelivery(k.plan.name).state,"writing");
+ assert.equal(k.store.acquireDispatchLock({ticketId:31,revision:1,owner:"b".repeat(32)}).acquired,true);
 });
 
 test("a live owner, unresolved sandbox or absent runtime prevents recovery",async t=>{

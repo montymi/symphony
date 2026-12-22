@@ -125,6 +125,8 @@ Logs use `SESH_DELIVERY released|retained t<id> r<revision> <code>` without sour
 
 A recovery that completes delivery records `delivery.recovered` with the PR in the run trace, so the timeline does not end on the failure that interrupted it. Pull requests are read with the write credential, so the read credential only needs `contents:read`; the write credential needs `contents:write` and `pull_requests:write`.
 `delivery_pr_unknown`, `delivery_pr_ambiguous`, `delivery_*_mismatch` and `delivery_base_changed` need owner review.
+A ticket the owner has since marked `done`, at the same revision and text, frees the slot as
+`delivery_ticket_closed`: GitHub is not read or written and the delivery journal is kept.
 `delivery_claim_expired` needs owner reconciliation; `delivery_github_unavailable` and `delivery_unconfirmed`
 retain the journal for another verification attempt. Old delivery rows without a plan stay manual; their
 identity is never guessed from a branch name. Do not delete a delivery/lock or reset the attempt marker to retry.
