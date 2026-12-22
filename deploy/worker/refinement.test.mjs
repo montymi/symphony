@@ -5,22 +5,26 @@ import {githubWriter} from "./github-writer.mjs";
 import {gitMock,commit,memoryJournal,blob} from "./test-support/github.mjs";
 import {blobId,treeId} from "./git-objects.mjs";
 import {validatedWrite,passingReceipt} from "./test-support/validation.mjs";
-async function setup(){
+async function setup({lag=0,waits=[]}={}){
  const git=gitMock(),repo={name:"montymi/sesh",commit};
  const args={repo,session:"Sesh",title:"Edit",run:"sesh-"+"a".repeat(64),claim:{id:30,service:"symphony",claim_id:3,ready_revision:19,
   text_hash:"sha256:"+"c".repeat(64),expires_at:new Date(Date.now()+600000).toISOString()},replacements:{"a.py":"x=2\n"},journal:memoryJournal()};
- const adapter=githubWriter({repo:repo.name,files:["a.py"],token:"write",readToken:"read",fetcher:async(url,opts)=>{
+ let stale,behind=0;
+ const adapter=githubWriter({repo:repo.name,files:["a.py"],token:"write",readToken:"read",wait:async ms=>{waits.push(ms);},fetcher:async(url,opts)=>{
   if(url.endsWith("/git-receive-pack")){
    const [old,head,ref]=opts.body.subarray(4).toString().split("\0")[0].split(" ");
    const branch=ref.slice(11);
    assert.equal(ref,"refs/heads/"+git.prs[0].head.ref);
    assert.equal(git.commits.get(head).parents[0].sha,old);
    assert.equal(git.refs.get(branch),old);
-   git.refs.set(branch,head);git.prs[0].head.sha=head;
+   git.refs.set(branch,head);git.prs[0].head.sha=head;stale=old;behind=lag;
    throw Error("ack lost");
   }
   if(opts.method==="PATCH"&&url.endsWith("/pulls/7")){
    Object.assign(git.prs[0],JSON.parse(opts.body));return Response.json(git.prs[0]);
+  }
+  if(behind&&(opts.method??"GET")==="GET"&&url.endsWith("/pulls/7")){
+   behind--;return Response.json({...git.prs[0],head:{...git.prs[0].head,sha:stale}});
   }
   return git.fetcher(url,opts);
  }});
@@ -221,4 +225,18 @@ test("a two-parent plan must have exactly the draft's head and the signed base a
   await assert.rejects(adapter({...child,repo,target,prepared:tampered,validation:passingReceipt(tampered)}),e=>e.code==="delivery_plan_invalid");
  }
  assert.throws(()=>commitId({...prepared.commit,parents:[p.head,NEXT,commit]}),/invalid Git commit/,"three parents cannot even be written");
+});
+
+test("a pull request that shows the pushed head a moment late is waited for",async()=>{
+ const waits=[],{adapter,child,git}=await setup({lag:2,waits});
+ assert.match(await validatedWrite(adapter,child),/pull\/7$/);
+ assert.deepEqual(waits,[500,1000]);
+ assert.ok(git.prs[0].body.includes("Refinement from"));
+});
+
+test("a pull request that never shows the pushed head is still refused",async()=>{
+ const waits=[],{adapter,child,git}=await setup({lag:100,waits});
+ await assert.rejects(validatedWrite(adapter,child),{code:"delivery_pr_mismatch"});
+ assert.equal(waits.length,5);
+ assert.ok(!git.prs[0].body.includes("Refinement from"));
 });

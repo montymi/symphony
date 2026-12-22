@@ -34,7 +34,7 @@ const safe=p=>typeof p==="string"&&p.length<=512&&p.split("/").every(x=>x&&x!=="
 // The SQLite journal is supplied by the trusted controller, never by a worker. An exact
 // commit (including author/date) is durable BEFORE the first GitHub mutation. Git objects
 // and unique refs can be retried by identity; a PR POST cannot, so it has a durable CAS.
-export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],readMode,fetcher=fetch,now=Date.now}){
+export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],readMode,fetcher=fetch,now=Date.now,wait=ms=>new Promise(r=>setTimeout(r,ms))}){
  const ROOT=apiRoot(repoName);
  const stamps=new Map();
  if(typeof token!=="string"||!token||typeof readToken!=="string"||!readToken||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||![...files,...newFiles].every(safe))throw Error("invalid writer scope");
@@ -212,6 +212,14 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   fresh(p);
   if((await post("/git/commits",p.commit)).sha!==p.head)throw fail("delivery_object_mismatch");
  };
+ // GitHub moves a pull request's head a moment after its branch. Wait while it still shows the draft's old head; any other
+ // value, and a head that never moves, go on to the exact checks, which refuse it.
+ const settled=async t=>{
+  for(const ms of [500,1000,2000,4000,8000]){
+   if((await get("/pulls/"+t.number)).head?.sha!==t.head)return;
+   await wait(ms);
+  }
+ };
  const refine=async(p,journal,allowCreate)=>{
   const t=p.target;
   const current=await get("/git/ref/heads/"+p.branch);
@@ -227,6 +235,7 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   }
   const c=await get("/git/commits/"+p.head);
   if(c.sha!==p.head||c.tree?.sha!==p.tree||JSON.stringify(c.parents?.map(x=>x.sha))!==JSON.stringify(parentsOf(p)))throw fail("delivery_commit_mismatch");
+  await settled(t);
   const pr=await draft(p,p.head,[t.priorBody,p.body]);
   if(pr.body!==p.body){
    if(!allowCreate)throw fail("delivery_pr_mismatch");

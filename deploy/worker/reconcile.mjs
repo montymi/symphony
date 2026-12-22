@@ -113,8 +113,14 @@ export async function reconcileDelivery({store,client,runtime,owner,log=console.
  }catch{return result(false,"delivery_binding_mismatch");}
  let ticket;
  try{ticket=await client.readTicket(lock.ticket_id);}catch(e){log("SESH_LOCK read_failed "+(typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"unknown"));return result(false,"sesh_unavailable");}
- if(ticket?.id!==lock.ticket_id||ticket.ready_revision!==lock.revision||ticket.text_hash!==preclaim.text_hash||!["doing","review"].includes(ticket.status))
+ if(ticket?.id!==lock.ticket_id||ticket.ready_revision!==lock.revision||ticket.text_hash!==preclaim.text_hash||!["doing","review","done"].includes(ticket.status))
   return result(false,"delivery_sesh_mismatch");
+ // The owner closed this exact revision and its claim has expired, so nothing is left to submit. Free the slot
+ // without reading or writing GitHub; the delivery journal stays as the record of what was not confirmed.
+ if(ticket.status==="done"){
+  if(now()<run.expires_at)return result(false,"delivery_claim_live");
+  return store.releaseClosedDeliveryLock(lock,run.name)?result(true,"delivery_ticket_closed"):result(false,"local_evidence_changed");
+ }
  if(ticket.status==="doing"&&now()>=run.expires_at-30000)return result(false,"delivery_claim_expired");
  const claim={service:policy().service.id,id:lock.ticket_id,claim_id:run.claim_id,ready_revision:lock.revision,
   text_hash:preclaim.text_hash,nonce:preclaim.nonce,expires_at:new Date(run.expires_at).toISOString()};
