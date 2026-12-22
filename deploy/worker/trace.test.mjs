@@ -229,3 +229,9 @@ test("reasoning is pruned by age with the events",t=>{
  assert.deepEqual(s.traceEvents(k.plan.name,0,10).map(e=>e.data.call),[2]);
  assert.equal(s.traceReasoning(k.plan.name,1),undefined);assert.equal(s.traceReasoning(k.plan.name,2),"new thought");
 });
+
+test("a scope request keeps the files and the reason it asked for",()=>{
+ const c=summarizeCall({id:"c1",function:{name:"request_scope",arguments:JSON.stringify({paths:["a_test.py",7],reason:"the test must change"})}});
+ assert.deepEqual(c.paths,["a_test.py"]);assert.equal(c.reason,"the test must change");
+ assert.equal(summarizeCall({function:{name:"read_source",arguments:'{"path":"a.py","reason":"x"}'}}).reason,undefined);
+});

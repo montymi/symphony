@@ -7,7 +7,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {BridgeError} from "./bridge-client.mjs";
-import {createDispatcher,validatePayload,RELEASE_REASONS} from "./dispatch-bridge.mjs";
+import {createDispatcher,validatePayload,RELEASE_REASONS,reasonOf} from "./dispatch-bridge.mjs";
 import {parsePolicy,configurePolicy} from "./policy.mjs";
 import {TEST_POLICY_DOC,useTestPolicy} from "./test-policy.mjs";
 import {WORKER_EXIT} from "./vercel-launcher.mjs";
@@ -355,7 +355,9 @@ test("the store proves a claim unused only for no run, or a stopped run with no 
 });
 
 test("every code the worker can fail with is one a claim can be released for",()=>{
- for(const code of Object.values(WORKER_EXIT))assert.ok(RELEASE_REASONS.includes(code),code);
+ for(const code of Object.values(WORKER_EXIT))assert.ok(RELEASE_REASONS.includes(reasonOf(code)),code);
+ // Sesh has no scope reason of its own: the claim goes back as a tool refusal and the run keeps the exact code.
+ assert.equal(reasonOf("worker_scope_needed"),"worker_tool_refused");
  assert.ok(RELEASE_REASONS.includes("worker_failed")&&RELEASE_REASONS.includes("dispatch_failed"));
  assert.equal(RELEASE_REASONS.length,14);assert.equal(new Set(RELEASE_REASONS).size,14);
  assert.ok(RELEASE_REASONS.every(r=>/^[a-z_]{1,64}$/.test(r)));

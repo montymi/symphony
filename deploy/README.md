@@ -33,6 +33,7 @@ The worker's stderr is discarded on purpose, so a failed run says why by a fixed
 | `worker_broker_error` | the broker or the model provider answered with a 5xx |
 | `worker_broker_unreachable` | the worker could not reach the broker, or it timed out |
 | `worker_tool_refused` | the agent asked for a file outside its scope, or one it had not read |
+| `worker_scope_needed` | the agent called `request_scope`: the task needs a file that was not approved. The paths and reason are on that call in the run's `model.response` event. Approve a new admission with those files to continue. The claim is given back as `worker_tool_refused` |
 | `worker_patch_budget` | the proposed edits and new files outgrew the 1,000,000 byte result budget (counted as the serialized result, escaping included, because that is what crosses the sandbox wrapper; see docs/contracts/run-envelope.md), or there were more than 200 edits. Any refusal for the budget fails the run with this code even if the agent then ends its turn normally, so a partial proposal is never validated or delivered. Every tool reply reports the bytes used |
 | `worker_agent_failed` | the agent stopped without a result (for example its step limit) |
 | `worker_result_too_large` | the result outgrew the size limit |

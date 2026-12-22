@@ -160,8 +160,11 @@ export function compositionOf(chat){
 }
 const briefCall=c=>{
  const name=String(c?.function?.name??"").slice(0,64),raw=c?.function?.arguments;
- let path;try{const a=typeof raw==="string"?JSON.parse(raw):raw;if(typeof a?.path==="string")path=a.path.slice(0,512);}catch{}
- return {name,...(path?{path}:{}),argsBytes:typeof raw==="string"?Buffer.byteLength(raw):0};
+ let path,paths,reason;try{const a=typeof raw==="string"?JSON.parse(raw):raw;if(typeof a?.path==="string")path=a.path.slice(0,512);
+  // The one call whose other arguments the owner has to act on.
+  if(name==="request_scope"){if(Array.isArray(a?.paths))paths=a.paths.filter(p=>typeof p==="string").slice(0,16).map(p=>p.slice(0,512));
+   if(typeof a?.reason==="string")reason=a.reason.slice(0,500);}}catch{}
+ return {name,...(path?{path}:{}),...(paths?{paths}:{}),...(reason?{reason}:{}),argsBytes:typeof raw==="string"?Buffer.byteLength(raw):0};
 };
 
 // Subconscious-specific adapter. No worker-supplied endpoint or credentials.

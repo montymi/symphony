@@ -19,7 +19,8 @@ export const RELEASE_REASONS=Object.freeze(["worker_config_invalid","worker_enve
 const detailOf=e=>typeof e?.detail==="string"&&/^[a-z_]{1,24}$/.test(e.detail)?e.detail:undefined;
 // Every validation_* code (a failed check, a timeout, an output limit) is the validator refusing the candidate: the owner
 // reads that as validation_refused, not as a dispatch that never ran. The exact code stays in the run's outcome.
-const reasonOf=code=>RELEASE_REASONS.includes(code)?code:code.startsWith("validation_")?"validation_refused":"dispatch_failed";
+// A scope request gives the claim back as worker_tool_refused, a reason Sesh already accepts; the run keeps its own code.
+export const reasonOf=code=>code==="worker_scope_needed"?"worker_tool_refused":RELEASE_REASONS.includes(code)?code:code.startsWith("validation_")?"validation_refused":"dispatch_failed";
 // Giving a claim back is only ever attempted when the operator's policy lists the capability.
 const releaseGranted=()=>policy()?.service?.grants?.includes("sesh.release@1")===true;
 const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"dispatch_failed";
