@@ -18,6 +18,9 @@ export function summarizeCall(call){
  const out={name,id:typeof call?.id==="string"?call.id.slice(0,64):undefined};
  if(args&&typeof args==="object"&&!Array.isArray(args)){
   if(typeof args.path==="string")out.path=args.path.slice(0,512);
+  // What the owner has to approve, or refuse, after a run stops for more scope.
+  if(name==="request_scope"){if(Array.isArray(args.paths))out.paths=args.paths.filter(p=>typeof p==="string").slice(0,16).map(p=>p.slice(0,512));
+   if(typeof args.reason==="string")out.reason=args.reason.slice(0,500);}
   if(name==="propose_edit"&&typeof args.old==="string"&&typeof args.new==="string"){
    const o=clip(args.old),n=clip(args.new);out.edit={old:o.text,oldLength:o.length,new:n.text,newLength:n.length};
   }else if(name==="propose_new_file"&&typeof args.content==="string"){

@@ -211,12 +211,31 @@ class AgentLoopTest(unittest.TestCase):
             run(cfg, token, transport=httpx.MockTransport(spy))
         except Exception:
             pass                                          # the unserved grep call may end the run; the earlier replies are what is checked
-        self.assertEqual(tools[0], ["grep_source", "propose_edit", "propose_new_file", "read_source"])
+        self.assertEqual(tools[0], ["grep_source", "propose_edit", "propose_new_file", "read_source", "request_scope"])
         replies = seen["replies"]
         self.assertTrue(any(r == "a.py:1: answer = 1" for r in replies), replies)               # the preloaded file, searched
         self.assertTrue(any(r == "a.py:1: answer = 2" for r in replies), replies)               # and as the agent's edit left it
         self.assertTrue(any(r.startswith("No matches in the 0 files") for r in replies), replies)
 
+
+    def test_a_scope_request_ends_the_run_at_once(self):
+        from deepagents_worker import ScopeNeeded, exit_code, EXIT
+        cfg, token, broker, seen = self._scripted(
+            [("request_scope", {"paths": ["b_test.py"], "reason": "the existing test must change"}),
+             ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        with self.assertRaises(ScopeNeeded) as caught:
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(exit_code(caught.exception), EXIT["scope"])
+        self.assertEqual(seen["infer"], 1)          # no further model call: nothing to loop on
+
+    def test_a_bad_scope_request_is_refused_and_the_agent_carries_on(self):
+        cfg, token, broker, seen = self._scripted(
+            [("request_scope", {"paths": ["a.py"], "reason": "already mine"}),
+             ("request_scope", {"paths": ["../etc"], "reason": "escape"}),
+             ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(len(result["edits"]), 1)
+        self.assertTrue(any("already approved" in r for r in seen["replies"]), seen["replies"])
 
     def test_resumed_proposal_is_streamed_with_stable_sequence_after_lost_ack(self):
         cfg, token, fallback, seen = self._scripted(

@@ -54,7 +54,7 @@ test("a failed worker says why by a fixed code and nothing else",async()=>{
   assert.equal(e.code,code);assert.match(e.code,/^[a-z_]{1,64}$/);
   assert.ok(!JSON.stringify([e.message,e.code]).includes("secret"));
  }
- for(const exit of [1,12,63,127,137]){
+ for(const exit of [1,13,63,127,137]){
   const e=await adapter.launch(run(exit),{config,token:"f".repeat(64)}).catch(x=>x);
   assert.equal(e.code,"worker_failed");
  }
