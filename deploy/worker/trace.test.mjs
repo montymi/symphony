@@ -230,6 +230,14 @@ test("reasoning is pruned by age with the events",t=>{
  assert.equal(s.traceReasoning(k.plan.name,1),undefined);assert.equal(s.traceReasoning(k.plan.name,2),"new thought");
 });
 
+test("a detailed plan keeps its files and steps, bounded, and nothing else",()=>{
+ const c=summarizeCall({id:"c2",function:{name:"submit_plan",arguments:JSON.stringify({files:["a.py",7,...Array(30).fill("b.py")],
+  steps:["change the answer","x".repeat(900),{no:1}],extra:"SECRET"})}});
+ assert.equal(c.plan.files.length,24);assert.deepEqual(c.plan.files.slice(0,2),["a.py","b.py"]);
+ assert.deepEqual(c.plan.steps.map(t=>t.length),[17,400]);
+ assert.equal(c.args,undefined);assert.equal(JSON.stringify(c).includes("SECRET"),false);
+ assert.deepEqual(summarizeCall({function:{name:"submit_plan",arguments:"{}"}}).plan,{files:[],steps:[]});
+});
 test("a scope request keeps the files and the reason it asked for",()=>{
  const c=summarizeCall({id:"c1",function:{name:"request_scope",arguments:JSON.stringify({paths:["a_test.py",7],reason:"the test must change"})}});
  assert.deepEqual(c.paths,["a_test.py"]);assert.equal(c.reason,"the test must change");

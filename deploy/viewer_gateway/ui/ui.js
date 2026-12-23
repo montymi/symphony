@@ -963,7 +963,31 @@
     if (target) row.append(el("span", "tc-path", String(target)));
     if (c.edit) row.append(el("span", "tc-note", "edit " + num(c.edit.oldLength ?? 0) + " → " + num(c.edit.newLength ?? 0) + " characters"));
     if (c.file) row.append(el("span", "tc-note", "new file, " + num(c.file.length ?? c.file.contentLength ?? 0) + " characters"));
-    return row;
+    // The agent's plan and its request for more scope, each file set beside what Ariadne predicted for this run.
+    const files = c.plan ? c.plan.files : c.name === "request_scope" && Array.isArray(c.paths) ? c.paths : null;
+    if (!files) return row;
+    const rings = predictedRings(), box = el("div", "tc-plan"), list = el("ul", "tc-files");
+    row.append(el("span", "tc-note", c.plan ? "plan · " + num(files.length) + " files · " + num(c.plan.steps.length) + " steps" : "asks for " + num(files.length) + " more files"));
+    for (const path of files) {
+      const li = el("li"), ring = rings?.get(path);
+      li.append(el("span", "tc-path", path), el("span", ring ? "tc-ring tc-ring-in" : "tc-ring",
+        !rings ? "" : ring ? "Ariadne predicted it (" + ring + ")" : "not in Ariadne's prediction"));
+      list.append(li);
+    }
+    box.append(list);
+    if (c.plan?.steps.length) { const ol = el("ol", "tc-steps"); for (const step of c.plan.steps) ol.append(el("li", "", step)); box.append(ol); }
+    if (c.reason) box.append(el("div", "ev-sub", c.reason));
+    const wrap = el("div", "tc-wrap"); wrap.append(row, box);
+    return wrap;
+  }
+  // Path -> ring for the run's predicted scope, or null when Ariadne gave none. A prediction, never a limit.
+  function predictedRings() {
+    for (let i = trace.length - 1; i >= 0; i--) {
+      if (trace[i].kind !== "scope.predicted") continue;
+      const d = parse(trace[i].data);
+      return d?.status === "available" && Array.isArray(d.files) ? new Map(d.files.map(f => [f.path, f.ring])) : null;
+    }
+    return null;
   }
   const problem = (m) => m.role === "tool" && /^(Error|Refused)/.test(m.preview || "");
   const fileName = (p) => String(p || "").split("/").pop();
