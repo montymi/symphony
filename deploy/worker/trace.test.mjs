@@ -98,7 +98,7 @@ test("the run list carries what the broker counted",t=>{
  const k=setup(t);
  const rows=k.store.listRuns();
  assert.equal(rows.length,1);
- assert.deepEqual(Object.keys(rows[0]).sort(),["calls_left","charged_microdollars","delivery","expires_at","model_calls","name","outcome","outcome_code","outcome_detail","pr","reads","remaining_microdollars","revision","state","ticket_id","units","updated_at"]);
+ assert.deepEqual(Object.keys(rows[0]).sort(),["calls_left","charged_microdollars","checking","delivery","expires_at","model_calls","name","outcome","outcome_code","outcome_detail","pr","reads","remaining_microdollars","revision","state","ticket_id","units","updated_at"]);
  assert.equal(rows[0].calls_left,5);assert.equal(rows[0].model_calls,0);
  assert.equal(rows[0].outcome,null);assert.equal(rows[0].outcome_code,null);
  assert.deepEqual(k.store.listRuns(0),[]);assert.deepEqual(k.store.listRuns(101),[]);
