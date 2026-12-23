@@ -131,7 +131,7 @@ class QaViewTest(unittest.TestCase):
                 expect(page.locator("body")).to_contain_text("Outside: test_refund.py")
                 # The agent's plan lists its files against Ariadne's prediction, and its steps in order.
                 feed.locator("li", has_text="submit_plan").first.get_by_role("button").first.click()
-                plan = page.locator(".tc-plan")
+                plan = page.locator(".tc-plan").first  # the reply is drawn in the feed and in the open detail
                 expect(plan.locator(".tc-files li").nth(0)).to_contain_text("Ariadne predicted it (named)")
                 expect(plan.locator(".tc-files li").nth(1)).to_contain_text("not in Ariadne's prediction")
                 expect(plan.locator(".tc-steps li")).to_have_count(2)
