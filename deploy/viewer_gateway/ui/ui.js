@@ -29,8 +29,13 @@
     worker_agent_failed: "the agent stopped without a result", worker_result_too_large: "the result was too large", worker_failed: "the worker failed",
     worker_import_failed: "the worker could not start", worker_config_invalid: "the worker was misconfigured", worker_envelope_invalid: "the worker's input was invalid",
     proposal_invalid: "the proposed edits were invalid", dispatch_failed: "the run could not start or finish",
+    contract_refused: "the result did not fit the ticket's spec rows", scope_needed: "it asked for more files",
+    admission_statement_missing: "no signed approval was found", claim_released: "the claim was given back",
   };
   const why = (code) => REASONS[code] || String(code || "").replace(/_/g, " ");
+  // The phone shows one screen at a time, like a player: the library of runs, or the run that is playing.
+  const phone = () => !!window.matchMedia && window.matchMedia("(max-width:699px)").matches;
+  function show(view) { document.body.dataset.view = view; drawMini(); if (phone()) window.scrollTo(0, 0); }
 
   async function get(path) {
     const r = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
@@ -54,7 +59,8 @@
     if (r.pr) return { cls: "good", glyph: "✓", word: "Delivered", reason: "", code: "" };
     if (r.outcome === "failed" || r.outcome_code) {
       const code = r.outcome_code ? r.outcome_code + (r.outcome_detail ? " (" + r.outcome_detail + ")" : "") : "";
-      return { cls: "bad", glyph: "✕", word: "Failed", reason: r.outcome_code ? why(r.outcome_code) : "", code };
+      // The detail is the narrower cause when it is one this page knows in words.
+      return { cls: "bad", glyph: "✕", word: "Failed", reason: REASONS[r.outcome_detail] || (r.outcome_code ? why(r.outcome_code) : ""), code };
     }
     if (r.outcome) return { cls: "good", glyph: "✓", word: r.outcome[0].toUpperCase() + r.outcome.slice(1), reason: "", code: "" };
     // The worker's sandbox stops before its work is checked and delivered. Until the claim's lease ends, a run
@@ -76,7 +82,8 @@
         : "Shared runs. All admitted viewers can see this history.";
       listed = new Map(runs.map((r) => [r.name, r]));
       renderRuns();
-      if (!current && runs.length) open(runs[0].name);
+      // A phone lands on the run, as before; the library is one tap back, with the mini-player under it.
+      if (!current && runs.length) { if (!document.body.dataset.view) document.body.dataset.view = "run"; open(runs[0].name); }
     } catch (e) { if (e.message !== "auth") link("unavailable", false); }
     runsTimer = setTimeout(loadRuns, 10000);
   }
@@ -105,8 +112,9 @@
         for (const r of rs) {
           const v = verdict(r), li = el("li"), b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button"; b.dataset.name = r.name;
           if (r.name === current) b.setAttribute("aria-current", "true");
-          b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word),
-            el("span", "ri-meta", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " · " + num(r.model_calls) + " calls"));
+          b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word));
+          if (v.reason) b.append(el("span", "ri-why", "Stopped: " + v.reason + "."));
+          b.append(el("span", "ri-meta", ago(r.updated_at) + " · " + usd(r.charged_microdollars ?? 0) + " · " + num(r.model_calls) + " calls"));
           b.addEventListener("click", () => open(r.name, true));
           li.append(b); list.append(li);
         }
@@ -120,6 +128,27 @@
       if (target) target.focus({ preventScroll: true });
     }
     nav.scrollTop = scroll;
+    drawMini();
+  }
+  // The mini-player: the run in hand (or the one last opened), pinned under the library on a phone.
+  function drawMini() {
+    let bar = $("mini");
+    if (!bar) {
+      bar = el("button", "mini"); bar.id = "mini"; bar.type = "button";
+      bar.append(el("span", "mini-title"), el("span", "mini-sub"), el("span", "mini-glyph"));
+      bar.addEventListener("click", () => { const name = bar.dataset.run; if (name === current) show("run"); else open(name, true); });
+      document.body.append(bar);
+    }
+    const runs = [...listed.values()];
+    const r = runs.find((x) => ACTIVE.includes(x.state) || inHand(x)) || listed.get(current);
+    bar.hidden = !r || document.body.dataset.view === "run" || $("viewer").hidden;
+    if (!r) return;
+    const v = verdict(r), mine = r.name === current && meta ? nowLine() : null;
+    bar.dataset.run = r.name; bar.className = "mini " + v.cls;
+    bar.children[0].textContent = "#" + r.ticket_id + " · " + (mine ? mine.text : v.word + (v.reason ? ": " + v.reason : ""));
+    bar.children[1].textContent = "revision " + r.revision + " · " + (v.cls === "live" ? "live" : ago(r.updated_at)) + " · " + usd(r.charged_microdollars ?? 0);
+    bar.children[2].textContent = v.cls === "live" ? "❙❙" : "▶";
+    bar.setAttribute("aria-label", "Open run: ticket " + r.ticket_id + " revision " + r.revision + ", " + v.word);
   }
 
   // ---- one run -------------------------------------------------------------------------------------------
@@ -137,7 +166,8 @@
     await refresh(true);
     if (version !== generation || $("viewer").hidden) return;
     tick = setInterval(() => { ticks++; drawLive(); if (ticks % 5 === 0 && meta && ACTIVE.includes(meta.run.state)) drawTimeline(); }, 1000);
-    if (byTap && window.matchMedia && window.matchMedia("(max-width:1099px)").matches) pane.scrollIntoView({ block: "start" });
+    if (byTap) show("run");
+    if (byTap && !phone() && window.matchMedia && window.matchMedia("(max-width:1099px)").matches) pane.scrollIntoView({ block: "start" });
   }
 
   function skeleton(name) {
@@ -146,11 +176,18 @@
     const title = el("div", "rh-title"); title.append(el("h2", "", ""), el("span", "pill", ""), el("span", "code", ""));
     const sub = el("p", "rh-sub", ""); sub.id = "rh-sub";
     const side = el("div", "rh-actions"); side.append(replayButton());
-    head.append(title, sub, side);
+    const back = el("button", "rh-back", "‹ Runs"); back.type = "button"; back.setAttribute("aria-label", "Back to the list of runs");
+    back.addEventListener("click", () => show("runs"));
+    // What the run is doing, in one sentence, and where that sits in the work.
+    const now = el("p", "now"); now.id = "now"; now.append(el("span", "now-label", "Now"), el("strong"), el("span", "now-tail"));
+    const phases = el("ol", "phases"); phases.id = "phases"; phases.setAttribute("aria-label", "Where the run is");
+    for (const name of PHASES) phases.append(el("li", "", name));
+    head.append(back, title, now, phases, sub, side);
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
     const left = el("div", "left");
-    left.append(el("h3", "sec", "Run timeline"), timelineBox(), inspectorBox(), checksBox(), authorityBox(), qualityBox());
+    const liner = el("h3", "sec liner", "Liner notes"), note = el("p", "liner-note"); note.id = "liner-note"; note.hidden = true;
+    left.append(el("h3", "sec sec-timeline", "Run timeline"), timelineBox(), inspectorBox(), checksBox(), liner, note, authorityBox(), qualityBox());
     const calls = el("details", "calls-box"); calls.append(el("summary", "", "Calls and cost"), el("div", "", "")); calls.querySelector("div").id = "usage";
     left.append(calls);
     const feed = el("section", "feed");
@@ -209,7 +246,55 @@
     const pill = pane.querySelector(".pill"); pill.className = "pill " + v.cls; pill.textContent = v.glyph + " " + v.word + (v.reason ? ": " + v.reason : "");
     pane.querySelector(".rh-title .code").textContent = v.code;
     announce(v.word + (v.reason ? ": " + v.reason : "") + ". Ticket " + r.ticket + " revision " + r.revision + ".");
+    drawNow(v);
     drawLive();
+  }
+  // Where a run is, read from its events: the plan, the edits, the failing tests, the checks, the pull request.
+  const PHASES = ["Read", "Plan", "Red", "Fix", "Checks", "PR"];
+  function nowLine(v) {
+    const r = meta.run, row = listed.get(r.name) || {};
+    v = v || verdict({ ...row, state: r.state });
+    let plan = null, edits = 0, red = false, checking = false, asked = null;
+    for (const e of [...trace].sort((a, b) => a.seq - b.seq)) {
+      const d = parse(e.data);
+      if (e.kind === "model.response") for (const c of d.toolCalls || []) {
+        if (c.name === "submit_plan" && c.plan) plan = c.plan;
+        else if (c.name === "propose_edit" || c.name === "propose_new_file") edits++;
+        else if (c.name === "request_scope") asked = c;
+      }
+      else if (e.kind === "checks.started") checking = true;
+      else if (e.kind === "checks.finished") { checking = false; if (d.red === "recorded") red = true; }
+    }
+    const step = row.pr ? 5 : checking && red ? 4 : red ? 3 : edits ? 2 : plan ? 1 : 0;
+    const files = (n) => num(n) + (n === 1 ? " file" : " files");
+    if (v.cls === "bad") return { step, stopped: true, text: asked && Array.isArray(asked.paths) ? "Stopped to ask for " + files(asked.paths.length) + " more." : "Stopped: " + (v.reason || "the run failed") + ".", tail: "Nothing was delivered." };
+    if (row.pr) return { step, done: true, text: "Pull request opened.", tail: "It waits for your review." };
+    if (v.cls !== "live") return { step, stopped: v.cls === "idle", text: v.word + ".", tail: "" };
+    if (v.word !== "Running") return { step: Math.max(step, 4), text: v.word === "Delivering" ? "Opening the pull request." : "Checking the finished work.", tail: "The agent's sandbox has stopped." };
+    const said = [
+      ["Reading the code.", "No plan yet, no edits."],
+      ["Planned: " + files(plan ? plan.files.length : 0) + ", " + num(plan ? plan.steps.length : 0) + " steps.", "No edits yet."],
+      [checking ? "Checking that the new tests fail." : "Writing the failing tests.", num(edits) + (edits === 1 ? " edit so far." : " edits so far.")],
+      ["Writing the fix.", "The failing tests are recorded."],
+      ["Running the checks.", "Tests on the exact candidate."],
+    ][step];
+    return { step, text: said[0], tail: said[1] };
+  }
+  function drawNow(v) {
+    const box = $("now"), strip = $("phases"); if (!box || !meta) return;
+    const n = nowLine(v), live = ACTIVE.includes(meta.run.state);
+    box.querySelector("strong").textContent = n.text; box.querySelector(".now-tail").textContent = n.tail ? " " + n.tail : "";
+    box.className = "now" + (n.stopped ? " stopped" : "");
+    box.querySelector(".now-label").textContent = live || verdict({ ...(listed.get(meta.run.name) || {}), state: meta.run.state }).cls === "live" ? "Now" : "Ended";
+    [...strip.children].forEach((li, i) => {
+      li.className = n.done || i < n.step ? "done" : i === n.step ? (n.stopped ? "stop" : "on") : "";
+      if (i === n.step && !n.done) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+    });
+    // While a run is going, the records below are simply not written yet. Say so once, plainly.
+    const note = $("liner-note");
+    if (note) { note.hidden = !live; note.textContent = "These fill in as the run goes. Nothing below is a failure while it is still running."; }
+    $("run").classList.toggle("pending", live);
+    drawMini();
   }
   // What changes every second without a request: elapsed time, how long it has been quiet.
   function drawLive() {

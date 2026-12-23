@@ -27,6 +27,12 @@ class PlaybackTest(unittest.TestCase):
                 browser.close()
 
     def exercise(self, page):
+        def reopen(name="example-run"):
+            # On a phone the list of runs is one tap back from the run.
+            if not page.locator("#runs").is_visible():
+                page.get_by_role("button", name="Back to the list of runs").click()
+            page.locator(f'.run-item[data-name="{name}"]').click()
+
         now = int(time.time() * 1000) - 20000
         rows = [
             {"name": "example-run", "ticket_id": 30, "revision": 15, "state": "running",
@@ -188,32 +194,32 @@ class PlaybackTest(unittest.TestCase):
         source, red_source = "sesh-" + "a" * 64, "sesh-" + "b" * 64
         resume = {"sourceRun": source, "inherited": 3, "dropped": 0}
         events[:] = [event(1, now, "proposal.resumed", resume)]
-        page.locator('[data-name="example-run"]').click()
+        reopen()
         expect(feed).to_contain_text("resumed proposals")
         expect(feed).not_to_contain_text("GREEN")
         events[:] = [event(1, now, "proposal.resumed", {**resume, "phase": "red"})]
-        page.locator('[data-name="example-run"]').click()
+        reopen()
         expect(feed).to_contain_text("RED phase")
         expect(qa).to_contain_text("Resumed refinement from " + source[:19])
         expect(qa).not_to_contain_text("Carried RED")
         events[:] = [event(1, now, "proposal.resumed", {**resume, "phase": "red", "implementationWithheld": True})]
-        page.locator('[data-name="example-run"]').click()
+        reopen()
         expect(feed).to_contain_text("Implementation withheld until RED is verified")
         events[:] = [event(1, now, "proposal.resumed",
                           {**resume, "phase": "green", "redRun": "example-run", "redRound": 1})]
-        page.locator('[data-name="example-run"]').click()
+        reopen()
         expect(qa).to_contain_text("RED verified in this run, round 1")
         expect(qa).not_to_contain_text("Carried RED")
         events[:] = [event(1, now, "proposal.resumed",
                           {**resume, "phase": "green", "redRun": red_source, "redRound": 4})]
-        page.locator('[data-name="example-run"]').click()
+        reopen()
         expect(feed).to_contain_text("fresh GREEN validation required")
         expect(qa).to_contain_text("Carried RED from round 4 of " + red_source[:19])
         expect(qa).to_contain_text("No validation receipt")
         expect(qa).not_to_contain_text("Recorded checks passed")
 
         # Opening a different run clears the old cursor/timers and disables seeking.
-        page.locator('[data-name="old-run"]').click()
+        reopen("old-run")
         expect(status).to_have_text("Waiting for events")
         expect(slider).to_be_disabled()
         expect(qa).to_contain_text("Recorded checks failed")
@@ -241,7 +247,7 @@ class PlaybackTest(unittest.TestCase):
                                  {"path": "test_edit.py", "test": True, "added": True, "blob": "b" * 40}],
                        "hasCandidate": True, "truncated": False},
         })
-        page.locator('[data-name="old-run"]').click()
+        reopen("old-run")
         for label in ["PRD → Design spec → Technical contract", "B1 · L5 · failure observed",
                       "edit.py → test_edit.py", "Conflicting review evidence", "1 of 2 source rows linked", "L1 · validation",
                       "Proposed edge case · empty", "Inferred requirement · recovery", "high · skipped", "high · blocked",
@@ -253,7 +259,7 @@ class PlaybackTest(unittest.TestCase):
         # A GREEN receipt must match this run, even if the test-only round was inherited.
         expect(qa).not_to_contain_text("The final suite passed with the same tests.")
         quality["matrix"]["contract"].update(redRun=red_source, round=4, green="1" * 64)
-        page.locator('[data-name="old-run"]').click()
+        reopen("old-run")
         expect(qa).to_contain_text("Carried RED from round 4 of " + red_source[:19])
         expect(qa).to_contain_text("The final suite passed with the same tests.")
         qa.get_by_text("Contract and evidence identifiers").click()
@@ -261,7 +267,7 @@ class PlaybackTest(unittest.TestCase):
         self.assertTrue(qa.evaluate("node => node.scrollWidth <= node.clientWidth + 1"))
         # A superseded receipt remains visible, with no green overall badge or findings.
         quality["status"] = "stale"
-        page.locator('[data-name="old-run"]').click()
+        reopen("old-run")
         expect(qa).to_contain_text("PR changed · fresh validation required")
         expect(qa).to_contain_text("Historical checks only")
         expect(qa).not_to_contain_text("Recorded checks passed")
@@ -270,7 +276,7 @@ class PlaybackTest(unittest.TestCase):
         rows[1].update(outcome="failed", outcome_code="delivery_github_refused", outcome_detail="write_commit_invalid")
         # Reload the list as well as the run so the delivery outcome is current.
         page.reload()
-        page.locator('[data-name="old-run"]').click()
+        reopen("old-run")
         expect(qa).to_contain_text("Checks passed · delivery pending verification")
         expect(qa).to_contain_text("GitHub refused a request · write commit invalid")
         expect(qa).not_to_contain_text("Recorded checks passed")
