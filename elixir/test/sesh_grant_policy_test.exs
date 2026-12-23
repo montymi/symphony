@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Sesh.GrantPolicyTest do
   # Synchronous: it swaps the one policy the rest of the suite shares, and restores it.
   use ExUnit.Case, async: false
+  alias SymphonyElixir.Sesh.Bridge.Ariadne
   alias SymphonyElixir.Sesh.{Policy, ServiceAuth}
   alias SymphonyElixir.TestSeshPolicy
 
@@ -35,16 +36,16 @@ defmodule SymphonyElixir.Sesh.GrantPolicyTest do
     end
 
     # Not in the operator's policy: nothing is asked.
-    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(body, context_token: fn -> send(self(), :unexpected) end, context_post: post)
+    assert :error = Ariadne.read(body, context_token: fn -> send(self(), :unexpected) end, context_post: post)
     refute_received :unexpected
 
     use_policy(fn d -> update_in(d, ["service", "context_grants"], &(&1 ++ ["ariadne.scope@1"])) end)
-    assert {:ok, %{"repo" => "sesh", "as_of" => ^sha, "clipped" => false, "data" => data}} = SymphonyElixir.Sesh.Bridge.Ariadne.read(body, context_token: token, context_post: post)
+    assert {:ok, %{"repo" => "sesh", "as_of" => ^sha, "clipped" => false, "data" => data}} = Ariadne.read(body, context_token: token, context_post: post)
     assert Jason.decode!(data) == [%{"repo" => "sesh", "file" => "sesh/tickets.py", "ring" => "named", "confidence" => 0.3}]
 
     # Longer than a requirement may be, and a symbol read keeps its own shorter limit.
-    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(%{body | "name" => String.duplicate("x", 441)}, context_token: fn -> send(self(), :unexpected) end)
-    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(%{body | "verb" => "query"}, context_token: fn -> send(self(), :unexpected) end)
+    assert :error = Ariadne.read(%{body | "name" => String.duplicate("x", 441)}, context_token: fn -> send(self(), :unexpected) end)
+    assert :error = Ariadne.read(%{body | "verb" => "query"}, context_token: fn -> send(self(), :unexpected) end)
     refute_received :unexpected
   end
 
