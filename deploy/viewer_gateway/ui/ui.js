@@ -31,6 +31,15 @@
     proposal_invalid: "the proposed edits were invalid", dispatch_failed: "the run could not start or finish",
     contract_refused: "the result did not fit the ticket's spec rows", scope_needed: "it asked for more files",
     admission_statement_missing: "no signed approval was found", claim_released: "the claim was given back",
+    // Which rule of the ticket's contract refused the run.
+    spec_header: "the ticket's spec header or its three opening lines are malformed", spec_row: "a spec row is malformed",
+    spec_base_stale: "the ticket pins a commit that is no longer the repository's head", graph_not_current: "Ariadne's index is not at the pinned commit",
+    graph_context: "Ariadne's context for the ticket did not check out", spec_files_unapproved: "a spec row names a file that was not approved",
+    parent_delivery: "the earlier delivery it builds on did not check out", parent_ticket: "the earlier ticket changed or left review",
+    source_edit_before_red: "it changed a source file before its tests were seen to fail", edit_outside_spec: "it changed a file no spec row names",
+    test_tag_missing: "a test file lacks its SPEC_B tag", test_tag_already_there: "a SPEC_B tag was already in the test file before the run",
+    red_proof_invalid: "the carried proof of failing tests did not check out", red_never_recorded: "its tests were never seen to fail first",
+    tests_changed_after_red: "it changed the tests after they were seen to fail", no_source_change: "it changed no source file",
   };
   const why = (code) => REASONS[code] || String(code || "").replace(/_/g, " ");
   // The phone shows one screen at a time, like a player: the library of runs, or the run that is playing.

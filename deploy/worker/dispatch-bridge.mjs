@@ -118,7 +118,7 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
    catch{return {status:"refused",code:"lock_unavailable"};}
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
    active=true;
-   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
+   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.detail?" "+r.detail:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
     // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
     try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),retained:r.retained===true,released:r.released===true});}catch{}
     return r;}).finally(()=>{active=false;});

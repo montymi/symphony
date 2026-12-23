@@ -1,6 +1,7 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {parseContract,bindContract,testCycle} from "./contract.mjs";
 import {fakePlan,passingReceipt} from "./test-support/validation.mjs";
 const repo={name:"montymi/sesh",commit:"b".repeat(40)};
@@ -73,4 +74,25 @@ test("restoring trusted RED locks exactly the mapped test bytes and still requir
  assert.throws(()=>resumed.finish(tests));
  assert.throws(()=>resumed.finish({...tests,"edit.py":"fixed","test_edit.py":"skipped"}));
  assert.equal(resumed.finish({...tests,"edit.py":"fixed"}).redRun,"run");
+});
+
+test("a refusal names the rule that refused, so a run says why it stopped",()=>{
+ const rule=fn=>{try{fn();}catch(e){assert.equal(e.code,"contract_refused");return e.detail;}return undefined;};
+ const tests={"edit.py":"old","test_edit.py":"def test_SPEC_B1(): assert False"};
+ const fresh=()=>testCycle(bind(),{"edit.py":"old"});
+ assert.equal(rule(()=>parseContract(header+"\nPRD x\nDesign y\nB1 | a | b | c")),"spec_header");
+ assert.equal(rule(()=>parseContract(text+"\nB1 | edit.py | test_edit.py | Given a When b Then c")),"spec_row");
+ assert.equal(rule(()=>bindContract(parseContract(text),{...repo,commit:"c".repeat(40)},scope,graph)),"spec_base_stale");
+ assert.equal(rule(()=>bind(text,{...graph,status:"stale"})),"graph_not_current");
+ assert.equal(rule(()=>bindContract(parseContract(text),repo,{files:["edit.py"],newFiles:[]},graph)),"spec_files_unapproved");
+ assert.equal(rule(()=>fresh().check({...tests,"edit.py":"early"})),"source_edit_before_red");
+ assert.equal(rule(()=>fresh().check({...tests,"test_edit.py":"unrelated"})),"test_tag_missing");
+ assert.equal(rule(()=>fresh().finish(tests)),"red_never_recorded");
+ const cycle=fresh(),red=passingReceipt(fakePlan({repo,claim:{id:1},run:"run"}));red.checks.at(-1).outcome="failed";
+ assert.equal(cycle.red(tests,red,{name:"backend-tests",on:"candidate",outcome:"failed",output:"FAIL: test_SPEC_B1 (suite)\nAssertionError"}),true);
+ assert.equal(rule(()=>cycle.finish(tests)),"no_source_change");
+ assert.equal(rule(()=>cycle.finish({...tests,"edit.py":"fixed","test_edit.py":"def test_SPEC_B1(): pass"})),"tests_changed_after_red");
+ assert.equal(rule(()=>cycle.check({...tests,"other.py":"x"})),"edit_outside_spec");
+ // Every rule fits the outcome's detail field, which is all the trace keeps of it.
+ for(const name of readFileSync(new URL("./contract.mjs",import.meta.url),"utf8").matchAll(/,"([a-z_]+)"\);/g))assert.match(name[1],/^[a-z_]{1,24}$/);
 });

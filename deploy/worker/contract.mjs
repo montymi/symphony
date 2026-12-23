@@ -7,7 +7,8 @@ import {commitId} from "./git-objects.mjs";
 import {policy} from "./policy.mjs";
 import {assertionIds} from "./red-assertions.mjs";
 export const digest=s=>createHash("sha256").update(s).digest("hex");
-const requireSpec=ok=>{if(!ok)throw Object.assign(Error("contract_refused"),{code:"contract_refused"});};
+// `rule` names which rule refused, from a fixed vocabulary, so a refused run says why. It travels as the outcome's detail.
+const requireSpec=(ok,rule)=>{if(!ok)throw Object.assign(Error("contract_refused"),{code:"contract_refused",...(rule?{detail:rule}:{})});};
 export const testPath=path=>/(^|\/)(tests?|specs?|__tests__)(\/|$)|(^|\/)test_[^/]+|[._-](test|spec)\.[^/]+$/i.test(path);
 
 export function parseContract(description){
@@ -15,11 +16,11 @@ export function parseContract(description){
  const [header,product,design,technical,...rows]=description.split("\n");
  const m=/^Symphony-Spec\/1 ([a-f0-9]{40})(?: (sesh-[a-f0-9]{64}) ([1-9]\d{0,9}) ([a-f0-9]{40}))?$/.exec(header);
  requireSpec(m&&/^PRD \S/.test(product)&&/^Design \S/.test(design)&&/^Technical \S/.test(technical)&&
-  rows.length>0&&rows.length<=24&&!/[\x00-\x09\x0b-\x1f\x7f]/.test(description));
+  rows.length>0&&rows.length<=24&&!/[\x00-\x09\x0b-\x1f\x7f]/.test(description),"spec_header");
  const ids=new Set();
  const cases=rows.map(row=>{
   const [id,source,test,scenario,...rest]=row.split(" | ");
-  requireSpec(!rest.length&&/^B[1-9]\d{0,3}$/.test(id)&&!ids.has(id)&&source&&test&&/^Given \S.* When \S.* Then \S/.test(scenario));
+  requireSpec(!rest.length&&/^B[1-9]\d{0,3}$/.test(id)&&!ids.has(id)&&source&&test&&/^Given \S.* When \S.* Then \S/.test(scenario),"spec_row");
   ids.add(id);
   return {id,source,test};
  });
@@ -27,14 +28,15 @@ export function parseContract(description){
 }
 
 export function bindContract(spec,repo,scope,graph){
- requireSpec(spec.base===repo.commit&&graph?.status==="available"&&graph.asOf===spec.base);
+ requireSpec(spec.base===repo.commit,"spec_base_stale");
+ requireSpec(graph?.status==="available"&&graph.asOf===spec.base,"graph_not_current");
  const a=JSON.parse(graph.context);
  requireSpec(a.snapshot===graph.snapshot&&a.commit===spec.base&&a.repo===repo.name.split("/")[1]&&
   ["query","connections","neighbors","decisions","repos"].every(v=>Array.isArray(a.results?.[v]?.rows))&&
   a.results.repos.rows.some(r=>r.repo===a.repo&&r.as_of===a.commit&&r.stale!==true)&&
-  a.results.query.rows.some(r=>r.file===a.focus)&&scope.files.includes(a.focus));
+  a.results.query.rows.some(r=>r.file===a.focus)&&scope.files.includes(a.focus),"graph_context");
  const paths=new Set([...scope.files,...scope.newFiles]);
- requireSpec(spec.cases.every(c=>paths.has(c.source)&&!testPath(c.source)&&paths.has(c.test)&&testPath(c.test)));
+ requireSpec(spec.cases.every(c=>paths.has(c.source)&&!testPath(c.source)&&paths.has(c.test)&&testPath(c.test)),"spec_files_unapproved");
  return {...spec,graph:digest(graph.context)};
 }
 
@@ -50,7 +52,7 @@ export async function resolveParent({store,spec,binding,repo,scope,subject,readP
    p.session===binding.session&&p.ticketId!==binding.ticketId&&fileScopeHash(p.scope)===fileScopeHash(scope)&&
    owner?.subject===subject&&owner.issuer===policy().connect.issuer&&store.getRun(link.run)?.state==="stopped"&&
    d?.state==="submitted"&&d.pr==="https://github.com/"+p.repo+"/pull/"+number&&store.requireValidationReceipt(link.run,p).pr===d.pr&&
-   !lineage.some(old=>old.run===p.run)&&lineage.length<16);
+   !lineage.some(old=>old.run===p.run)&&lineage.length<16,"parent_delivery");
   lineage.push(p);
   link=p.target;
  }
@@ -60,7 +62,7 @@ export async function resolveParent({store,spec,binding,repo,scope,subject,readP
   for(const prior of lineage){
    const t=await readParent(prior.ticketId);
    requireSpec(t?.status==="review"&&t.session===prior.session&&t.id===prior.ticketId&&t.ready_revision===prior.revision&&
-    t.text_hash===prior.textHash&&"sha256:"+digest(JSON.stringify([t.title,t.description]))===prior.textHash);
+    t.text_hash===prior.textHash&&"sha256:"+digest(JSON.stringify([t.title,t.description]))===prior.textHash,"parent_ticket");
    approved.push(t.title+"\n\n"+t.description);
   }
   return approved.join("\n\nEarlier requirements:\n");
@@ -82,10 +84,11 @@ export function testCycle(spec,initial={}){
  // The tests a RED proof was recorded for, unchanged. Anything else has no proof and cannot be delivered.
  const unchanged=r=>!!locked&&[...tests].every(t=>r[t]===locked[t]);
  const check=r=>{
-  requireSpec(delta(r).every(p=>tests.has(p)||(locked&&sources.has(p))));
+  requireSpec(delta(r).every(p=>tests.has(p)||(locked&&sources.has(p))),locked?"edit_outside_spec":"source_edit_before_red");
   for(const {id,test} of spec.cases){
    const tag=new RegExp("(^|[^a-zA-Z0-9])SPEC_"+id+"(?![a-zA-Z0-9])");
-   requireSpec(typeof r[test]==="string"&&tag.test(r[test])&&!tag.test(initial[test]??""));
+   requireSpec(typeof r[test]==="string"&&tag.test(r[test]),"test_tag_missing");
+   requireSpec(!tag.test(initial[test]??""),"test_tag_already_there");
   }
  };
  const matches=f=>{
@@ -110,11 +113,11 @@ export function testCycle(spec,initial={}){
   // Only the controller can supply authenticated, receipt-checked evidence.
   // Recompute the test lock from the replayed test-only proposal, never a worker flag.
   restore(r,proof){
-   requireSpec(!locked&&proof?.redRun);
+   requireSpec(!locked&&proof?.redRun,"red_proof_invalid");
    check(r);
    const files=testFiles(r);
    requireSpec(digest(JSON.stringify(files))===proof.tests&&
-    proof.failed.length===spec.cases.length&&spec.cases.every(c=>proof.failed.includes(c.id)&&proof.checks[c.id]));
+    proof.failed.length===spec.cases.length&&spec.cases.every(c=>proof.failed.includes(c.id)&&proof.checks[c.id]),"red_proof_invalid");
    locked=files;
    evidence=proof;
   },
@@ -134,7 +137,9 @@ export function testCycle(spec,initial={}){
   },
   finish(r){
    check(r);
-   requireSpec(unchanged(r)&&delta(r).some(p=>sources.has(p)));
+   requireSpec(!!locked,"red_never_recorded");
+   requireSpec(unchanged(r),"tests_changed_after_red");
+   requireSpec(delta(r).some(p=>sources.has(p)),"no_source_change");
    return evidence;
   }
  };
