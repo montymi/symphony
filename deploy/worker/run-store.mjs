@@ -877,6 +877,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
           (SELECT json_extract(e.data,'$.outcome') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome,
           (SELECT json_extract(e.data,'$.code') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_code,
           (SELECT json_extract(e.data,'$.detail') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_detail,
+          (SELECT json_extract(e.data,'$.status') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_status,
           (SELECT CASE WHEN e.kind='checks.started' THEN 1
                        WHEN e.kind='checks.progress' AND coalesce(json_extract(e.data,'$.stage'),'') NOT IN ('complete','incomplete') THEN 1
                        ELSE 0 END

@@ -67,7 +67,8 @@
     if (ACTIVE.includes(r.state)) return { cls: "live", glyph: "●", word: "Running", reason: "", code: "" };
     if (r.pr) return { cls: "good", glyph: "✓", word: "Delivered", reason: "", code: "" };
     if (r.outcome === "failed" || r.outcome_code) {
-      const code = r.outcome_code ? r.outcome_code + (r.outcome_detail ? " (" + r.outcome_detail + ")" : "") : "";
+      const http = Number.isInteger(r.outcome_status) && r.outcome_status >= 400 && r.outcome_status <= 599 ? "HTTP " + r.outcome_status : "";
+      const code = r.outcome_code ? r.outcome_code + (r.outcome_detail ? " (" + r.outcome_detail + (http ? ", " + http : "") + ")" : http ? " (" + http + ")" : "") : "";
       // The detail is the narrower cause when it is one this page knows in words.
       return { cls: "bad", glyph: "✕", word: "Failed", reason: REASONS[r.outcome_detail] || (r.outcome_code ? why(r.outcome_code) : ""), code };
     }
@@ -249,7 +250,7 @@
   function drawHead() {
     const r = meta.run, row = listed.get(r.name) || {};
     const outcome = [...trace].reverse().find((e) => e.kind === "run.outcome"), od = outcome ? parse(outcome.data) : {};
-    const v = verdict({ ...row, state: r.state, outcome: od.outcome ?? row.outcome, outcome_code: od.code ?? row.outcome_code, outcome_detail: od.detail ?? row.outcome_detail });
+    const v = verdict({ ...row, state: r.state, outcome: od.outcome ?? row.outcome, outcome_code: od.code ?? row.outcome_code, outcome_detail: od.detail ?? row.outcome_detail, outcome_status: od.status ?? row.outcome_status });
     const pane = $("run");
     pane.querySelector(".rh-title h2").textContent = "Ticket #" + r.ticket + " · revision " + r.revision;
     const pill = pane.querySelector(".pill"); pill.className = "pill " + v.cls; pill.textContent = v.glyph + " " + v.word + (v.reason ? ": " + v.reason : "");
