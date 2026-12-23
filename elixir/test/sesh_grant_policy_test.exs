@@ -19,6 +19,35 @@ defmodule SymphonyElixir.Sesh.GrantPolicyTest do
   defp context, do: grant("ariadne", ~w(ariadne.connections@1 ariadne.decisions@1 ariadne.neighbors@1 ariadne.query@1 ariadne.repos@1))
   defp body(grants, service \\ "symphony"), do: %{"service" => service, "grants" => grants, "audiences" => grants |> Enum.with_index(101) |> Enum.map(fn {_grant, i} -> Integer.to_string(i) end)}
 
+  test "the controller's scope read needs its own grant, takes a requirement's words and returns the files" do
+    sha = String.duplicate("a", 40)
+    words = Enum.map_join(1..60, "-", &"word#{&1}")
+    assert byte_size(words) > 120 and byte_size(words) <= 440
+    body = %{"verb" => "scope", "name" => words, "repo" => "sesh", "commit" => sha}
+    token = fn -> {:ok, "private"} end
+
+    post = fn url, opts ->
+      assert url == "https://connect.montymi.com/rest/v1/capabilities/ariadne.scope/invoke"
+      assert opts[:json] == %{sentence: "scope sesh:#{words}@#{sha}"}
+      rows = [%{"repo" => "sesh", "file" => "sesh/tickets.py", "ring" => "named", "confidence" => 0.3}]
+      result = %{"as_of" => %{"sesh" => sha}, "files" => rows, "limits" => ["names only"], "prediction" => true}
+      {:ok, %{status: 200, body: %{"ok" => true, "capability" => "ariadne.scope", "result" => result}}}
+    end
+
+    # Not in the operator's policy: nothing is asked.
+    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(body, context_token: fn -> send(self(), :unexpected) end, context_post: post)
+    refute_received :unexpected
+
+    use_policy(fn d -> update_in(d, ["service", "context_grants"], &(&1 ++ ["ariadne.scope@1"])) end)
+    assert {:ok, %{"repo" => "sesh", "as_of" => ^sha, "clipped" => false, "data" => data}} = SymphonyElixir.Sesh.Bridge.Ariadne.read(body, context_token: token, context_post: post)
+    assert Jason.decode!(data) == [%{"repo" => "sesh", "file" => "sesh/tickets.py", "ring" => "named", "confidence" => 0.3}]
+
+    # Longer than a requirement may be, and a symbol read keeps its own shorter limit.
+    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(%{body | "name" => String.duplicate("x", 441)}, context_token: fn -> send(self(), :unexpected) end)
+    assert :error = SymphonyElixir.Sesh.Bridge.Ariadne.read(%{body | "verb" => "query"}, context_token: fn -> send(self(), :unexpected) end)
+    refute_received :unexpected
+  end
+
   test "the policy's own grant sets are accepted, in any order, and nothing else" do
     assert {:ok, _} = ServiceAuth.validate_grants(body([tracker()]))
     assert {:ok, _} = ServiceAuth.validate_grants(body([context(), tracker()]))

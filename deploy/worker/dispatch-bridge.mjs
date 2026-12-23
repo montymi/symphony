@@ -7,6 +7,7 @@ import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
 import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
+import {predictScope} from "./scope-prediction.mjs";
 import {isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
 import {reconcileDispatchLock,reconcileDelivery} from "./reconcile.mjs";
@@ -75,7 +76,9 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
      try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
      catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}
     },
-    submit:client.submit});
+    submit:client.submit,
+    // Observation only (scope-prediction.mjs): read through the same private bridge, never a worker tool.
+    predictScope:({task,repo})=>predictScope({task,repo,readContext:client.readContext})});
    if(result?.status==="not_ready"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
    if(typeof result?.pr!=="string")throw new SeamError("dispatch_unconfirmed");
    store.releaseDispatchLock(lock);

@@ -39,6 +39,19 @@ class QaViewTest(unittest.TestCase):
                 {"id": 8, "reviewer": 99, "state": "CHANGES_REQUESTED", "at": now, "links": [
                     {"criterion": "T", "spec": -1, "file": 0, "step": 1, "severity": "major", "state": "open"}]}]}
 
+        scope_events = [
+            {"seq": 1, "at": now, "kind": "scope.predicted", "data": json.dumps({
+                "status": "available", "asOf": "c" * 40,
+                "files": [{"path": "shop/refund.py", "ring": "named", "confidence": 0.3},
+                          {"path": "shop/ledger.py", "ring": "named", "confidence": 0.2}],
+                "admitted": {"count": 2, "predicted": 1, "unpredicted": ["tests/test_refund.py"]},
+                "unadmitted": ["shop/ledger.py"]})},
+            {"seq": 2, "at": now + 1000, "kind": "scope.compared", "data": json.dumps({
+                "asOf": "c" * 40, "inside": 1, "outside": 1, "share": 0.5,
+                "changed": [{"path": "shop/refund.py", "ring": "named"},
+                            {"path": "tests/test_refund.py", "ring": "outside"}]})},
+        ]
+
         def route(r):
             path = urlparse(r.request.url).path
             if path == "/api/auth/me":
@@ -46,7 +59,8 @@ class QaViewTest(unittest.TestCase):
             elif path == "/ui/api/runs":
                 r.fulfill(json={"runs": [row], "visibility": "shared"})
             elif path.endswith("/events"):
-                r.fulfill(json={"events": [], "last": 0})
+                seen = "after=0" in r.request.url or "after" not in r.request.url
+                r.fulfill(json={"events": scope_events if seen else [], "last": 2})
             elif path.endswith("/usage"):
                 r.fulfill(json={"totals": {"calls": 2, "charged": 100000}, "calls": []})
             elif path.startswith("/ui/api/runs/"):
@@ -99,6 +113,12 @@ class QaViewTest(unittest.TestCase):
                          for s in ("#quality", "#authority", ".qa-tile", "#quality details")}
                 self.assertEqual({r for r, _ in plain.values()}, {"4px"})
                 heading = look(page, "#quality h3", "fontFamily")
+                # Ariadne's prediction reads as a prediction, and an edit outside it as recorded, not refused.
+                feed = page.locator("ol.events")
+                expect(feed).to_contain_text("2 files predicted · 1 of 2 admitted files among them · a prediction, not a limit")
+                expect(feed).to_contain_text("1 changed files inside the prediction · 1 outside · nothing was refused for it")
+                feed.get_by_role("button", name="Show details: scope compared").click()
+                expect(page.locator("body")).to_contain_text("Outside: test_refund.py")
                 self.assertEqual(self.errors, [])
                 page.close()
 
