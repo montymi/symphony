@@ -83,6 +83,13 @@ class RunHistoryTest(unittest.TestCase):
         latest = rail.locator('[data-name="run-30-40"]')
         detail = page.locator(".rh-title h2")
         expect(detail).to_have_text("Ticket #30 · revision 40")
+        if width < 700:
+            # A phone shows the run or the library, never both: the library is one tap back, with the
+            # mini-player for the run in hand pinned under it.
+            expect(rail).to_be_hidden()
+            page.get_by_role("button", name="Back to the list of runs").click()
+            expect(page.locator("#run")).to_be_hidden()
+            expect(page.locator("#mini")).to_contain_text("#30")
         expect(head).to_have_attribute("aria-expanded", "true")
         expect(latest).to_have_attribute("aria-current", "true")
         expect(rail.locator(".run-item")).to_have_count(40)

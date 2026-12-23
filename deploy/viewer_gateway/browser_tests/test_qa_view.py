@@ -130,6 +130,9 @@ class QaViewTest(unittest.TestCase):
                 expect(feed).to_contain_text("1 changed files inside the prediction · 1 outside · nothing was refused for it")
                 feed.get_by_role("button", name="Show details: scope compared").click()
                 expect(page.locator("body")).to_contain_text("Outside: test_refund.py")
+                # One sentence says where the run is, over the six steps of the work.
+                expect(page.locator("#now strong")).not_to_be_empty()
+                expect(page.locator("#phases li")).to_have_count(6)
                 # The agent's plan lists its files against Ariadne's prediction, and its steps in order.
                 feed.locator("li", has_text="submit_plan").first.get_by_role("button").first.click()
                 plan = page.locator(".tc-plan", has=page.locator(".tc-steps")).first  # drawn in the feed and in the open detail
