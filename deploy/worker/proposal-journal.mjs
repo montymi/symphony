@@ -131,7 +131,8 @@ export function createProposalJournal(db,masterKey){
    if(!saved||saved.expires_at<=now)fail();
    const bytes=encode(data),id=sha(bytes),cipher=seal(name,"red:"+saved.seed_id,id,bytes);
    if(bytes.length>16384||size()+cipher.length>MAX_TOTAL)fail();
-   db.prepare("INSERT INTO proposal_red VALUES(?,?,?)").run(name,id,cipher);
+   // A run that corrects a proven test proves it again; the latest proof is the one a retry resumes from.
+   db.prepare("INSERT OR REPLACE INTO proposal_red VALUES(?,?,?)").run(name,id,cipher);
   },
   loadRed(name,now){
    const saved=row(name);

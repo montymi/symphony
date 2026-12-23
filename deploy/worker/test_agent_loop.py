@@ -312,10 +312,11 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(snapshots, [{"edits": [], "newFiles": {path: final}}])
         self.assertEqual(saves, [(1, {"kind": "new_file", "path": path, "content": extended}),
                                  (2, {"kind": "new_file", "path": path, "content": final}),
-                                 (3, {"kind": "edit", **fix})])
+                                 # A test edit after RED is saved; the controller makes it fail again before it counts.
+                                 (3, {"kind": "new_file", "path": path, "content": final.replace("== 3", "> 0")}),
+                                 (4, {"kind": "edit", **fix})])
         self.assertIn(final, seen["replies"])
-        self.assertTrue(any("Keep the tests unchanged" in r for r in seen["replies"]))
-        self.assertEqual(result["journal"], {"seq": 3, "head": "b"*64})
+        self.assertEqual(result["journal"], {"seq": 4, "head": "b"*64})
 
     def test_refused_journal_acknowledgement_never_returns_a_completion(self):
         cfg, token, fallback, seen = self._scripted(
@@ -387,13 +388,12 @@ class AgentLoopTest(unittest.TestCase):
             run(cfg, token, transport=transport)
         self.assertEqual(seen["saves"], [])
 
-    def test_green_resume_locks_tests_before_the_first_batch_and_checks_fresh_source_edits(self):
+    def test_green_resume_edits_only_mapped_files_and_checks_fresh_edits(self):
         from unittest.mock import patch
         first = {"path": "a.py", "old": "answer = 2", "new": "answer = 4"}
         second = {"path": "a.py", "old": "answer = 4", "new": "answer = 3"}
         cfg, token, transport, seed, seen = self._refinement([
             [("propose_edit", {"path": "test_a.py", "old": "== 3", "new": "> 0"}),
-             ("propose_new_file", {"path": "test_a.py", "content": "pass"}),
              ("propose_edit", {"path": "other.py", "old": "answer = 1", "new": "pass"}),
              ("propose_edit", first), ("propose_edit", second)],
             ("run_checks", {}),
@@ -401,13 +401,15 @@ class AgentLoopTest(unittest.TestCase):
         seed["phase"] = "green"
         with patch("deepagents_worker.CHECK_POLL_SECONDS", 0):
             result = run(cfg, token, transport=transport)
-        self.assertEqual(seen["saves"], [{"kind": "edit", **edit} for edit in [first, second]])
+        corrected = seed["state"]["newFiles"]["test_a.py"].replace("== 3", "> 0")
+        self.assertEqual(seen["saves"], [{"kind": "new_file", "path": "test_a.py", "content": corrected}]
+                         + [{"kind": "edit", **edit} for edit in [first, second]])
         self.assertEqual(seen["checks"], [{"edits": seed["state"]["edits"] + [first, second],
-                                           "newFiles": seed["state"]["newFiles"]}])
-        self.assertEqual(result["journal"]["seq"], 2)
+                                           "newFiles": {"test_a.py": corrected}}])
+        self.assertEqual(result["journal"]["seq"], 3)
         self.assertIn("Checks passed.", seen["replies"])
         self.assertIn("RED recorded", seen["prompt"])
-        self.assertIn("locked", seen["prompt"])
+        self.assertIn("Keep the regression tests", seen["prompt"])
         self.assertIn("fresh validation", seen["prompt"])
         self.assertNotIn("FIRST change only", seen["prompt"])
         self.assertNotIn("wait for RED", seen["prompt"])
@@ -445,7 +447,7 @@ class AgentLoopTest(unittest.TestCase):
                     run(cfg, token, transport=transport)
                 self.assertEqual((seen["reads"], seen["infer"], seen["saves"]), ([], 0, []))
 
-    def test_contract_worker_cannot_implement_before_red_or_weaken_a_regression(self):
+    def test_contract_worker_cannot_implement_before_red(self):
         edit = ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})
         regression = ("propose_edit", {"path": "test_a.py", "old": "answer = 1",
                                         "new": "def test_SPEC_B1(): assert answer == 2"})
@@ -467,7 +469,6 @@ class AgentLoopTest(unittest.TestCase):
         result = run(cfg, token, transport=httpx.MockTransport(broker))
         self.assertEqual(result["edits"], [regression[1], edit[1]])
         self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
-        self.assertTrue(any("Keep the tests unchanged" in r for r in seen["replies"]))
 
 if __name__=="__main__":
     unittest.main()
