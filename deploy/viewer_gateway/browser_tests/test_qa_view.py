@@ -28,7 +28,7 @@ class QaViewTest(unittest.TestCase):
         row = {"name": "example-run", "ticket_id": 30, "revision": 15, "state": "stopped", "updated_at": now,
                "charged_microdollars": 100000, "model_calls": 2, "outcome": "submitted", "pr": 12}
         quality = {"status": "matched", "at": now, "matrix": {
-            "repo": "example/shop", "textHash": "f" * 64, "truncated": False, "hasCandidate": True,
+            "repo": "example/shop", "textHash": "sha256:" + "f" * 64, "truncated": False, "hasCandidate": True,
             "criteria": [{"id": "T", "topics": ["checkout"], "refs": [0]}, {"id": "L1", "topics": ["refunds"], "refs": [0, 1], "gate": "machine"},
                          {"id": "L2", "topics": ["audit"], "refs": []}],
             "files": [{"path": "shop/refund.py", "test": False, "added": False, "blob": "1" * 40},
@@ -52,7 +52,8 @@ class QaViewTest(unittest.TestCase):
                             {"path": "tests/test_refund.py", "ring": "outside"}]})},
             {"seq": 3, "at": now + 2000, "kind": "model.response", "data": json.dumps({
                 "call": 1, "latencyMs": 900, "content": "Here is my plan.",
-                "toolCalls": [{"name": "submit_plan", "plan": {
+                "toolCalls": [{"name": "request_scope", "paths": ["shop/ledger.py"], "reason": "the ledger must record it"},
+                              {"name": "submit_plan", "plan": {
                     "files": ["shop/refund.py", "tests/test_refund.py"],
                     "steps": ["Write the failing refund test", "Send one receipt per order"]}}]})},
         ]
@@ -131,10 +132,14 @@ class QaViewTest(unittest.TestCase):
                 expect(page.locator("body")).to_contain_text("Outside: test_refund.py")
                 # The agent's plan lists its files against Ariadne's prediction, and its steps in order.
                 feed.locator("li", has_text="submit_plan").first.get_by_role("button").first.click()
-                plan = page.locator(".tc-plan").first  # the reply is drawn in the feed and in the open detail
+                plan = page.locator(".tc-plan", has=page.locator(".tc-steps")).first  # drawn in the feed and in the open detail
                 expect(plan.locator(".tc-files li").nth(0)).to_contain_text("Ariadne predicted it (named)")
                 expect(plan.locator(".tc-files li").nth(1)).to_contain_text("not in Ariadne's prediction")
                 expect(plan.locator(".tc-steps li")).to_have_count(2)
+                # A scope request comes with the one Sesh sentence that would grant it.
+                amend = page.locator(".tc-amend code").first
+                expect(amend).to_contain_text("edit ticket #")
+                expect(amend).to_contain_text("shop/ledger.py")
                 self.assertEqual(self.errors, [])
                 page.close()
 

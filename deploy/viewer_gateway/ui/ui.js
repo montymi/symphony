@@ -977,7 +977,24 @@
     box.append(list);
     if (c.plan?.steps.length) { const ol = el("ol", "tc-steps"); for (const step of c.plan.steps) ol.append(el("li", "", step)); box.append(ol); }
     if (c.reason) box.append(el("div", "ev-sub", c.reason));
+    if (!c.plan) { const amend = amendment(files); if (amend) box.append(amend); }
     const wrap = el("div", "tc-wrap"); wrap.append(row, box);
+    return wrap;
+  }
+  // The one Sesh sentence that grants a scope request: the approved files plus the ones asked for, at the revision
+  // and text this run was approved with. The owner runs it, marks the ticket ready and approves again; nothing here does.
+  function amendment(asked) {
+    const r = meta?.run, m = meta?.quality?.matrix;
+    if (!r || !m || !Array.isArray(m.files) || !/^sha256:[0-9a-f]{64}$/.test(m.textHash || "")) return null;
+    const plain = p => typeof p === "string" && /^[A-Za-z0-9._@+\/-]+$/.test(p);
+    const added = m.files.filter(f => f.added).map(f => f.path);
+    const files = [...new Set([...m.files.filter(f => !f.added).map(f => f.path), ...asked])].filter(p => !added.includes(p));
+    if (![...files, ...added].every(plain) || files.length + added.length > 16) return null;
+    const sentence = "edit ticket #" + r.ticket + " revision " + r.revision + " hash " + m.textHash + ' files "' + files.join(", ") + '"' + (added.length ? ' new "' + added.join(", ") + '"' : "");
+    const wrap = el("div", "tc-amend"), code = el("code", "", sentence), copy = el("button", "copy", "Copy");
+    copy.type = "button";
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(sentence); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy"; } };
+    wrap.append(el("div", "ev-sub", "To grant it, run this in Sesh, then mark the ticket ready and approve again. A file that does not exist yet belongs under new."), code, copy);
     return wrap;
   }
   // Path -> ring for the run's predicted scope, or null when Ariadne gave none. A prediction, never a limit.
@@ -1075,6 +1092,10 @@
     }
     else if (kind === "delivery.recovered") { label = "delivery recovered"; text = "Draft PR opened after the interruption · " + short(d.pr, 70); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }
+    else if (kind === "check.crashed") {
+      label = "test runner crashed"; bad = true;
+      text = "Round " + num(d.round) + " · the runner died before it could report a failing test (" + short(String(d.cause ?? "unknown").replaceAll("_", " "), 40) + ") · not the agent's assertion";
+    }
     else if (kind === "scope.predicted") {
       label = "predicted scope";
       if (d.status !== "available") text = "Ariadne · no prediction for this run";

@@ -232,6 +232,21 @@ test("saved RED still resumes after the check policy changed, so a later policy 
   assert.equal(seed.phase,"green");
  });
 });
+test("a crashed test runner is reported as a crash, not as a test that did not fail",async t=>{
+ const {args,interrupt}=await retries(t);
+ args.validate=async({plan,onFailure})=>{
+  const r=passingReceipt(plan),step=r.checks.at(-1);
+  step.outcome="failed";
+  onFailure({...step,output:"test_SPEC_B1 failed:\nIn order to see the traceback, you should install tblib."});
+  return r;
+ };
+ await interrupt(async({save,check})=>{
+  save(regression);
+  const {text}=await check();
+  assert.match(text,/^RED missing\. The test runner crashed \(django_unpicklable_failure\) before it could report a failing assertion/);
+  assert.doesNotMatch(text,/No matching assertion/);
+ });
+});
 test("a RED proved by a candidate-only round resumes, even after the check policy changed",async t=>{
  const {args,interrupt,reopen,attempt}=await retries(t);
  const inner=args.validate,skipped=[];
