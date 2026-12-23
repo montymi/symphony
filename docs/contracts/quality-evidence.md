@@ -16,6 +16,7 @@ Empty lines are omitted. The panel reports truncation after 64 rows.
 Topic labels come from a fixed keyword list. An exact path mention only
 associates that file with the row. Neither the topic nor the mention defines
 acceptance. Consult the approved Sesh text for wording.
+A line tagged `[machine]` or `[person]` is recorded as that kind of gate; see `acceptance-gates.md`.
 
 The controller walks the prepared Git tree to check each replacement blob.
 The final receipt digest binds those paths to the exact candidate and check

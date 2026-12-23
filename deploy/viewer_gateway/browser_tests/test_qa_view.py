@@ -29,7 +29,7 @@ class QaViewTest(unittest.TestCase):
                "charged_microdollars": 100000, "model_calls": 2, "outcome": "submitted", "pr": 12}
         quality = {"status": "matched", "at": now, "matrix": {
             "repo": "example/shop", "textHash": "f" * 64, "truncated": False, "hasCandidate": True,
-            "criteria": [{"id": "T", "topics": ["checkout"], "refs": [0]}, {"id": "L1", "topics": ["refunds"], "refs": [0, 1]},
+            "criteria": [{"id": "T", "topics": ["checkout"], "refs": [0]}, {"id": "L1", "topics": ["refunds"], "refs": [0, 1], "gate": "machine"},
                          {"id": "L2", "topics": ["audit"], "refs": []}],
             "files": [{"path": "shop/refund.py", "test": False, "added": False, "blob": "1" * 40},
                       {"path": "tests/test_refund.py", "test": True, "added": True, "blob": "2" * 40}]},
@@ -90,7 +90,12 @@ class QaViewTest(unittest.TestCase):
             try:
                 page = self.open(browser, None)
                 tiles = page.locator("#quality .qa-tile")
-                expect(tiles).to_have_count(4)
+                expect(tiles).to_have_count(5)
+                # One line of the approved text is tagged [machine]; it stands on the final checks, which passed.
+                gates = page.locator("#quality .qa-tile", has_text="Gates")
+                expect(gates).to_contain_text("1 machine · 0 person")
+                expect(gates.locator(".qa-mark-pass")).to_have_count(1)
+                expect(page.locator("#quality .qa-matrix")).to_contain_text("L1 · machine gate")
                 expect(tiles.nth(0)).to_contain_text("Final checks")
                 expect(tiles.nth(0)).to_contain_text("3 of 3")
                 expect(tiles.nth(0).locator(".qa-mark-pass")).to_have_count(3)
@@ -98,7 +103,7 @@ class QaViewTest(unittest.TestCase):
                 expect(tiles.nth(1).locator(".qa-mark-fail")).to_have_count(1)
                 expect(tiles.nth(1).locator(".qa-mark-pass")).to_have_count(1)
                 expect(tiles.nth(2)).to_contain_text("1 of 3 linked")
-                expect(tiles.nth(3)).to_contain_text("2 · 1 open")
+                expect(tiles.nth(4)).to_contain_text("2 · 1 open")
                 # The records the summary restates are still all there.
                 quality = page.locator("#quality")
                 expect(quality).to_contain_text("Recorded checks passed")
