@@ -16,6 +16,10 @@ const topics={
  interface:/\b(ui|frontend|browser|interface)\b/i,
  tests:/\b(tests?|testing|coverage|regression)\b/i,
 };
+// An acceptance gate is an approved line that opens with [machine] or [person], after an optional list mark.
+// The tag says who can check it; the wording stays in Sesh. docs/contracts/acceptance-gates.md.
+const GATES=["machine","person"];
+const gateOf=text=>/^\s*(?:[-*]\s+)?\[(machine|person)\]\s+\S/i.exec(text)?.[1].toLowerCase();
 const valid=(v)=>{if(!v)throw Error("invalid QA evidence");};
 const MAX_ROWS=64;
 function references(text,paths){
@@ -28,7 +32,8 @@ function matrix({title,description},paths){
  for(const [line,text] of lines.entries()){
   if(!text.trim())continue;
   if(rows.length===MAX_ROWS)return {rows,truncated:true};
-  rows.push({line,topics:Object.keys(topics).filter(k=>topics[k].test(text)),refs:references(text,paths)});
+  const gate=line?gateOf(text):undefined; // the title is never a gate
+  rows.push({line,topics:Object.keys(topics).filter(k=>topics[k].test(text)),refs:references(text,paths),...(gate?{gate}:{})});
  }
  return {rows,truncated:false};
 }
@@ -125,10 +130,10 @@ export function createQualityMatrix(db,priorRed){
    const files=paths.map(path=>({path,added:scope.newFiles.includes(path),test:testPath(path),
     blob:candidate?.files.find(f=>f.path===path)?.blob??null}));
    valid(Array.isArray(rows)&&rows.length>0&&rows.length<=MAX_ROWS&&rows[0].line===0);
-   const criteria=rows.map(({line,topics:labels,refs},i)=>{
-    valid(Number.isSafeInteger(line)&&line>=0&&(!i||line>rows[i-1].line)&&
+   const criteria=rows.map(({line,topics:labels,refs,gate},i)=>{
+    valid(Number.isSafeInteger(line)&&line>=0&&(!i||line>rows[i-1].line)&&(gate===undefined||(line>0&&GATES.includes(gate)))&&
      labels.every(k=>typeof k==="string"&&Object.hasOwn(topics,k))&&refs.every(n=>Number.isSafeInteger(n)&&files[n]));
-    return {id:line?"L"+line:"T",topics:labels,refs};
+    return {id:line?"L"+line:"T",topics:labels,refs,...(gate?{gate}:{})};
    });
    const contract=read(name,"contract");
    if(contract)valid(contract.green===id&&contract.cases.every(c=>files[c.test]?.test&&files[c.source]&&!files[c.source].test));

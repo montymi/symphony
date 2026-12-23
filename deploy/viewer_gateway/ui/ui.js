@@ -681,6 +681,10 @@
       const linked = matrix.criteria.filter(c => links.some(l => l.criterion === c.id && l.spec >= 0)).length;
       details.append(el("summary", "", linked + " of " + matrix.criteria.length + " source rows linked to tests · coverage unverified"));
       details.append(el("p", "qa-muted", "T is the approved title. L numbers refer to description lines. Topic labels are inferred. A suite result cannot prove an individual requirement."));
+      const gated = matrix.criteria.filter(c => c.gate).length;
+      details.append(el("p", gated ? "qa-muted" : "note", gated
+        ? "A gate is an approved line tagged [machine] or [person]. Machine gates stand on the final checks as a whole. A person gate waits for a person; nothing here settles it."
+        : "This ticket states no gates. Nothing was refused for it; the run stands on its checks alone."));
       const hash = el("div", "qa-hash");
       hash.append(el("span", "", matrix.repo + " · Approved text hash"), el("code", "", matrix.textHash));
       details.append(hash);
@@ -708,7 +712,7 @@
         }
         details.append(row);
       };
-      for (const c of matrix.criteria) renderRow(c.id, c.id + " · " + (c.topics.join(", ") || "Approved text"), c.refs);
+      for (const c of matrix.criteria) renderRow(c.id, c.id + " · " + (c.gate ? c.gate + " gate · " : "") + (c.topics.join(", ") || "Approved text"), c.refs);
       if (matrix.truncated) details.append(el("p", "qa-fail", "Only the first 64 nonempty rows are shown."));
       parity.append(details);
       const extras = new Set(links.map(l => l.criterion).filter(id => /^(edge|inferred)-/.test(id)));
@@ -781,6 +785,15 @@
       const n = matrix.criteria.filter(c => linked.has(c.id)).length;
       tile("Requirements", n + " of " + matrix.criteria.length + " linked", null, [n, Math.max(1, matrix.criteria.length)]);
     } else tile("Requirements", "Not mapped");
+    if (matrix) {
+      // Gates are the approved lines tagged [machine] or [person]. A machine gate stands on the final checks
+      // as a whole; a person gate is never settled here.
+      const machine = matrix.criteria.filter(c => c.gate === "machine").length;
+      const person = matrix.criteria.filter(c => c.gate === "person").length;
+      const state = checks ? (v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "unknown") : "unknown";
+      tile("Gates", machine + person ? machine + " machine · " + person + " person" : "None stated",
+        [...Array(machine).fill(state), ...Array(person).fill("unknown")]);
+    }
     const open = (reviews || []).flatMap(r => r.links).filter(l => l.state === "open" || l.state === "blocked").length;
     tile("Review", reviews?.length ? reviews.length + (open ? " · " + open + " open" : "") : "None verified",
       reviews?.map(r => r.state === "APPROVED" ? "pass" : r.state === "CHANGES_REQUESTED" ? "fail" : "unknown"));

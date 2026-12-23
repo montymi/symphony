@@ -127,6 +127,23 @@ test("a failed or incomplete candidate keeps file evidence but triggers no GitHu
   assert.equal(quality.matrix.hasCandidate,true);assert.equal(quality.status,"no_pr");assert.equal(f.calls.length,0);
  }
 });
+test("a line that opens with [machine] or [person] is recorded as a gate, and nothing else is",async t=>{
+ const description=["Owner can edit a.py","","- [machine] Editing a.py as a stranger is refused","* [Person] The wording reads well",
+  "[machine]","the [person] tag mid-line is prose","[robot] is not a kind","  [PERSON]   spaces are fine"].join("\n");
+ const f=await fixture(t,{description});
+ const m=(await f.read()).quality.matrix;
+ assert.deepEqual(m.criteria.map(c=>[c.id,c.gate]),
+  [["T",undefined],["L1",undefined],["L3","machine"],["L4","person"],["L5",undefined],["L6",undefined],["L7",undefined],["L8","person"]]);
+ // A stored gate outside the fixed vocabulary, or on the title, makes the whole record unavailable.
+ const db=new DatabaseSync(f.path);t.after(()=>db.close());
+ const row=db.prepare("SELECT data FROM quality_evidence WHERE kind='intent'").get();
+ for(const edit of [d=>{d.rows[2].gate="robot";},d=>{d.rows[0].gate="machine";}]){
+  const data=JSON.parse(row.data);edit(data);
+  const text=JSON.stringify(data);
+  db.prepare("UPDATE quality_evidence SET data=?,digest=? WHERE kind='intent'").run(text,sha(text));
+  assert.deepEqual((await f.read()).quality,{status:"unavailable"});
+ }
+});
 test("overlong matrices disclose truncation, and corrupt or superseded bindings invalidate links",async t=>{
  const f=await fixture(t,{description:"tests\n".repeat(70)});
  const db=new DatabaseSync(f.path);t.after(()=>db.close());
