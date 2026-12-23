@@ -33,7 +33,8 @@ async function replayRefinement({prior,scope,readSource,cycle}){
   const replay=state=>applyEdits({...state,files:scope.files,addable:scope.newFiles,originals});
   replay(prior.state);
   const tests=replay(prior.tests);
-  if(prior.red)cycle.restore(tests,prior.red);
+  // Tests corrected after the saved proof have none: resume in RED so that they earn their own.
+  if(prior.red&&cycle.proves(tests,prior.red))cycle.restore(tests,prior.red);
   return prior;
  }catch{return undefined;}
 }
@@ -83,8 +84,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
        lastGood=undefined;
        // The agent's current proposal, held to the same rules as its final one, then the same trusted checks that delivery requires.
        const roundsLeft=store.repairChecks.rounds-round;
-       const phase=!cycle?"validation":cycle.ready?"green":"red";
-       const onProgress=validationProgress(store,plan.name,repo,contract,round,phase);
+       let phase=!cycle?"validation":cycle.ready?"green":"red";
        const say=(r,feedback=r.invalid?{reason:"proposal"}:{})=>{
          const {passed,failed}=r;
          const detail=failed?{on:failed.on,check:failed.name,outcome:failed.outcome}:passed?{}:{incomplete:true};
@@ -106,22 +106,29 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
            return {passed:false,text:cycle.ready?"Keep the exact regression tests and change only contracted sources.":"Propose only the mapped tests, each with its SPEC_B number, before implementation."};
           }
          }
-         const prepared=await preparePR({repo,target,replacements:candidate,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
+         // A test changed after RED has no proof. Prove it again with the sources as they were, keeping the agent's
+         // implementation aside: this round says nothing about that implementation.
+         const correcting=!!cycle?.ready&&!cycle.unchanged(candidate);
+         const proving=!!cycle&&(!cycle.ready||correcting);
+         if(correcting)phase="red";
+         const tried=correcting?cycle.redView(candidate):candidate;
+         const onProgress=validationProgress(store,plan.name,repo,contract,round,phase);
+         const prepared=await preparePR({repo,target,replacements:tried,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          const failures=[];
          // The base is the same commit every round: once a trusted receipt shows its checks passed (in this run, or recently in
          // another run on the same base tree and check config), a round proves only the candidate. Delivery still runs both.
          const skipBase=baseOk||store.baseProven?.({repo:repo.name,base:repo.commit,baseTree:prepared.baseTree,configHash:checkConfigHash(repo.name),
           since:Date.now()-BASE_PROOF_MS})===true;
-         const receipt=await validate({repo,replacements:candidate,claim,plan:prepared,onProgress,onFailure:o=>failures.push(o),
-          ...(skipBase?{skipBase:true}:{}),...(cycle&&!cycle.ready?{continueRed:cycle.mapped}:{})});
+         const receipt=await validate({repo,replacements:tried,claim,plan:prepared,onProgress,onFailure:o=>failures.push(o),
+          ...(skipBase?{skipBase:true}:{}),...(proving?{continueRed:cycle.mapped}:{})});
          const [failure]=failures;
          validateReceipt(receipt,prepared,{requirePassed:false});
          if(!skipBase&&receipt.cleanup==="stopped"&&receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"))baseOk=true;
          // The viewer and contract use only the content-free receipt.
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
-         if(cycle&&!cycle.ready){
-          const accepted=cycle.red(candidate,receipt,failures,skipBase);
+         if(proving){
+          const accepted=cycle.red(tried,receipt,failures,skipBase);
           if(accepted){
            redRound=round;
            if(streaming)persistRed();
@@ -132,8 +139,9 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
           const report=say({passed:false,...(diagnostic?{failed:diagnostic}:{})},
            {red:accepted?"recorded":"missing",matched,missing});
           const reason=missing.length?" No matching assertion for "+missing.join(", ")+".":" Check the baseline, suite results and cleanup.";
-          return {passed:false,text:(accepted?"RED recorded. Preserve the test files exactly. Now implement the contracted fixes.":
-           "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. Do not implement yet.")+"\n"+report.text};
+          const next=accepted?"RED recorded. Preserve the test files exactly. "+(correcting?"Your implementation was left out of this round: run the checks again to test it.":"Now implement the contracted fixes."):
+           "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. "+(correcting?"Your changed tests do not count until they do.":"Do not implement yet.");
+          return {passed:false,text:next+"\n"+report.text};
          }
          if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
            output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});

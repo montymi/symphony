@@ -69,7 +69,6 @@ async function fixture(t){
     let result;
     do{await wait(2);result=store.repairChecks.poll(run,id);}while(result.status==="running");
     assert.match(result.report.text,/RED recorded/);
-    assert.throws(()=>save(2,{kind:"new_file",path:"test_a.py",content:"weaken"}),/contract phase/);
     save(2,{kind:"edit",path:"a.py",old:"x=2",new:"x=3"});
    }
    return {run,repo,commit,journal:marker};
@@ -208,7 +207,6 @@ test("a refinement retry keeps partial tests in RED until their assertion fails"
   assert.throws(()=>save(fix),/contract phase/);
   save(regression);
   assert.match((await check()).text,/RED recorded/);
-  assert.throws(()=>save(draft),/contract phase/);
   save(fix);
  });
  assert.equal(delivered.pr,original.pr);
@@ -315,7 +313,7 @@ test("a first-time refinement run, with nothing saved, starts no round of its ow
   assert.ok(!/already run on your saved edits/.test(config.task));
  });
 });
-test("reopening a GREEN refinement locks the original tests and validates the unchanged implementation afresh",async t=>{
+test("reopening a GREEN refinement keeps the original tests and validates the unchanged implementation afresh",async t=>{
  const {args,interrupt,reopen,attempt,original,head,git,checks}=await retries(t);
  const prior=await interrupt(async worker=>{
   await implemented(worker);
@@ -329,7 +327,6 @@ test("reopening a GREEN refinement locks the original tests and validates the un
   assert.equal(seed.dropped,0);
   assert.equal(seed.state.newFiles[regression.path],regression.content);
   assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3"]);
-  assert.throws(()=>save(draft),/contract phase/);
  });
  const {store}=args,run=store.getRun(delivered.run);
  const v=validationEvidence(store,run),{matrix}=qualityEvidence(store,run,v);
@@ -410,7 +407,6 @@ test("a legacy retry with source edits proves RED again on the submitted sources
   assert.equal(seed.phase,"green");
   assert.equal(seed.state.newFiles[regression.path],regression.content);
   assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3"]);
-  assert.throws(()=>save(draft),/contract phase/);
  });
  const {store}=args,run=store.getRun(delivered.run);
  assert.deepEqual(checks.at(-1),{run:run.name,source:"x=3\n",test:regression.content});
@@ -436,7 +432,6 @@ test("multiple retries use the latest edits but keep the original RED round and 
   assert.equal(seed.parent,second);
   assert.equal(seed.phase,"green");
   assert.deepEqual(seed.state.edits.map(e=>e.new),["x=2","x=3","x=4"]);
-  assert.throws(()=>save(draft),/contract phase/);
  });
  const {store}=args,run=store.getRun(delivered.run);
  // The second resume checks its saved edits before the agent starts; the third reuses that kind of round at delivery.
@@ -466,7 +461,7 @@ test("a new Ariadne snapshot requires a fresh RED before restoring implementatio
  assert.deepEqual(checks.map(c=>[c.run,c.source]),[[old,"x=2\n"],[child.run,"x=2\n"],[child.run,"x=3\n"]]);
 });
 
-test("an interruption immediately after RED keeps tests locked without requiring any implementation edits",async t=>{
+test("an interruption immediately after RED keeps the proven tests without requiring any implementation edits",async t=>{
  const {interrupt,reopen,attempt,checks}=await retries(t);
  const prior=await interrupt(async({save,check})=>{
   save(regression);
@@ -476,7 +471,6 @@ test("an interruption immediately after RED keeps tests locked without requiring
  const delivered=await attempt(({seed,save})=>{
   assert.equal(seed.parent,prior);
   assert.equal(seed.phase,"green");
-  assert.throws(()=>save(draft),/contract phase/);
   save(fix);
  });
  assert.deepEqual(checks.map(c=>[c.run,c.source]),[[prior,"x=2\n"],[delivered.run,"x=3\n"]]);
@@ -581,4 +575,45 @@ test("a child on a newer main is refused before any worker when the files it may
  await assert.rejects(dispatchOnce(args),e=>e.code==="delivery_base_changed");
  assert.deepEqual(claims,[30],"no claim was taken for the refused refinement");
  assert.equal(git.prs[0].head.sha,head,"the draft is untouched");
+});
+
+// A test may be corrected after RED. It counts only once it has failed again against the code as it was before the run.
+const corrected={kind:"new_file",path:"test_a.py",content:"def test_SPEC_B1(): assert x == 3  # corrected\n"};
+
+test("a test corrected after RED is proven again without the implementation, then delivered",async t=>{
+ const {args,attempt,checks}=await retries(t);
+ const delivered=await attempt(async worker=>{
+  await implemented(worker);
+  worker.save(corrected);
+  assert.match((await worker.check()).text,/RED recorded.*left out of this round/);
+  assert.equal((await worker.check()).passed,true);
+ });
+ assert.deepEqual(checks.map(c=>[c.source,c.test]),
+  [["x=2\n",regression.content],["x=2\n",corrected.content],["x=3\n",corrected.content]]);
+ assert.equal(args.store.getDelivery(delivered.run).state,"submitted");
+});
+
+test("a test changed after RED and never proven again is not delivered",async t=>{
+ const {args,attempt}=await retries(t);
+ let run;
+ await assert.rejects(attempt(async worker=>{
+  run=worker.run;
+  await implemented(worker);
+  worker.save(corrected);
+ }));
+ assert.equal(args.store.getDelivery(run),undefined);
+});
+
+test("a corrected test that does not fail on the old code does not replace the proven one",async t=>{
+ const {args,attempt}=await retries(t);
+ const validate=args.validate;
+ args.validate=async o=>o.replacements["test_a.py"]===corrected.content?passingReceipt(o.plan):validate(o);
+ let run;
+ await assert.rejects(attempt(async worker=>{
+  run=worker.run;
+  await implemented(worker);
+  worker.save(corrected);
+  assert.match((await worker.check()).text,/RED missing.*do not count/);
+ }));
+ assert.equal(args.store.getDelivery(run),undefined);
 });

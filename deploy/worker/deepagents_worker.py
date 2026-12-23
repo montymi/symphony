@@ -581,9 +581,10 @@ def run(config, token, *, transport=None, verify=True):
         red_recorded = False
 
         def permit_change(path):
-            if contract and not any(row[1 if red_recorded else 2] == path for row in contract_rows):
-                error = PhaseError if any(row[2 if red_recorded else 1] == path for row in contract_rows) else ToolError
-                raise error("Only mapped source files are now editable. Keep the tests unchanged." if red_recorded else
+            allowed = (1, 2) if red_recorded else (2,)
+            if contract and not any(row[column] == path for row in contract_rows for column in allowed):
+                error = PhaseError if not red_recorded and any(row[1] == path for row in contract_rows) else ToolError
+                raise error("Only mapped source and test files are editable." if red_recorded else
                             "Write the mapped tests first and obtain RED recorded from run_checks before implementation.")
 
         @tool
@@ -769,7 +770,7 @@ def run(config, token, *, transport=None, verify=True):
                                "Use the pinned Ariadne evidence and inspect the shown sources. ")
             if red_recorded:
                 contract_prompt += ("Resume implementation in GREEN. The controller verified the 'RED recorded' result for these exact tests. "
-                                    "The exact regression tests are locked. Change only mapped source files, then call run_checks "
+                                    "Keep the regression tests as they are and change the mapped source files, then call run_checks "
                                     "for fresh validation and report any unmet cases. ")
             else:
                 if resume_phase == "red":
@@ -780,8 +781,13 @@ def run(config, token, *, transport=None, verify=True):
                                     "Reach an explicit assertion. For missing UI elements, assert on a query result so a lookup error cannot mask the assertion. "
                                     "Each mapped test must fail with an assertion on the old behavior. Call run_checks before any implementation and wait for RED recorded. "
                                     "If RED is missing, repair the named tests and run_checks again. Source edits remain locked. "
-                                    "Then preserve the test files exactly, implement the behavior in the mapped source paths, run_checks again, "
+                                    "Then keep the test files as they are, implement the behavior in the mapped source paths, run_checks again, "
                                     "and report any unmet cases. No other files. ")
+
+        if contract:
+            contract_prompt += ("If a regression test itself is wrong, you may correct it after RED, but only with a check round "
+                                "to spare: the next run_checks proves the corrected tests fail on the old code, without your "
+                                "implementation, and an unproven test change refuses the whole run. Never weaken a test to pass. ")
 
         model = PatientChat(model=MODEL, api_key=token,
             base_url=origin + "/runs/" + config["run"] + "/v1",

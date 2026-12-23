@@ -79,11 +79,13 @@ export function testCycle(spec,initial={}){
  let evidence,locked;
  const testFiles=r=>Object.fromEntries([...tests].map(t=>[t,r[t]]));
  const delta=r=>[...new Set([...Object.keys(initial),...Object.keys(r)])].filter(p=>r[p]!==initial[p]);
+ // The tests a RED proof was recorded for, unchanged. Anything else has no proof and cannot be delivered.
+ const unchanged=r=>!!locked&&[...tests].every(t=>r[t]===locked[t]);
  const check=r=>{
   requireSpec(delta(r).every(p=>tests.has(p)||(locked&&sources.has(p))));
   for(const {id,test} of spec.cases){
    const tag=new RegExp("(^|[^a-zA-Z0-9])SPEC_"+id+"(?![a-zA-Z0-9])");
-   requireSpec(typeof r[test]==="string"&&tag.test(r[test])&&!tag.test(initial[test]??"")&&(!locked||r[test]===locked[test]));
+   requireSpec(typeof r[test]==="string"&&tag.test(r[test])&&!tag.test(initial[test]??""));
   }
  };
  const matches=f=>{
@@ -92,11 +94,19 @@ export function testCycle(spec,initial={}){
   return spec.cases.filter(c=>ids.includes(c.id)).map(c=>c.id);
  };
  return {
-  check,matches,
-  permits:path=>(locked?sources:tests).has(path),
+  check,matches,unchanged,
+  // Before RED only the mapped tests may change. After it the sources may too, and a test may be corrected: the
+  // corrected tests then need a fresh RED, on the sources as they were before this run, before they count.
+  permits:path=>tests.has(path)||(!!locked&&sources.has(path)),
+  redView(r){
+   const view={...r};
+   for(const s of sources){if(initial[s]===undefined)delete view[s];else view[s]=initial[s];}
+   return view;
+  },
   mapped:f=>matches(f).length>0,
   get ready(){return !!locked;},
   get proof(){return evidence;},
+  proves:(r,proof)=>digest(JSON.stringify(testFiles(r)))===proof?.tests,
   // Only the controller can supply authenticated, receipt-checked evidence.
   // Recompute the test lock from the replayed test-only proposal, never a worker flag.
   restore(r,proof){
@@ -111,7 +121,8 @@ export function testCycle(spec,initial={}){
   // `baseSkipped`: the round proved only the candidate because the controller already holds a recorded proof of this base.
   red(r,receipt,f,baseSkipped=false){
    check(r);
-   if(locked||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"||(baseSkipped===true&&c.outcome==="not_run")))return false;
+   // A RED proof is for tests alone, and there is nothing to prove again while the proven tests are unchanged.
+   if(delta(r).some(p=>!tests.has(p))||unchanged(r)||receipt.cleanup!=="stopped"||!receipt.checks.filter(c=>c.on==="base").every(c=>c.outcome==="passed"||(baseSkipped===true&&c.outcome==="not_run")))return false;
    const failures=Array.isArray(f)?f:[f];
    const failed=[...new Set(failures.flatMap(matches))];
    if(failed.length!==spec.cases.length||failures.some(x=>!matches(x).length||
@@ -123,7 +134,7 @@ export function testCycle(spec,initial={}){
   },
   finish(r){
    check(r);
-   requireSpec(locked&&delta(r).some(p=>sources.has(p)));
+   requireSpec(unchanged(r)&&delta(r).some(p=>sources.has(p)));
    return evidence;
   }
  };

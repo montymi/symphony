@@ -63,8 +63,13 @@ test("restoring trusted RED locks exactly the mapped test bytes and still requir
  assert.throws(()=>resumed.restore({...tests,"test_edit.py":tests["test_edit.py"]+" # changed"},proof));
  assert.equal(resumed.ready,false);
  resumed.restore(tests,proof);
- assert.equal(resumed.permits("test_edit.py"),false);
+ assert.equal(resumed.permits("test_edit.py"),true);
  assert.equal(resumed.permits("edit.py"),true);
+ assert.equal(resumed.unchanged(tests),true);
+ assert.deepEqual(resumed.redView({...tests,"edit.py":"fixed"}),tests);
+ // A changed test has no proof: it cannot finish until it has failed again with the sources as they were.
+ const changed={...tests,"test_edit.py":tests["test_edit.py"]+" # corrected","edit.py":"fixed"};
+ assert.throws(()=>resumed.finish(changed));
  assert.throws(()=>resumed.finish(tests));
  assert.throws(()=>resumed.finish({...tests,"edit.py":"fixed","test_edit.py":"skipped"}));
  assert.equal(resumed.finish({...tests,"edit.py":"fixed"}).redRun,"run");
