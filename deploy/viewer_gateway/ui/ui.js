@@ -57,8 +57,13 @@
       return { cls: "bad", glyph: "✕", word: "Failed", reason: r.outcome_code ? why(r.outcome_code) : "", code };
     }
     if (r.outcome) return { cls: "good", glyph: "✓", word: r.outcome[0].toUpperCase() + r.outcome.slice(1), reason: "", code: "" };
+    // The worker's sandbox stops before its work is checked and delivered. Until the claim's lease ends, a run
+    // with no outcome yet is still in hand: say what is happening to it, not that it stopped.
+    if (inHand(r)) return { cls: "live", glyph: "●", word: r.delivery === "writing" ? "Delivering" : "Checking", reason: "", code: "" };
     return { cls: "idle", glyph: "○", word: "Stopped", reason: "", code: "" };
   }
+  const inHand = (r) => !r.pr && !r.outcome && !r.outcome_code && (r.checking === 1 || r.delivery === "writing") &&
+    Number.isFinite(r.expires_at) && Date.now() < r.expires_at;
 
   // ---- the run list ------------------------------------------------------------------------------------
   async function loadRuns() {
@@ -87,7 +92,7 @@
     if (expanded === undefined && runs.length) expanded = runs[0].ticket_id;
     for (const [ticket, rs] of groups) {
       rs.sort((a, b) => b.updated_at - a.updated_at);
-      const open_ = ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state));
+      const open_ = ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state) || inHand(r));
       const group = el("section", "group" + (open_ ? " open" : ""));
       const head = el("button", "group-head"); head.type = "button"; head.dataset.ticket = String(ticket);
       head.setAttribute("aria-expanded", String(open_)); head.setAttribute("aria-controls", "runs-ticket-" + ticket);
@@ -1095,7 +1100,9 @@
       } else if (e.kind === "repo.read") {
         if (at >= t0 && at <= t1) svg.append(tip(mk("line", { x1: x(at), x2: x(at), y1: lanes.read[0] + 3, y2: lanes.read[1] - 3, class: "read" }), `Read ${d.path ?? ""}`));
       } else if (e.kind === "model.error" || e.kind === "repo.error" || e.kind === "run.outcome") {
-        if (at >= t0 && at <= t1) mark(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), e.kind + (d.code ? " " + d.code : "")), e, e.kind === "run.outcome" ? "Result: " + (d.outcome || "ended") : "Error: " + e.kind);
+        // A result is a problem only when the run failed: one that was submitted, or ended another way, gets a tick.
+        const fine = e.kind === "run.outcome" && d.outcome !== "failed" && !d.code;
+        if (at >= t0 && at <= t1) mark(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: fine ? "x ok" : "x", "text-anchor": "middle" }, fine ? "✓" : "✕"), e.kind + (d.code ? " " + d.code : "")), e, e.kind === "run.outcome" ? "Result: " + (d.outcome || "ended") : "Error: " + e.kind);
       } else if (e.kind === "model.request") {
         for (const m of d.new || []) if (problem(m) && at >= t0 && at <= t1) svg.append(tip(mk("text", { x: x(at), y: (lanes.bad[0] + lanes.bad[1]) / 2 + 6, class: "x", "text-anchor": "middle" }, "✕"), "Refused: " + String(m.preview).slice(0, 90)));
       }

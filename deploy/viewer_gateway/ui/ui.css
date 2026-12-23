@@ -115,6 +115,7 @@ button.replay:disabled{opacity:.55;cursor:default}
 .tl .read{stroke:var(--dim);stroke-width:1.5}
 .tl .prop{fill:var(--ac);cursor:pointer}
 .tl .x{fill:var(--red);font:700 15px var(--sans);cursor:pointer}
+.tl .x.ok{fill:var(--good)}
 .tl .now{stroke:var(--text);stroke-width:1.5;stroke-dasharray:4 3}
 .tl .now-label{fill:var(--text);font:600 11px var(--sans)}
 .tl [role=button]{outline:none}

@@ -109,6 +109,16 @@ test("an open run outside the latest 30 still prevents idle without a lock",t=>{
  const page=store.listRuns();
  assert.equal(page.length,30);
  assert.ok(page.every(r=>r.state==="stopped"));
+ // A stopped worker whose work is being checked says so in the list, from the checks' own trace, until they end.
+ const name=page[0].name,checking=()=>store.listRuns().find(r=>r.name===name).checking;
+ assert.equal(checking(),null);
+ store.recordTrace(name,"checks.started",{round:0});assert.equal(checking(),1);
+ store.recordTrace(name,"checks.progress",{round:0,stage:"check",index:1});assert.equal(checking(),1);
+ store.recordTrace(name,"checks.progress",{round:0,stage:"complete"});assert.equal(checking(),0);
+ store.recordTrace(name,"checks.started",{round:0});assert.equal(checking(),1);
+ store.recordTrace(name,"checks.progress",{round:0,stage:"incomplete"});assert.equal(checking(),0);
+ store.recordTrace(name,"checks.started",{round:1});store.recordTrace(name,"checks.finished",{round:1});assert.equal(checking(),0);
+ store.recordTrace(name,"checks.started",{round:0});store.recordTrace(name,"run.outcome",{outcome:"failed"});assert.equal(checking(),0);
  assert.deepEqual(store.releaseStatus(),{open_run:true,dispatch_locked:false,draining:false,idle:false});
 });
 

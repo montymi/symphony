@@ -877,6 +877,11 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
           (SELECT json_extract(e.data,'$.outcome') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome,
           (SELECT json_extract(e.data,'$.code') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_code,
           (SELECT json_extract(e.data,'$.detail') FROM run_events e WHERE e.run_name=r.name AND e.kind='run.outcome' ORDER BY e.seq DESC LIMIT 1) AS outcome_detail,
+          (SELECT CASE WHEN e.kind='checks.started' THEN 1
+                       WHEN e.kind='checks.progress' AND coalesce(json_extract(e.data,'$.stage'),'') NOT IN ('complete','incomplete') THEN 1
+                       ELSE 0 END
+             FROM run_events e WHERE e.run_name=r.name AND e.kind IN ('checks.started','checks.progress','checks.finished','run.outcome')
+             ORDER BY e.seq DESC LIMIT 1) AS checking,
           (SELECT s.remaining_microdollars FROM spend_limits s WHERE s.run_name=r.name) AS remaining_microdollars,
           (SELECT coalesce(sum(u.charged_microdollars),0) FROM model_usage u WHERE u.run_name=r.name) AS charged_microdollars
         FROM runs r ${scoped?"WHERE EXISTS (SELECT 1 FROM run_owners o WHERE o.run_name=r.name AND o.issuer=? AND o.subject=?)":""}
