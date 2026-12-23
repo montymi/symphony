@@ -963,7 +963,48 @@
     if (target) row.append(el("span", "tc-path", String(target)));
     if (c.edit) row.append(el("span", "tc-note", "edit " + num(c.edit.oldLength ?? 0) + " → " + num(c.edit.newLength ?? 0) + " characters"));
     if (c.file) row.append(el("span", "tc-note", "new file, " + num(c.file.length ?? c.file.contentLength ?? 0) + " characters"));
-    return row;
+    // The agent's plan and its request for more scope, each file set beside what Ariadne predicted for this run.
+    const files = c.plan ? c.plan.files : c.name === "request_scope" && Array.isArray(c.paths) ? c.paths : null;
+    if (!files) return row;
+    const rings = predictedRings(), box = el("div", "tc-plan"), list = el("ul", "tc-files");
+    row.append(el("span", "tc-note", c.plan ? "plan · " + num(files.length) + " files · " + num(c.plan.steps.length) + " steps" : "asks for " + num(files.length) + " more files"));
+    for (const path of files) {
+      const li = el("li"), ring = rings?.get(path);
+      li.append(el("span", "tc-path", path), el("span", ring ? "tc-ring tc-ring-in" : "tc-ring",
+        !rings ? "" : ring ? "Ariadne predicted it (" + ring + ")" : "not in Ariadne's prediction"));
+      list.append(li);
+    }
+    box.append(list);
+    if (c.plan?.steps.length) { const ol = el("ol", "tc-steps"); for (const step of c.plan.steps) ol.append(el("li", "", step)); box.append(ol); }
+    if (c.reason) box.append(el("div", "ev-sub", c.reason));
+    if (!c.plan) { const amend = amendment(files); if (amend) box.append(amend); }
+    const wrap = el("div", "tc-wrap"); wrap.append(row, box);
+    return wrap;
+  }
+  // The one Sesh sentence that grants a scope request: the approved files plus the ones asked for, at the revision
+  // and text this run was approved with. The owner runs it, marks the ticket ready and approves again; nothing here does.
+  function amendment(asked) {
+    const r = meta?.run, m = meta?.quality?.matrix;
+    if (!r || !m || !Array.isArray(m.files) || !/^sha256:[0-9a-f]{64}$/.test(m.textHash || "")) return null;
+    const plain = p => typeof p === "string" && /^[A-Za-z0-9._@+\/-]+$/.test(p);
+    const added = m.files.filter(f => f.added).map(f => f.path);
+    const files = [...new Set([...m.files.filter(f => !f.added).map(f => f.path), ...asked])].filter(p => !added.includes(p));
+    if (![...files, ...added].every(plain) || files.length + added.length > 16) return null;
+    const sentence = "edit ticket #" + r.ticket + " revision " + r.revision + " hash " + m.textHash + ' files "' + files.join(", ") + '"' + (added.length ? ' new "' + added.join(", ") + '"' : "");
+    const wrap = el("div", "tc-amend"), code = el("code", "", sentence), copy = el("button", "copy", "Copy");
+    copy.type = "button";
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(sentence); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy"; } };
+    wrap.append(el("div", "ev-sub", "To grant it, run this in Sesh, then mark the ticket ready and approve again. A file that does not exist yet belongs under new."), code, copy);
+    return wrap;
+  }
+  // Path -> ring for the run's predicted scope, or null when Ariadne gave none. A prediction, never a limit.
+  function predictedRings() {
+    for (let i = trace.length - 1; i >= 0; i--) {
+      if (trace[i].kind !== "scope.predicted") continue;
+      const d = parse(trace[i].data);
+      return d?.status === "available" && Array.isArray(d.files) ? new Map(d.files.map(f => [f.path, f.ring])) : null;
+    }
+    return null;
   }
   const problem = (m) => m.role === "tool" && /^(Error|Refused)/.test(m.preview || "");
   const fileName = (p) => String(p || "").split("/").pop();
@@ -1051,6 +1092,10 @@
     }
     else if (kind === "delivery.recovered") { label = "delivery recovered"; text = "Draft PR opened after the interruption · " + short(d.pr, 70); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }
+    else if (kind === "check.crashed") {
+      label = "test runner crashed"; bad = true;
+      text = "Round " + num(d.round) + " · the runner died before it could report a failing test (" + short(String(d.cause ?? "unknown").replaceAll("_", " "), 40) + ") · not the agent's assertion";
+    }
     else if (kind === "scope.predicted") {
       label = "predicted scope";
       if (d.status !== "available") text = "Ariadne · no prediction for this run";

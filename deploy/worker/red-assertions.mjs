@@ -33,3 +33,17 @@ export function assertionIds(text){
  }
  return [...found];
 }
+
+// A test runner that died is not a failing test. Name the known ways one dies, from one bounded stream, so a run
+// reports "the runner crashed" and not "your test did not fail". Fixed vocabulary; no output is kept.
+const CRASHES=[
+ ["pytest_internal",/^INTERNALERROR>/m],
+ ["django_unpicklable_failure",/In order to see the traceback, you should install tblib|cannot be pickled|unpicklable/i],
+ ["jest_suite_failed_to_run",/^\s*● Test suite failed to run/m],
+ ["test_module_import",/^(?:ImportError: Failed to import test module|E\s+ModuleNotFoundError|ERROR collecting )/m],
+ ["out_of_memory",/^(?:Killed|MemoryError)\s*$|JavaScript heap out of memory/m],
+];
+export function runnerCrash(text){
+ if(typeof text!=="string")return;
+ return CRASHES.find(([,pattern])=>pattern.test(text))?.[0];
+}

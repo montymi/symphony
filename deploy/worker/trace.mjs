@@ -21,13 +21,16 @@ export function summarizeCall(call){
   // What the owner has to approve, or refuse, after a run stops for more scope.
   if(name==="request_scope"){if(Array.isArray(args.paths))out.paths=args.paths.filter(p=>typeof p==="string").slice(0,16).map(p=>p.slice(0,512));
    if(typeof args.reason==="string")out.reason=args.reason.slice(0,500);}
+  // The agent's detailed plan, given before its first edit: the files it means to touch and its steps.
+  if(name==="submit_plan")out.plan={files:Array.isArray(args.files)?args.files.filter(p=>typeof p==="string").slice(0,24).map(p=>p.slice(0,512)):[],
+   steps:Array.isArray(args.steps)?args.steps.filter(t=>typeof t==="string").slice(0,12).map(t=>t.slice(0,400)):[]};
   if(name==="propose_edit"&&typeof args.old==="string"&&typeof args.new==="string"){
    const o=clip(args.old),n=clip(args.new);out.edit={old:o.text,oldLength:o.length,new:n.text,newLength:n.length};
   }else if(name==="propose_new_file"&&typeof args.content==="string"){
    const c=clip(args.content);out.file={content:c.text,length:c.length};
   }
  }
- if(out.path===undefined&&out.edit===undefined&&out.file===undefined){const a=clip(raw);out.args=a.text;out.argsLength=a.length;}
+ if(out.path===undefined&&out.edit===undefined&&out.file===undefined&&out.plan===undefined){const a=clip(raw);out.args=a.text;out.argsLength=a.length;}
  return out;
 }
 

@@ -6,6 +6,7 @@ import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
 import {contextTools} from "./ariadne.mjs";
+import {runnerCrash} from "./red-assertions.mjs";
 import {predictedEvent,comparedEvent} from "./scope-prediction.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
@@ -146,7 +147,12 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
           const diagnostic=failures.find(f=>!cycle.mapped(f))??failure??bad;
           const report=say({passed:false,...(diagnostic?{failed:diagnostic}:{})},
            {red:accepted?"recorded":"missing",matched,missing});
-          const reason=missing.length?" No matching assertion for "+missing.join(", ")+".":" Check the baseline, suite results and cleanup.";
+          // A runner that died reports no assertion at all. Say so, to the agent and in the trace, instead of "RED missing".
+          const crash=accepted?undefined:failures.map(f=>runnerCrash(f.output)).find(Boolean);
+          if(crash)try{store.recordTrace?.(plan.name,"check.crashed",{round,cause:crash});}catch{}
+          const reason=crash?" The test runner crashed ("+crash+") before it could report a failing assertion, so no test was judged. "+
+            "This is the runner or its setup, not your assertion: fix an import or collection error in your tests if there is one; otherwise it needs the owner."
+           :missing.length?" No matching assertion for "+missing.join(", ")+".":" Check the baseline, suite results and cleanup.";
           const next=accepted?"RED recorded. Preserve the test files exactly. "+(correcting?"Your implementation was left out of this round: run the checks again to test it.":"Now implement the contracted fixes."):
            "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. "+(correcting?"Your changed tests do not count until they do.":"Do not implement yet.");
           return {passed:false,text:next+"\n"+report.text};

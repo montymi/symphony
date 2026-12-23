@@ -27,6 +27,17 @@ Symphony-Spec/1 <40-hex main SHA> sesh-<64 hex digits> <PR number> <40-hex PR he
 Ariadne's graph, and so the admission, is of the base branch's current head, so a refinement approved after `main` moved is signed on the new head, not the commit the draft was built on. Put the new head in the spec header's first line (the ticket text changes, so it needs a new approval). The controller then requires that the draft's base is an ancestor of the signed base and that no file in the signed scope changed between them. It replays the parent's proposal onto the new base and compares each file it touches with the draft's own contents (the rest of the trees differ by design). The one new commit has two parents, in this order: the draft's head, then the signed base. The branch moves forward by the same atomic update from the draft's head, and the PR diff stays the draft's own changes. GitHub may keep reporting the draft's old base until it next recomputes; either value is accepted. There is no fallback to an empty branch.
 4. The controller uses one new claim and the standard sandbox and validation gates. New dispatches without a contract stop before consuming admission. Recovery of an existing delivery continues to use its original durable intent.
 
+## The agent's plan, and asking for more scope
+
+Before its first edit the agent calls `submit_plan` with every file it will change or add and its steps. The worker
+checks the files against the approved scope. A plan inside it is recorded; one that needs more is refused with the
+missing files named, and the agent then calls `request_scope`, which ends the run. Nothing widens the scope but a new
+owner approval. The viewer shows the plan and any request beside Ariadne's predicted scope for the run, and gives a
+scope request the one Sesh sentence (`edit ticket ... files ...`) that would grant it.
+
+A test runner that dies before reporting a failure is recorded as `check.crashed` with a fixed cause, and the agent is
+told the runner crashed, not that its test did not fail.
+
 ## Evidence and acceptance
 
 - Write only mapped regressions first. Use names such as `test_SPEC_B1` for Django or a Jest title containing `SPEC_B1`. Each mapped assertion failure must be visible in the bounded output of a candidate test suite after a passing baseline. A matching failure in a test-only round allows another configured suite to run. The failed receipt remains ineligible for delivery.

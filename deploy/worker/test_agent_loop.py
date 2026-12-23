@@ -211,7 +211,7 @@ class AgentLoopTest(unittest.TestCase):
             run(cfg, token, transport=httpx.MockTransport(spy))
         except Exception:
             pass                                          # the unserved grep call may end the run; the earlier replies are what is checked
-        self.assertEqual(tools[0], ["grep_source", "propose_edit", "propose_new_file", "read_source", "request_scope"])
+        self.assertEqual(tools[0], ["grep_source", "propose_edit", "propose_new_file", "read_source", "request_scope", "submit_plan"])
         replies = seen["replies"]
         self.assertTrue(any(r == "a.py:1: answer = 1" for r in replies), replies)               # the preloaded file, searched
         self.assertTrue(any(r == "a.py:1: answer = 2" for r in replies), replies)               # and as the agent's edit left it
@@ -227,6 +227,31 @@ class AgentLoopTest(unittest.TestCase):
             run(cfg, token, transport=httpx.MockTransport(broker))
         self.assertEqual(exit_code(caught.exception), EXIT["scope"])
         self.assertEqual(seen["infer"], 1)          # no further model call: nothing to loop on
+
+    def test_a_plan_inside_the_approved_files_is_recorded_and_one_outside_names_what_is_missing(self):
+        cfg, token, broker, seen = self._scripted(
+            [("submit_plan", {"files": ["a.py", "b_test.py", "c.py"], "steps": ["change the answer", "fix its test"]}),
+             ("submit_plan", {"files": ["../etc"], "steps": ["escape"]}),
+             ("submit_plan", {"files": ["a.py"], "steps": []}),
+             ("submit_plan", {"files": ["a.py", "a.py"], "steps": ["change the answer"]}),
+             ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(len(result["edits"]), 1)       # a refused plan is corrected, never the end of the run
+        replies = seen["replies"]
+        self.assertTrue(any("not approved: b_test.py, c.py. Call request_scope" in r for r in replies), replies)
+        self.assertTrue(any("plain relative file paths" in r for r in replies), replies)
+        self.assertTrue(any("1 to 12 short steps" in r for r in replies), replies)
+        self.assertTrue(any(r == "Plan recorded: 1 files, 1 steps, all inside the approved files. Carry it out." for r in replies), replies)
+
+    def test_a_plan_that_needs_more_leads_to_a_scope_request_before_any_edit(self):
+        from deepagents_worker import ScopeNeeded
+        cfg, token, broker, seen = self._scripted(
+            [("submit_plan", {"files": ["a.py", "b_test.py"], "steps": ["change the answer", "fix its test"]}),
+             ("request_scope", {"paths": ["b_test.py"], "reason": "the existing test must change"}),
+             ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})])
+        with self.assertRaises(ScopeNeeded):
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertFalse(any(r.startswith("Recorded for controller review") for r in seen["replies"]), seen["replies"])
 
     def test_a_bad_scope_request_is_refused_and_the_agent_carries_on(self):
         cfg, token, broker, seen = self._scripted(
