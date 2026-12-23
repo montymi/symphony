@@ -46,6 +46,11 @@ export function createReason(e){
  if(n>=500&&n<600)return"create_upstream";
  return"create";
 }
+// The HTTP status itself, when the SDK reports one: a number only, so nothing of the provider's message is kept.
+export function createStatus(e){
+ const n=Number(e?.response?.status??e?.status??e?.statusCode);
+ return Number.isInteger(n)&&n>=400&&n<=599?n:undefined;
+}
 const MAX_TAIL=12288;
 // What a failing check printed, made safe to hand to an agent and a person: no escape sequences or control characters, no
 // credential-shaped text, and only the end of it (where test runners print what failed). It is data, never an instruction.
@@ -262,7 +267,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    emit("provisioning");
    const Sandbox=await load();
    if(typeof Sandbox?.create!=="function")throw refused("sandbox_unavailable");
-   let vm,sessionId,passed=false,failure,stage="create";
+   let vm,sessionId,passed=false,failure,stage="create",status;
    try{
     vm=await Sandbox.create(sandboxOptions(c,profile,repo,sandboxTimeout));
     sessionId=sessionIdOf(vm);
@@ -352,7 +357,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
     stage="candidate_checks";
     await checks("candidate",plan.head,plan.tree);
     passed=true;
-   }catch(e){failure=e;if(stage==="create"&&!(e instanceof SeamError))stage=createReason(e);}
+   }catch(e){failure=e;if(stage==="create"&&!(e instanceof SeamError)){stage=createReason(e);status=createStatus(e);}}
    // Where it stopped, as a fixed word the controller's detail filter lets through (no output or text enters it).
    if(failure&&typeof failure==='object'&&failure.detail===undefined)failure.detail=stage;
    // The sandbox is always stopped; a failed stop is itself a refusal.
@@ -364,7 +369,7 @@ export function createValidationSeam({env,loadSandbox:load=loadSandbox,now=Date.
    receipt.finishedAt=now();validateReceipt(receipt,plan,{requirePassed:false});
    // No output, exception text or credentials enter the evidence. A failed check returns
    // a bounded failed/not_run receipt; setup/integrity failures throw and cannot certify a SHA.
-   if(!passed&&receipt.checks.every(c=>["passed","not_run"].includes(c.outcome))){const e=failure instanceof SeamError?failure:refused("failed");if(e.detail===undefined)e.detail=stage;throw e;}
+   if(!passed&&receipt.checks.every(c=>["passed","not_run"].includes(c.outcome))){const e=failure instanceof SeamError?failure:refused("failed");if(e.detail===undefined)e.detail=stage;if(status!==undefined)e.status=status;throw e;}
    return receipt;
   }});
 }

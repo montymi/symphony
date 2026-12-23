@@ -373,6 +373,19 @@ test("the dispatch outcome is recorded in the run's trace as well as the log",as
  assert.equal(run.outcome,"failed");assert.equal(run.outcome_code,"worker_patch_budget");assert.equal(run.outcome_detail,null);
 });
 
+test("a refusal with an HTTP status records the number in the log and the trace, and nothing else of it",async t=>{
+ for(const [status,want] of [[402,402],[999,undefined],["402",undefined]]){
+  const k=setup(t),build=k.seams.runtime.build;
+  k.seams.runtime.build=async(...a)=>({...await build(...a),launch:async()=>{throw Object.assign(Error("secret text"),{code:"validation_failed",detail:"create_rejected",status});}});
+  await finish(await k.make().handle(payload));
+  const run=k.store.listRuns(1)[0];
+  const data=k.store.traceEvents(run.name,0,20).filter(e=>e.kind==="run.outcome")[0].data;
+  assert.equal(data.detail,"create_rejected");assert.equal(data.status,want);assert.equal(run.outcome_status,want??null);
+  const line=k.logs.find(l=>l.startsWith("SESH_DISPATCH failed"));
+  assert.equal(line.includes(" create_rejected http_402"),want===402);assert.ok(!line.includes("secret"));
+ }
+});
+
 for(const restart of [false,true]){
  test(`a stopped failed run cannot block the next independently approved ticket (restart=${restart})`,async t=>{
   const k=setup(t),build=k.seams.runtime.build;

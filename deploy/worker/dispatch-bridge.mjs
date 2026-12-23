@@ -18,6 +18,8 @@ export const RELEASE_REASONS=Object.freeze(["worker_config_invalid","worker_enve
  "worker_broker_error","worker_broker_unreachable","worker_tool_refused","worker_patch_budget","worker_agent_failed","worker_result_too_large",
  "worker_failed","validation_refused","proposal_invalid","dispatch_failed"]);
 const detailOf=e=>typeof e?.detail==="string"&&/^[a-z_]{1,24}$/.test(e.detail)?e.detail:undefined;
+// The HTTP status a provider refused with, when the seam recorded one: a number, never the provider's text.
+const statusOf=e=>Number.isInteger(e?.status)&&e.status>=400&&e.status<=599?e.status:undefined;
 // Every validation_* code (a failed check, a timeout, an output limit) is the validator refusing the candidate: the owner
 // reads that as validation_refused, not as a dispatch that never ran. The exact code stays in the run's outcome.
 // A scope request gives the claim back as worker_tool_refused, a reason Sesh already accepts; the run keeps its own code.
@@ -92,12 +94,12 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
       store.canReleaseClaim(p.id,p.ready_revision)){
     try{released=(await client.releaseClaim({claim:receipt,reason:reasonOf(codeOf(e))}))===true;}catch{released=false;}
    }
-   if(released){store.releaseDispatchLock(lock);return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),retained:false,released:true};}
+   if(released){store.releaseDispatchLock(lock);return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),...(statusOf(e)?{status:statusOf(e)}:{}),retained:false,released:true};}
    // Otherwise release only when provably nothing external happened. Every other failure keeps
    // the durable lock: operator reconciliation, never a second worker, claim or PR.
    const retained=recovered||claimState==="succeeded"||claimState==="uncertain"||store.hasRun(p.id,p.ready_revision);
    if(!retained)store.releaseDispatchLock(lock);
-   return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),retained};
+   return {outcome:"failed",code:codeOf(e),...(detailOf(e)?{detail:detailOf(e)}:{}),...(statusOf(e)?{status:statusOf(e)}:{}),retained};
   }
  };
  return Object.freeze({
@@ -118,9 +120,9 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
    catch{return {status:"refused",code:"lock_unavailable"};}
    if(!lock.acquired)return {status:lock.reason==="in_flight"?"busy":"reconcile_required",code:lock.reason};
    active=true;
-   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.detail?" "+r.detail:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
+   const done=run(p,lock.recovered).then(r=>{log("SESH_DISPATCH "+r.outcome+(r.code?" "+r.code:"")+(r.detail?" "+r.detail:"")+(r.status?" http_"+r.status:"")+(r.retained?" lock_retained":"")+(r.released?" claim_released":""));log("SESH_TICKET t"+p.id+" r"+p.ready_revision);
     // The same outcome, for the run's trace. Best effort: never a reason for the dispatch to fail.
-    try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),retained:r.retained===true,released:r.released===true});}catch{}
+    try{store.recordRunTrace?.(p.id,p.ready_revision,"run.outcome",{outcome:r.outcome,...(r.code?{code:r.code}:{}),...(r.detail?{detail:r.detail}:{}),...(r.status?{status:r.status}:{}),retained:r.retained===true,released:r.released===true});}catch{}
     return r;}).finally(()=>{active=false;});
    done.then(r=>r.outcome==="failed"&&r.retained?retryDelivery():undefined).catch(()=>log("SESH_DELIVERY retry_failed"));
    return {status:"accepted",done};

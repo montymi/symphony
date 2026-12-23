@@ -211,6 +211,8 @@ test("the sandbox is never asked to live longer than the plan ceiling, and a cre
  for(const [err,want] of [[{status:400},"create_rejected"],[{response:{status:403}},"create_auth"],[{status:429},"create_limit"],[{statusCode:502},"create_upstream"],[{},"create"]]){
   const e=await seamFor(fakeSandbox({createFails:true,createError:err})).validate(args).catch(x=>x);
   assert.equal(e.code,"validation_failed");assert.equal(e.detail,want);assert.ok(!JSON.stringify(e).includes("secret"));
+  // The status number travels with the word, so a refusal names its cause; with no status there is none to carry.
+  assert.equal(e.status,err.status??err.response?.status??err.statusCode);
  }
 });
 
