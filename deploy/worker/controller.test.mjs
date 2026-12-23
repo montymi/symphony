@@ -377,3 +377,28 @@ test("checks end with the worker's sandbox, not only the lease",async t=>{
  assert.ok(seen<lease-60000,"well before the lease ends");
  assert.ok(seen>=before&&seen<=Date.now()+2400000+5000,"at the sandbox's own end");
 });
+test("a predicted scope is recorded beside the run and each changed file is marked, without changing the run",async t=>{
+ const {args,events}=setup(t),sha="c".repeat(40);
+ const asked=[];
+ args.predictScope=async a=>{asked.push(a);return {status:"available",asOf:sha,files:[{path:"b.py",ring:"named",confidence:0.3},{path:"c.py",ring:"near",confidence:0.1}]};};
+ const result=await executeApproved(args);
+ assert.deepEqual(asked,[{task:"Change a.py",repo:args.repo}]);
+ assert.deepEqual(events,["launch","stop","validate","pr","submit"]);
+ const of=kind=>args.store.traceEvents(result.run).find(e=>e.kind===kind).data;
+ assert.deepEqual(of("scope.predicted"),{status:"available",asOf:sha,files:[{path:"b.py",ring:"named",confidence:0.3},{path:"c.py",ring:"near",confidence:0.1}],
+  admitted:{count:1,predicted:0,unpredicted:["a.py"]},unadmitted:["b.py"]});
+ // The only changed file is outside the prediction, and the run was delivered all the same.
+ assert.deepEqual(of("scope.compared"),{asOf:sha,changed:[{path:"a.py",ring:"outside"}],inside:0,outside:1,share:1});
+ assert.equal(args.store.getDelivery(result.run).state,"submitted");
+});
+for(const [name,predictScope,recorded] of [["throws",async()=>{throw Error("ariadne down");},[]],["is unavailable",async()=>({status:"unavailable"}),[{status:"unavailable"}]],
+  ["is not granted",async()=>({status:"not_granted"}),[]],["is malformed",async()=>"nonsense",[{status:"unavailable"}]],["is absent",undefined,[]]])
+ test("a prediction that "+name+" leaves the run exactly as it was",async t=>{
+  const {args,events}=setup(t);
+  if(predictScope)args.predictScope=predictScope;
+  const result=await executeApproved(args);
+  assert.deepEqual(events,["launch","stop","validate","pr","submit"]);
+  const trace=args.store.traceEvents(result.run);
+  assert.equal(trace.some(e=>e.kind==="scope.compared"),false);
+  assert.deepEqual(trace.filter(e=>e.kind==="scope.predicted").map(e=>e.data),recorded);
+ });

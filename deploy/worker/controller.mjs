@@ -6,6 +6,7 @@ import {applyEdits} from "./edits.mjs";
 import {DISCOVERY_MODE} from "./scope-policy.mjs";
 import {policy} from "./policy.mjs";
 import {contextTools} from "./ariadne.mjs";
+import {predictedEvent,comparedEvent} from "./scope-prediction.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {rebaseProposal} from "./proposal-journal.mjs";
 import {validateReceipt,checkConfigHash} from "./validation-receipt.mjs";
@@ -38,7 +39,7 @@ async function replayRefinement({prior,scope,readSource,cycle}){
   return prior;
  }catch{return undefined;}
 }
-export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource,resumeRoundWaitMs=RESUME_ROUND_WAIT_MS}){
+export async function executeApproved({store,claim,repo,session,task,approvedText,contract,parent,seed,initial,files,newFiles=[],readMode,architecture,broker,create,launch,validate,preparePR,writePR,verifyPR,submit,limits,spend,readSource,predictScope,resumeRoundWaitMs=RESUME_ROUND_WAIT_MS}){
  if((readMode!==undefined&&readMode!==DISCOVERY_MODE)||!Array.isArray(files)||!Array.isArray(newFiles)||files.length<1||files.length+newFiles.length>16||new Set([...files,...newFiles]).size!==files.length+newFiles.length||
     [...files,...newFiles].some(p=>typeof p!=="string"||!p||p.length>512||p.split("/").some(x=>!x||[".","..",".git"].includes(x.toLowerCase()))||/[%\\\\\x00-\x1f]/.test(p))||
     typeof task!=="string"||Buffer.byteLength(task)>16384||!task||
@@ -60,6 +61,13 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  const scope={files,newFiles,...(readMode===undefined?{}:{readMode})};
  // Optional QA observations never change claim, delivery or validator authority.
  try{if(approvedText)store.quality?.capture(plan.name,approvedText,scope);}catch{}
+ // Ariadne's predicted scope is an observation too: which files the requirement brings up, recorded beside the
+ // admitted scope. It is never shown to the worker, and no answer, refusal or failure of it changes the run.
+ let prediction;
+ try{
+  prediction=typeof predictScope==="function"?await predictScope({task,repo}):undefined;
+  if(prediction&&prediction.status!=="not_granted")store.recordTrace?.(plan.name,"scope.predicted",predictedEvent(prediction,[...files,...newFiles]));
+ }catch{prediction=undefined;}
  const restored=!contract&&store.restoreCandidate?.(plan.name,scope);
  let replacements;
  if(restored){
@@ -245,6 +253,8 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
     Object.entries(replacements).some(([p,v])=>(!files.includes(p)&&!newFiles.includes(p))||typeof v!=="string"||v.includes("\x00")))throw Error("invalid worker proposal");
  }
  }
+ // Each changed file, inside the prediction or outside it. Recorded, never refused: the admitted scope decides.
+ try{const compared=comparedEvent(prediction,Object.keys(replacements));if(compared)store.recordTrace?.(plan.name,"scope.compared",compared);}catch{}
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
  const proof=cycle?.finish(replacements);

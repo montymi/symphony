@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Sesh.Bridge.Ariadne do
   """
   alias SymphonyElixir.Sesh.{Policy, ServiceAuth}
 
-  @rows %{"query" => "matches", "connections" => "connections", "neighbors" => "edges", "decisions" => "decisions"}
+  # `scope` is the controller's own read (a requirement's words, joined by "-"); the worker has no tool for it.
+  @rows %{"query" => "matches", "connections" => "connections", "neighbors" => "edges", "decisions" => "decisions", "scope" => "files"}
   @sha ~r/\A[0-9a-f]{40}\z/
   @limit 16_000
 
@@ -16,7 +17,8 @@ defmodule SymphonyElixir.Sesh.Bridge.Ariadne do
     with {:ok, key} <- Map.fetch(@rows, verb),
          true <- Regex.match?(~r/\A[a-z][a-z0-9-]{0,40}\z/, repo),
          true <- Regex.match?(@sha, commit),
-         true <- Regex.match?(~r|\A[A-Za-z0-9_./-]{1,120}\z|, name),
+         true <- Regex.match?(~r|\A[A-Za-z0-9_./-]{1,440}\z|, name),
+         true <- verb == "scope" or byte_size(name) <= 120,
          {:ok, policy} <- Policy.fetch(),
          capability = "ariadne." <> verb,
          true <- (capability <> "@1") in policy.context_grants,

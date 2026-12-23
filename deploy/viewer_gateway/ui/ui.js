@@ -1038,6 +1038,22 @@
     }
     else if (kind === "delivery.recovered") { label = "delivery recovered"; text = "Draft PR opened after the interruption · " + short(d.pr, 70); }
     else if (kind === "checkpoint.reused") { label = "checkpoint reused"; text = "Candidate " + short(d.id, 12) + " · fresh validation required · from " + short(d.sourceRun, 19); }
+    else if (kind === "scope.predicted") {
+      label = "predicted scope";
+      if (d.status !== "available") text = "Ariadne · no prediction for this run";
+      else {
+        const files = Array.isArray(d.files) ? d.files : [], a = d.admitted || {}, more = Array.isArray(d.unadmitted) ? d.unadmitted : [];
+        text = "Ariadne · " + num(files.length) + " files predicted · " + num(a.predicted) + " of " + num(a.count) + " admitted files among them · a prediction, not a limit";
+        if (more.length) body.append(el("div", "note", "Predicted but not admitted: " + more.map(p => fileName(p)).join(", ")));
+        if (Array.isArray(a.unpredicted) && a.unpredicted.length) body.append(el("div", "ev-sub", "Admitted but not predicted: " + a.unpredicted.map(p => fileName(p)).join(", ")));
+      }
+    }
+    else if (kind === "scope.compared") {
+      const outside = (Array.isArray(d.changed) ? d.changed : []).filter(c => c.ring === "outside");
+      label = "scope compared";
+      text = num(d.inside) + " changed files inside the prediction · " + num(d.outside) + " outside · nothing was refused for it";
+      if (outside.length) body.append(el("div", "ev-sub", "Outside: " + outside.map(c => fileName(c.path)).join(", ")));
+    }
     else if (kind === "checkpoint.saved") { label = "checkpoint saved"; text = "Candidate-only · " + short(d.id, 12); }
     else if (kind === "checkpoint.unavailable") { label = "checkpoint unavailable"; text = "Candidate was not preserved."; bad = true; }
     else if (kind === "run.outcome") {

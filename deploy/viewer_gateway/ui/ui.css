@@ -183,6 +183,7 @@ ol.events.analysis .ev-modelresponse{margin-left:16px}
 .tc-name{color:var(--good);font-weight:600}
 .tc-path{font-family:var(--mono);font-size:12.5px}
 .tc-note,.note{color:var(--warn);font-size:12.5px}
+.ev-sub{color:var(--dim);font-size:12.5px}
 .said{margin:4px 0;white-space:pre-wrap}
 .said.clamp{max-height:7.5em;overflow:hidden}
 button.more{min-height:26px;padding:0 10px;font-size:12.5px;background:transparent;color:var(--focus)}
