@@ -599,7 +599,7 @@
     rounds.forEach((rd, i) => {
       const bad = Array.isArray(rd.checks) ? rd.checks.find(c => !["passed", "not_run"].includes(c.outcome)) : undefined;
       const word = {passed: "passed", failed: "failed", incomplete: "incomplete"}[rd.status] || "unavailable";
-      const details = el("details", "qa-round");
+      const details = el("details", "qa-round qa-round-" + (rd.status === "passed" ? "pass" : rd.status === "failed" ? "fail" : "unknown"));
       details.dataset.round = String(rd.round);
       const previous = [...$("quality").querySelectorAll(".qa-round")].find(node => node.dataset.round === details.dataset.round);
       details.open = previous?.open ?? (i === rounds.length - 1);
@@ -748,6 +748,45 @@
     return [parity, review];
   }
 
+  // The section at a glance: one mark per check and per round, so the state reads before the text.
+  // It restates what the rows below record and adds no claim of its own.
+  function qaSummary(v, rounds, q) {
+    const strip = el("div", "qa-summary");
+    const tile = (label, value, marks, meter) => {
+      const t = el("div", "qa-tile");
+      t.append(el("span", "qa-tile-k", label), el("strong", "", value));
+      if (marks?.length) {
+        const row = el("span", "qa-marks");
+        row.setAttribute("aria-hidden", "true");
+        for (const m of marks.slice(0, 24)) row.append(el("span", "qa-mark qa-mark-" + m));
+        t.append(row);
+      }
+      if (meter) {
+        const bar = el("progress", "qa-meter");
+        bar.max = meter[1]; bar.value = meter[0];
+        bar.setAttribute("aria-label", label + ": " + value);
+        t.append(bar);
+      }
+      strip.append(t);
+    };
+    const mark = o => o === "passed" ? "pass" : o === "not_run" || o === "incomplete" ? "unknown" : "fail";
+    const checks = ["passed", "failed", "incomplete"].includes(v.status) && Array.isArray(v.checks) ? v.checks : null;
+    tile("Final checks", checks ? checks.filter(c => c.outcome === "passed").length + " of " + checks.length : "Not recorded",
+      checks?.map(c => mark(c.outcome)));
+    const list = Array.isArray(rounds) ? rounds : [];
+    tile("Rounds", list.length ? String(list.length) : "None", list.map(r => mark(r.status)));
+    const matrix = q.matrix, reviews = q.status === "matched" && Array.isArray(q.reviews) ? q.reviews : null;
+    if (matrix) {
+      const linked = new Set((reviews || []).flatMap(r => r.links.filter(l => l.spec >= 0).map(l => l.criterion)));
+      const n = matrix.criteria.filter(c => linked.has(c.id)).length;
+      tile("Requirements", n + " of " + matrix.criteria.length + " linked", null, [n, Math.max(1, matrix.criteria.length)]);
+    } else tile("Requirements", "Not mapped");
+    const open = (reviews || []).flatMap(r => r.links).filter(l => l.state === "open" || l.state === "blocked").length;
+    tile("Review", reviews?.length ? reviews.length + (open ? " · " + open + " open" : "") : "None verified",
+      reviews?.map(r => r.state === "APPROVED" ? "pass" : r.state === "CHANGES_REQUESTED" ? "fail" : "unknown"));
+    return strip;
+  }
+
   function drawQuality() {
     const box = $("quality"), r = meta.run, v = meta.validation || {status: "unrecorded"};
     const pending = pendingRound(r, v), q = meta.quality || {};
@@ -758,7 +797,7 @@
     const head = el("div", "qa-head");
     head.append(el("h3", "", "Quality Assurance & Code Review"), el("span", "pill " + status[0], status[1]));
     const note = el("p", "qa-muted", "Run-level evidence · Ticket #" + r.ticket + " · revision " + r.revision);
-    const content = [head, note];
+    const content = [head, note, qaSummary(v, meta.rounds, q)];
     const resume = parse(trace.find(e => e.kind === "proposal.resumed")?.data);
     const phase = resumedPhase(resume);
     if (phase) {

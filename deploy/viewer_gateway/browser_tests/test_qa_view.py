@@ -1,0 +1,118 @@
+"""Browser coverage of the QA section's summary and theming; uses synthetic API data only."""
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+UI = Path(__file__).resolve().parents[1] / "ui"
+THEME = {"palette": 2, "mode": "light", "font": 1, "radius": 14}
+
+
+def receipt(now, n, status, outcome):
+    return {"round": n, "at": now + 500 * n, "status": status, "id": str(n) * 64, "base": "a" * 40,
+            "baseTree": "b" * 40, "head": "c" * 40, "tree": "d" * 40, "configHash": "e" * 64,
+            "startedAt": now, "finishedAt": now + 500 * n, "cleanup": "stopped",
+            "checks": [{"name": "unit", "on": "base", "outcome": "passed", "durationMs": 100},
+                       {"name": "unit", "on": "candidate", "outcome": outcome, "durationMs": 2200},
+                       {"name": "lint", "on": "candidate", "outcome": "passed" if outcome == "passed" else "not_run",
+                        "durationMs": 400}]}
+
+
+class QaViewTest(unittest.TestCase):
+    def open(self, browser, theme):
+        now = int(time.time() * 1000) - 600000
+        row = {"name": "example-run", "ticket_id": 30, "revision": 15, "state": "stopped", "updated_at": now,
+               "charged_microdollars": 100000, "model_calls": 2, "outcome": "submitted", "pr": 12}
+        quality = {"status": "matched", "at": now, "matrix": {
+            "repo": "example/shop", "textHash": "f" * 64, "truncated": False, "hasCandidate": True,
+            "criteria": [{"id": "T", "topics": ["checkout"], "refs": [0]}, {"id": "L1", "topics": ["refunds"], "refs": [0, 1]},
+                         {"id": "L2", "topics": ["audit"], "refs": []}],
+            "files": [{"path": "shop/refund.py", "test": False, "added": False, "blob": "1" * 40},
+                      {"path": "tests/test_refund.py", "test": True, "added": True, "blob": "2" * 40}]},
+            "reviews": [
+                {"id": 7, "reviewer": 1234, "state": "APPROVED", "at": now, "links": [
+                    {"criterion": "L1", "spec": 1, "file": 0, "step": 1, "severity": "minor", "state": "resolved"}]},
+                {"id": 8, "reviewer": 99, "state": "CHANGES_REQUESTED", "at": now, "links": [
+                    {"criterion": "T", "spec": -1, "file": 0, "step": 1, "severity": "major", "state": "open"}]}]}
+
+        def route(r):
+            path = urlparse(r.request.url).path
+            if path == "/api/auth/me":
+                r.fulfill(json={"can_sign_in": True, "signed_in": True})
+            elif path == "/ui/api/runs":
+                r.fulfill(json={"runs": [row], "visibility": "shared"})
+            elif path.endswith("/events"):
+                r.fulfill(json={"events": [], "last": 0})
+            elif path.endswith("/usage"):
+                r.fulfill(json={"totals": {"calls": 2, "charged": 100000}, "calls": []})
+            elif path.startswith("/ui/api/runs/"):
+                r.fulfill(json={"run": {**row, "ticket": 30}, "validation": receipt(now, 3, "passed", "passed"),
+                                "rounds": [receipt(now, 1, "failed", "failed"), receipt(now, 2, "passed", "passed")],
+                                "quality": quality})
+            elif path in ("/ui", "/ui/"):
+                r.fulfill(path=UI / "index.html")
+            elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
+                r.fulfill(path=UI / path.rsplit("/", 1)[-1])
+            else:
+                r.fulfill(status=404, body="")
+
+        page = browser.new_page(viewport={"width": 1100, "height": 900})
+        self.errors = []
+        page.on("pageerror", lambda err: self.errors.append(str(err)))
+        if theme:
+            page.add_init_script("localStorage.setItem('symphony.theme.v1', %s)" % json.dumps(json.dumps(theme)))
+        page.route("**/*", route)
+        page.goto("https://viewer.test/ui")
+        expect(page.locator("#quality .qa-head")).to_be_visible()
+        return page
+
+    def test_the_summary_restates_the_records_and_the_boxes_follow_the_theme(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
+            try:
+                page = self.open(browser, None)
+                tiles = page.locator("#quality .qa-tile")
+                expect(tiles).to_have_count(4)
+                expect(tiles.nth(0)).to_contain_text("Final checks")
+                expect(tiles.nth(0)).to_contain_text("3 of 3")
+                expect(tiles.nth(0).locator(".qa-mark-pass")).to_have_count(3)
+                expect(tiles.nth(1)).to_contain_text("Rounds")
+                expect(tiles.nth(1).locator(".qa-mark-fail")).to_have_count(1)
+                expect(tiles.nth(1).locator(".qa-mark-pass")).to_have_count(1)
+                expect(tiles.nth(2)).to_contain_text("1 of 3 linked")
+                expect(tiles.nth(3)).to_contain_text("2 · 1 open")
+                # The records the summary restates are still all there.
+                quality = page.locator("#quality")
+                expect(quality).to_contain_text("Recorded checks passed")
+                expect(quality).to_contain_text("Round 1 · failed · unit on the candidate")
+                expect(quality.locator(".qa-round-fail")).to_have_count(1)
+
+                def look(target, selector, prop):
+                    return target.evaluate(
+                        "([s, p]) => getComputedStyle(document.querySelector(s))[p]", [selector, prop])
+
+                plain = {s: (look(page, s, "borderRadius"), look(page, s, "backgroundColor"))
+                         for s in ("#quality", "#authority", ".qa-tile", "#quality details")}
+                self.assertEqual({r for r, _ in plain.values()}, {"4px"})
+                heading = look(page, "#quality h3", "fontFamily")
+                self.assertEqual(self.errors, [])
+                page.close()
+
+                themed = self.open(browser, THEME)
+                for selector, (_, colour) in plain.items():
+                    self.assertEqual(look(themed, selector, "borderRadius"), "14px", selector)
+                    self.assertNotEqual(look(themed, selector, "backgroundColor"), colour, selector)
+                self.assertNotEqual(look(themed, "#quality h3", "fontFamily"), heading)
+                self.assertTrue(look(themed, "#quality h3", "fontFamily").startswith("Inter"))
+                self.assertEqual(self.errors, [])
+                themed.close()
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
