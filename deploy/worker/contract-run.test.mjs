@@ -632,3 +632,9 @@ test("a corrected test that does not fail on the old code does not replace the p
  }));
  assert.equal(args.store.getDelivery(run),undefined);
 });
+
+test("a run refused at the end says which rule refused it",async t=>{
+ const {attempt}=await retries(t);
+ // The agent writes its test and stops, without ever seeing it fail.
+ await assert.rejects(attempt(async({save})=>{save(regression);}),e=>e.code==="contract_refused"&&e.detail==="red_never_recorded");
+});
