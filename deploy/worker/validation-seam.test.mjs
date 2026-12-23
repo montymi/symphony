@@ -467,6 +467,18 @@ test("Jest RED matches named candidate assertions before the diagnostic tail is 
  });
 });
 
+test("a flood past the kept limit cannot hide a named assertion that failed",async()=>{
+ const flood="Warning: An update to Ticket inside a test was not wrapped in act(...).\n".repeat(20000);
+ const block="  ● Editor › SPEC_B1 private-title\n    expect(received).toBe(expected)\n    Expected: true\n";
+ // The failure is in the first bytes, far outside the kept megabyte and the tail the reader is shown.
+ await jestCandidate(block+flood,"",["B1"],({failure,matched,red,receipt})=>{
+  assert.deepEqual(matched,["B1"]);
+  assert.equal(red,true);
+  assert.match(failure.output,/^The check exited with code 1 and printed 1\d{6} bytes/);
+  assert.equal(receipt.checks.at(-1).outcome,"passed"); // the proving round went on to the next suite
+ });
+});
+
 test("Jest RED cannot join a test heading on one stream to an assertion on the other",async()=>{
  const title="  ● Editor › SPEC_B1 private-title\n",assertion="    expect(received).toBe(expected)\n    Expected: true\n    Received: false\n";
  for(const [out,err] of [[title,assertion],[assertion,title]]){

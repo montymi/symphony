@@ -136,10 +136,15 @@ async function run(vm,spec,ms,feedback){
  if(r.exitCode!==0){
   // The exit code decides whether a check passed. How much it printed only decides whether its failures can be read whole:
   // a noisy check that exits 0 passed, and a failing one over the limit says what flooded it instead of nothing.
-  if(Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT)throw Object.assign(refused("output_truncated"),{output:floodReport(out,err,r.exitCode)});
   // The 12 KiB diagnostic tail can omit entire Jest failures. Match the
-  // bounded command result before clipping, never the advisory live stream.
+  // whole command result before anything is clipped, never the advisory live stream.
   const ids=[...new Set([out,err].flatMap(s=>assertionIds(sanitized(s))))];
+  if(Buffer.byteLength(out)+Buffer.byteLength(err)>MAX_OUTPUT){
+   // A flood hides what failed from the reader, not from the match above: the named assertions that failed were read from
+   // all of it, so with them the check is a failed one whose diagnostic says what flooded it. With none it stays unreadable.
+   const output=floodReport(out,err,r.exitCode);
+   throw ids.length?Object.assign(refused("check_failed"),{output,assertionIds:ids}):Object.assign(refused("output_truncated"),{output});
+  }
   throw Object.assign(refused("check_failed"),{output:scrubOutput(out+(out&&err?"\n":"")+err),assertionIds:ids});
  }
  return out;
