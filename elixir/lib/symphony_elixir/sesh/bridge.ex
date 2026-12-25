@@ -40,7 +40,7 @@ defmodule SymphonyElixir.Sesh.Bridge do
          controller when controller != nil <- parse_port(Map.get(env, "SYMPHONY_BRIDGE_CONTROLLER_PORT", "8082")),
          elixir when elixir != nil <- parse_port(Map.get(env, "SYMPHONY_BRIDGE_ELIXIR_PORT", "8083")),
          true <- controller != elixir and controller not in reserved and elixir not in reserved do
-      plug_opts = Keyword.merge([secret: secret], Keyword.take(opts, [:fetch_ticket, :claim, :submit, :release]))
+      plug_opts = Keyword.merge([secret: secret], Keyword.take(opts, [:fetch_ticket, :claim, :submit, :release, :report]))
       url = "http://127.0.0.1:#{controller}"
       poller_opts = Keyword.merge([secret: secret, url: url], Keyword.take(opts, [:interval, :fetch, :notify]))
 

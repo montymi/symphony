@@ -53,7 +53,7 @@ export function authorityEvidence(store,run,validation=validationEvidence(store,
    // This digest covers mapped context and scope. It is NOT a signature or a
    // digest of the signed admission envelope; its profile was not retained here.
    out.admission={status:"recorded",evidenceDigest:pre.admission_digest,signatureProfile:"unrecorded"};
-   out.scope={status:"recorded",hash:metadata.fileScopeHash,readMode:metadata.readMode??"scoped"};
+   out.scope={status:"recorded",hash:metadata.fileScopeHash,readMode:metadata.readMode??"scoped",...(metadata.effect==="report"?{effect:"report"}:{})};
   }
   if(intent!==undefined){
    requireRecord(object(intent)&&intent.version===1&&same(intent,run,[["run","name"],["repo"],["ticketId","ticket_id"],

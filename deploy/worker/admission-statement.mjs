@@ -2,7 +2,7 @@
 // (symphony.admission/1). Contract: docs/contracts/admission-statement.md.
 // This module can only VERIFY. It holds no private key and never signs.
 import {createPublicKey,verify} from "node:crypto";
-import {ScopePolicyError,checkScopePaths,fileScopeHash,DISCOVERY_MODE} from "./scope-policy.mjs";
+import {ScopePolicyError,checkScopePaths,fileScopeHash,DISCOVERY_MODE,REPORT_EFFECT} from "./scope-policy.mjs";
 import {isRepo} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
 
@@ -157,7 +157,8 @@ const same = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x,i
 // policy (deny list, path rules, duplicates, count) and hash disagreement are a refused scope.
 function validateScope(s) {
   const sc = s.scope;
-  if (!(keysOf(sc,["files","newFiles"]) || (keysOf(sc,["files","newFiles","readMode"]) && sc.readMode === DISCOVERY_MODE)) || !Array.isArray(sc.files) || !Array.isArray(sc.newFiles) || sc.files.length < 1 ||
+  if (!(keysOf(sc,["files","newFiles"]) || (keysOf(sc,["files","newFiles","readMode"]) && sc.readMode === DISCOVERY_MODE) ||
+        (keysOf(sc,["files","newFiles","readMode","effect"]) && sc.readMode === DISCOVERY_MODE && sc.effect === REPORT_EFFECT && Array.isArray(sc.newFiles) && !sc.newFiles.length)) || !Array.isArray(sc.files) || !Array.isArray(sc.newFiles) || sc.files.length < 1 ||
       ![...sc.files,...sc.newFiles].every(p => typeof p === "string")) fail("admission_statement_invalid");
   const sorted = a => a.every((p,i) => i === 0 || a[i-1] < p || a[i-1] === p);
   if (!sorted(sc.files) || !sorted(sc.newFiles)) fail("admission_statement_invalid");

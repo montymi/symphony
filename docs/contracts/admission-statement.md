@@ -51,8 +51,8 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
 | `ticket` | `{id:30, ready_revision:int>=1, text_hash:"sha256:<64hex>"}` approved revision and text hash |
 | `repo` | `"montymi/sesh"` |
 | `base_commit` | exact 40 hex commit SHA |
-| `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, with optional `readMode:"repository"`: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
-| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` (plus `readMode:"repository"` as the final key only when explicitly approved), computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
+| `scope` | `{files:[sorted paths], newFiles:[sorted paths]}`, with optional `readMode:"repository"` and, with it, `effect:"report"`: the per-ticket file scope the owner approved. `files` (existing paths to modify) has at least one path; `newFiles` (paths to create) may be empty; each list is sorted ascending by UTF-16 code unit order. Symphony takes its run scope from here, not from its environment. See "Scope rules" |
+| `file_scope_hash` | 64 hex, SHA-256 (hex, no prefix) of `JSON.stringify({files:[...sorted],newFiles:[...sorted]})` (plus `readMode:"repository"` as the next key only when explicitly approved, then `effect:"report"` for a run that may only report), computed from `scope`, exactly as `dispatchOnce` computes it; must equal the hash recomputed from `scope` |
 | `service` | `{id:"symphony", styx_subject:"404153149151043513", grants:["sesh.claim@1","sesh.release@1","sesh.submit@1","sesh.tickets@1"]}`, grants exactly this sorted list (`sesh.release@1` was added 2026-12-20, with its catalog pin, law line and policy digest `53adc8b0e8f8`; see claim-release.md) |
 | `user_authorized` | `true` only if the initiating user is entitled to Sesh and `montymi/sesh` now |
 | `service_authorized` | `true` only if Symphony's grants cover this exact repo, commit and file scope now |
@@ -90,7 +90,7 @@ breaks them):
 - DENY list (checked first): any path segment equal (case-insensitively) to `.git`, `.github`, `.claude` or
   `.ssh`; a basename starting with `.env`, or equal to `.npmrc` or `.netrc`; a basename ending in `.pem` or
   `.key`. Lockfiles are not denied.
-- `scope` has exactly the keys `files` and `newFiles`, both arrays of strings, both sorted, and optionally `readMode` whose only accepted value is `"repository"`. Absence preserves the legacy file-scoped read behavior and hash.
+- `scope` has exactly the keys `files` and `newFiles`, both arrays of strings, both sorted, and optionally `readMode` whose only accepted value is `"repository"`. Absence preserves the legacy file-scoped read behavior and hash. `effect`, whose only accepted value is `"report"`, is allowed only with `readMode` and an empty `newFiles`; such a statement lets a run change nothing (`report-runs.md`).
 
 Refusal codes: a missing `scope`, extra keys, wrong types or unsorted lists are `admission_statement_invalid`;
 a scope that breaks a rule above, or whose recomputed hash differs from `file_scope_hash`, is

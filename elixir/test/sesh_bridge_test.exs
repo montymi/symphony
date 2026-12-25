@@ -64,13 +64,15 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
                  claim: :c,
                  submit: :s,
                  release: :r,
+                 report: :p,
                  notify: :n,
                  interval: 5,
                  ignored: 1
                )
 
       assert bandit[:port] == 39_002
-      assert bandit[:plug] == {Plug, [secret: @secret, fetch_ticket: :t, claim: :c, submit: :s, release: :r]}
+      calls = [fetch_ticket: :t, claim: :c, submit: :s, release: :r, report: :p]
+      assert bandit[:plug] == {Plug, [secret: @secret] ++ calls}
       assert poller[:url] == "http://127.0.0.1:39001"
       assert Keyword.take(poller, [:fetch, :notify, :interval]) == [fetch: :f, notify: :n, interval: 5]
     end
@@ -282,7 +284,7 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
     end
 
     test "every route refuses missing, wrong or non-loopback credentials" do
-      for path <- ["/internal/v1/sesh/ticket", "/internal/v1/sesh/claim", "/internal/v1/sesh/submit", "/internal/v1/sesh/release", "/anything"] do
+      for path <- ["/internal/v1/sesh/ticket", "/internal/v1/sesh/claim", "/internal/v1/sesh/submit", "/internal/v1/sesh/release", "/internal/v1/sesh/report", "/anything"] do
         for headers <- [[], [{"authorization", "Bearer " <> String.duplicate("cd", 32)}], [{"authorization", @secret}], [{"authorization", "Bearer "}]] do
           conn = call(path, %{"id" => 30}, [], headers ++ [{"content-type", "application/json"}])
           assert conn.status == 403
@@ -299,7 +301,7 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       assert call("/internal/v1/sesh/ticket", "", [], [{"authorization", "Bearer " <> @secret}], :get).status == 404
       assert call("/internal/v1/sesh/ticket", %{"id" => 30}, [], [{"authorization", "Bearer " <> @secret}, {"content-type", "text/plain"}]).status == 415
       assert call("/internal/v1/sesh/ticket", %{"id" => 30}, [], [{"authorization", "Bearer " <> @secret}]).status == 415
-      assert call("/internal/v1/sesh/ticket", String.duplicate("x", 5000)).status == 413
+      assert call("/internal/v1/sesh/ticket", String.duplicate("x", 9000)).status == 413
       assert call("/internal/v1/sesh/ticket", "{nope").status == 400
       assert call("/internal/v1/sesh/ticket", "[1]").status == 400
     end
@@ -460,6 +462,39 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
 
       lost = call("/internal/v1/sesh/release", %{"claim" => @receipt, "reason" => "worker_failed"}, release: fn _, _ -> {:error, :release_unconfirmed} end)
       assert lost.status == 502 and json(lost)["outcome"] == "uncertain"
+    end
+
+    test "report requires the exact claim receipt and text, and answers as release does" do
+      parent = self()
+
+      report = fn receipt, rows ->
+        send(parent, {:report, receipt, rows})
+        {:ok, true}
+      end
+
+      conn = call("/internal/v1/sesh/report", %{"claim" => @receipt, "report" => "F1 x"}, report: report)
+      assert conn.status == 200 and json(conn) == %{"ok" => true}
+      assert_receive {:report, @receipt, "F1 x"}
+
+      for body <- [
+            %{"claim" => Map.delete(@receipt, "nonce"), "report" => "F1 x"},
+            %{"claim" => %{@receipt | "service" => "other"}, "report" => "F1 x"},
+            %{"claim" => %{@receipt | "id" => 0}, "report" => "F1 x"},
+            %{"claim" => @receipt, "report" => 5},
+            %{"claim" => @receipt},
+            %{"claim" => @receipt, "report" => "F1 x", "extra" => 1}
+          ] do
+        assert call("/internal/v1/sesh/report", body, report: report).status == 422
+      end
+
+      refute_receive {:report, _, _}
+
+      lost = call("/internal/v1/sesh/report", %{"claim" => @receipt, "report" => "F1 x"}, report: fn _, _ -> {:error, :sesh_transport_uncertain} end)
+      assert lost.status == 502 and json(lost)["outcome"] == "uncertain"
+
+      # with no function injected, the real validation runs; the default policy does not list sesh.report@1
+      conn = call("/internal/v1/sesh/report", %{"claim" => @receipt, "report" => "F1 x"})
+      assert conn.status == 409 and json(conn)["error"] == "report_not_granted"
     end
 
     test "release uses real Execution validation when no function is injected" do

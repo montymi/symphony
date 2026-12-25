@@ -1,3 +1,4 @@
+import {REPORT_TEXT} from "./report-contract.mjs";
 // Trusted single-host controller store. SQLite provides cross-process locking.
 // Requires Node >=22.13 with node:sqlite. Place DB on a dedicated persistent
 // local filesystem, never inside a worker or on a shared network filesystem.
@@ -176,6 +177,18 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     run_name TEXT NOT NULL REFERENCES runs(name), round INTEGER NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL,
     finished_at INTEGER NOT NULL, PRIMARY KEY(run_name,round)
   ) STRICT;`);
+  // Report runs (docs/contracts/report-runs.md). What a grant may do beyond reading is nothing; which files it was given; and the
+  // report itself, written before it is first sent so that a lost answer or a restart can only ever repeat the same text.
+  db.exec(`CREATE TABLE IF NOT EXISTS broker_effects (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), effect TEXT NOT NULL CHECK(effect='report')
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS broker_served (
+    run_name TEXT NOT NULL REFERENCES runs(name), path TEXT NOT NULL, PRIMARY KEY(run_name,path)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS run_reports (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name), text TEXT NOT NULL CHECK(length(text)<=3600),
+    state TEXT NOT NULL CHECK(state IN ('pending','accepted','refused')), updated_at INTEGER NOT NULL
+  ) STRICT;`);
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_lock (
     slot INTEGER PRIMARY KEY CHECK(slot=1), ticket_id INTEGER NOT NULL, revision INTEGER NOT NULL,
     owner TEXT NOT NULL CHECK(length(owner)=32), acquired_at INTEGER NOT NULL
@@ -254,6 +267,17 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
   const transaction = fn => immediate(db,fn);
   const checkpoints=createCandidateCheckpoints(db,key),proposals=createProposalJournal(db,key),repair=createRepairChecks();
   transaction(()=>{checkpoints.prune(Date.now());proposals.prune(Date.now());});
+  const effectOf=name=>typeof name==="string"?db.prepare("SELECT effect FROM broker_effects WHERE run_name=?").get(name)?.effect:undefined;
+  const reportOf=name=>db.prepare("SELECT * FROM run_reports WHERE run_name=?").get(name);
+  // Neither the grant nor the signed evidence of a report run lets it near a change, whoever asks.
+  const mayChange=name=>{
+    const run=get(name),pre=run&&db.prepare("SELECT evidence FROM preclaims WHERE ticket_id=? AND revision=?").get(run.ticket_id,run.revision);
+    if(effectOf(name)!==undefined||(pre&&JSON.parse(pre.evidence).effect!==undefined))throw Error("report runs change nothing");
+  };
+  const settleReport=(name,state,now)=>transaction(()=>{
+    if(!Number.isSafeInteger(now)||db.prepare("UPDATE run_reports SET state=?,updated_at=? WHERE run_name=? AND state='pending'").run(state,now,name).changes!==1)
+      throw Error("report state conflict");
+  });
   const authorize=(token,request,now)=>{
     if(typeof token!=="string"||!/^[0-9a-f]{64}$/.test(token)||!request||
        typeof request.runId!=="string"||typeof request.requestId!=="string"||
@@ -267,6 +291,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
        !authorizeOperation({runId:run.name,state:run.state,expiresAt:run.expires_at-30000,
          repo:run.repo,commit:run.commit_sha,readMode,models:JSON.parse(grant.models),maxOutputTokens:grant.max_output},request,now))
       throw Error("broker denied");
+    if(effectOf(run.name)!==undefined&&!["repo.read","repo.list","context.read","model.infer"].includes(request.kind))throw Error("broker denied");
     let units=0,reads=0,calls=0,chat;
     if(request.kind==="context.read"){
       if(!db.prepare("SELECT 1 FROM broker_context WHERE run_name=? AND verb=?").get(run.name,request.verb)||
@@ -394,8 +419,28 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     canReleaseClaim(ticketId,revision) {
       const run=db.prepare("SELECT name,state FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision);
       if(run===undefined)return true;
-      return run.state==="stopped"&&db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(run.name)===undefined;
+      return run.state==="stopped"&&db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(run.name)===undefined&&
+        ["refused",undefined].includes(reportOf(run.name)?.state);
     },
+    grantEffect(name) {return effectOf(name);},
+    recordServed(name,path) {
+      if(effectOf(name)!=="report"||typeof path!=="string"||!path||path.length>512)throw Error("served file denied");
+      transaction(()=>db.prepare("INSERT OR IGNORE INTO broker_served VALUES(?,?)").run(name,path));
+    },
+    servedFiles(name) {return new Set(db.prepare("SELECT path FROM broker_served WHERE run_name=?").all(name).map(r=>r.path));},
+    // The report is written once. Saving the same text again is the same report; other text is refused.
+    saveReport(name,text,now=Date.now()) {
+      return transaction(()=>{
+        const run=get(name),old=reportOf(name);
+        if(run?.state!=="stopped"||effectOf(name)!=="report"||typeof text!=="string"||!REPORT_TEXT.test(text)||!Number.isSafeInteger(now)||now<run.updated_at)
+          throw Error("report denied");
+        if(old){if(old.text!==text)throw Error("report conflict");return;}
+        db.prepare("INSERT INTO run_reports VALUES(?,?,'pending',?)").run(name,text,now);
+      });
+    },
+    getReport(name) {return reportOf(name);},
+    acceptReport(name,now=Date.now()) {settleReport(name,"accepted",now);},
+    refuseReport(name,now=Date.now()) {settleReport(name,"refused",now);},
     hasRun(ticketId,revision) {
       return db.prepare("SELECT 1 AS found FROM runs WHERE ticket_id=? AND revision=?").get(ticketId,revision)!==undefined;
     },
@@ -434,7 +479,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         const preclaim=db.prepare("SELECT * FROM preclaims WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
         const run=db.prepare("SELECT * FROM runs WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
         const delivery=run?db.prepare("SELECT * FROM delivery_links WHERE run_name=?").get(run.name):undefined;
-        return {lock,preclaim,run,delivery};
+        return {lock,preclaim,run,delivery,report:run&&reportOf(run.name)};
       });
     },
     // Only after authoritative Sesh evidence fences this revision. Recheck local evidence and the full lock
@@ -445,6 +490,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         if(!current||["ticket_id","revision","owner","acquired_at"].some(k=>current[k]!==lock[k]))return false;
         const run=db.prepare("SELECT * FROM runs WHERE ticket_id=? AND revision=?").get(lock.ticket_id,lock.revision);
         if(run&&(!["reserved","stopped"].includes(run.state)||
+          reportOf(run.name)?.state==="pending"||
           db.prepare("SELECT 1 AS found FROM deliveries WHERE run_name=?").get(run.name)))return false;
         if(db.prepare("SELECT 1 AS found FROM runs WHERE state!='stopped' AND (ticket_id!=? OR revision!=?)")
           .get(lock.ticket_id,lock.revision))return false;
@@ -503,6 +549,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // never repeated automatically. A confirmed receipt survives a crash.
     beginDelivery(name,now=Date.now()) {
       return transaction(()=>{
+        mayChange(name);
         const run=get(name);
         if(!run||run.state!=="stopped"||now>=run.expires_at-30000||now<run.updated_at||!Number.isSafeInteger(now))throw Error("delivery denied");
         db.prepare("INSERT INTO deliveries VALUES(?,'writing',NULL,?)").run(name,now);
@@ -528,6 +575,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     },
     startProposalJournal(name,scope,seed,now=Date.now(),spec) {
       if(!key)return false;
+      mayChange(name);
       return transaction(()=>proposals.start(name,scope,seed,now,resumeProposals?spec:undefined));
     },
     // In-run repair loop (controller memory only): the broker starts and polls a round, executeApproved registers the closure.
@@ -542,6 +590,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     // Optional candidate preservation; no read/replay API, and never a validation receipt.
     saveCandidateCheckpoint(name,plan,replacements,now=Date.now()) {
       if(!key)return undefined;
+      mayChange(name);
       return transaction(()=>checkpoints.capture(name,plan,replacements,now));
     },
     quality:createQualityMatrix(db,proposals.refinement.priorRed),
@@ -677,6 +726,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
          !integer(limits.reads,10000)||!integer(limits.calls,10000)) throw Error("invalid broker limits");
       if(limits.files!==undefined&&(!Array.isArray(limits.files)||limits.files.length<1||limits.files.length>16||new Set(limits.files).size!==limits.files.length||limits.files.some(p=>typeof p!=="string"||!p||p.length>512)))throw Error("invalid file scope");
       if(limits.readMode!==undefined&&(limits.readMode!==DISCOVERY_MODE||!Array.isArray(limits.files)||!limits.files.length))throw Error("invalid discovery scope");
+      if(limits.effect!==undefined&&(limits.effect!=="report"||limits.readMode!==DISCOVERY_MODE))throw Error("invalid grant effect");
       const token=randomBytes(32).toString("hex");
       const digest=createHash("sha256").update(token).digest("hex");
       return transaction(()=>{
@@ -690,6 +740,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         }
         if(limits.files)for(const path of limits.files)db.prepare("INSERT INTO broker_file_scope VALUES(?,?)").run(name,path);
         if(limits.readMode===DISCOVERY_MODE)db.prepare("INSERT INTO broker_discovery_scope VALUES(?,?)").run(name,limits.readMode);
+        if(limits.effect!==undefined)db.prepare("INSERT INTO broker_effects VALUES(?,?)").run(name,limits.effect);
         return token;
       });
     },

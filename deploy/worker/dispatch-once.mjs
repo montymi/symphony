@@ -1,3 +1,4 @@
+import {asksReport} from "./report-contract.mjs";
 import {parseContract,bindContract,resolveParent} from "./contract.mjs";
 import {applyEdits} from "./edits.mjs";
 // Trusted controller entry point, never a worker or public HTTP operation.
@@ -52,7 +53,7 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
  throw Error("Ariadne entitlement unknown or required integration unavailable");
 }
 
-export async function dispatchOnce({store,readTicket,readParent,admit,preflight,claimTicket,repo,files,newFiles=[],readMode,execute=executeApproved,requireContract=false,recover=false,...runtime}){
+export async function dispatchOnce({store,readTicket,readParent,admit,preflight,claimTicket,repo,files,newFiles=[],readMode,execute=executeApproved,requireContract=true,recover=false,...runtime}){
  const item=await readTicket();
  if(item?.status!=="ready"&&!(recover&&item?.status==="doing"))return {status:"not_ready"};
  const binding=approvedTicket(item,{recover});
@@ -68,9 +69,12 @@ export async function dispatchOnce({store,readTicket,readParent,admit,preflight,
  const scope=Object.freeze({files:Object.freeze([...files].sort()),newFiles:Object.freeze([...newFiles].sort()),...(readMode===undefined?{}:{readMode})});
  const fileScopeHash=hashScope(scope);
  // Revalidate the real user and service policy immediately before claiming.
+ // A ticket that asks for a report never reaches the path that writes, whatever its statement says.
+ if(asksReport(item.description))throw new SeamError("report_effect_mismatch");
  const parsed=parseContract(item.description);
  if(requireContract&&!parsed)throw new SeamError("technical_contract_required");
  const admission=await admit(binding,repo,{...scope,fileScopeHash});
+ if(admission?.effect!==undefined)throw new SeamError("report_effect_mismatch");
  if(admission?.readMode!==readMode)throw Error("read discovery admission refused");
  const evidence=checkAdmission(admission,binding,repo,fileScopeHash);
  const contract=parsed&&bindContract(parsed,repo,scope,evidence);

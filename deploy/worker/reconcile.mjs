@@ -90,6 +90,46 @@ export async function reconcileDispatchLock({store,client,owner,log=console.log}
  return store.releaseReconciledDispatchLock(lock)?result(true,"claim_fenced"):result(false,"local_evidence_changed");
 }
 
+// A report that was saved but not known to have arrived (docs/contracts/report-runs.md). Send exactly the stored text again: Sesh
+// answers the same for the same rows, whatever happened to the ticket or the lease since. Only when Sesh definitely refuses it
+// and the claim can no longer take it is the report given up; then the ordinary claim release may follow.
+export async function reconcileReport({store,client,owner,log=console.log,now=Date.now}){
+ const evidence=store.dispatchRecovery();
+ if(!evidence?.report||evidence.report.state==="refused")return undefined;
+ const {lock,preclaim,run,report}=evidence;
+ const result=(released,code)=>{
+  log("SESH_REPORT "+(released?"released":"retained")+" t"+lock.ticket_id+" r"+lock.revision+" "+code);
+  return {released,code};
+ };
+ if(lock.owner===owner)return {released:false,code:"in_flight"};
+ if(run?.state!=="stopped")return result(false,"sandbox_stop_unconfirmed");
+ const free=code=>store.releaseReconciledDispatchLock(lock)?result(true,code):result(false,"local_evidence_changed");
+ if(report.state==="accepted")return free("report_accepted");
+ if(!preclaim||preclaim.repo!==run.repo||preclaim.commit_sha!==run.commit_sha)return result(false,"report_binding_mismatch");
+ const claim={service:policy().service.id,id:lock.ticket_id,claim_id:run.claim_id,ready_revision:lock.revision,
+  text_hash:preclaim.text_hash,nonce:preclaim.nonce,expires_at:new Date(run.expires_at).toISOString()};
+ let refused=false;
+ try{
+  if(await client.sendReport({claim,report:report.text})===true){
+   store.acceptReport(run.name,now());
+   try{store.recordTrace?.(run.name,"report.recovered",{});}catch{}
+   return free("report_accepted");
+  }
+ }catch(e){refused=e?.outcome==="refused";}
+ if(!refused)return result(false,"report_unconfirmed");
+ let ticket;
+ try{ticket=await client.readTicket(lock.ticket_id);}catch{return result(false,"sesh_unavailable");}
+ if(ticket?.id!==lock.ticket_id||!Number.isSafeInteger(ticket.ready_revision)||ticket.ready_revision<lock.revision||
+    !/^(open|ready|doing|review|done)$/.test(ticket.status??""))return result(false,"sesh_binding_mismatch");
+ const live=ticket.ready_revision===lock.revision&&ticket.status==="doing";
+ // A refusal while the claim is live may pass (a grant or a deployment in between): keep the report and try again.
+ if(live&&now()<run.expires_at)return result(false,"report_refused");
+ // 'ready' at the same revision fences nothing (see reconcileDispatchLock).
+ if(ticket.ready_revision===lock.revision&&ticket.status==="ready")return result(false,"claim_unresolved");
+ store.refuseReport(run.name,now());
+ return live?undefined:free("report_refused");
+}
+
 // A delivery is never handled by ordinary lock/claim release. Verify the journal against
 // its original preclaim, then GitHub, then the idempotent Sesh submit. No new worker or claim.
 export async function reconcileDelivery({store,client,runtime,owner,log=console.log,now=Date.now}){

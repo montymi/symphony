@@ -17,9 +17,13 @@ const fail=reason=>{throw new ScopePolicyError(reason);};
 
 // Same canonical form dispatchOnce and the admission adapter hash: sorted files/newFiles.
 export const DISCOVERY_MODE="repository";
-export function fileScopeHash({files,newFiles,readMode}){
+// A signed scope that may change nothing (docs/contracts/report-runs.md). It only ever narrows: such a run reads the whole
+// repository at the pinned commit and has no file to create.
+export const REPORT_EFFECT="report";
+export function fileScopeHash({files,newFiles,readMode,effect}){
  if(readMode!==undefined&&readMode!==DISCOVERY_MODE)fail("shape");
- return createHash("sha256").update(JSON.stringify({files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode})})).digest("hex");
+ if(effect!==undefined&&(effect!==REPORT_EFFECT||readMode!==DISCOVERY_MODE||newFiles.length))fail("shape");
+ return createHash("sha256").update(JSON.stringify({files:[...files].sort(),newFiles:[...newFiles].sort(),...(readMode===undefined?{}:{readMode}),...(effect===undefined?{}:{effect})})).digest("hex");
 }
 // Deny list for sensitive paths. Deliberately independent of (and checked before) the path allowlist,
 // so it stays in force even if the allowlist is ever loosened. Lockfiles are NOT denied.

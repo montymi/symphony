@@ -33,7 +33,7 @@ const ui=uiToken!==undefined&&UI_TOKEN_RE.test(uiToken)?createUi({store,token:ui
 // reconciles the retained slot through that bridge; failed reads retry on the next valid wake-up.
 let finishBootRecovery;
 const bootRecovery=new Promise(resolve=>{finishBootRecovery=resolve;});
-const dispatch=startSeshDispatch({store,seams:{},bootRecovery});
+const dispatch=startSeshDispatch({store,seams:{},bootRecovery,visibility});
 const server=createLoopbackBroker({store,readFile,infer,ui,readContext:dispatch.readContext});
 // Private statement intake for Charon-signed admission statements: off unless
 // SYMPHONY_ADMISSION_INTAKE_SECRET is set. Never on the public port; it does not enable dispatch.

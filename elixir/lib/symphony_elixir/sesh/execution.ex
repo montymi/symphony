@@ -13,6 +13,9 @@ defmodule SymphonyElixir.Sesh.Execution do
                       worker_agent_failed worker_result_too_large worker_failed validation_refused
                       proposal_invalid dispatch_failed)
 
+  @max_report 3600
+  @report ~r|\AF[1-9][0-9]? [A-Za-z0-9 ._@+/,:;=-]+\z|
+
   @doc "The reasons `release/3` accepts."
   @spec release_reasons() :: [String.t()]
   def release_reasons, do: @release_reasons
@@ -62,6 +65,28 @@ defmodule SymphonyElixir.Sesh.Execution do
     end
   end
 
+  @doc """
+  Answer a report request (docs/contracts/report-runs.md). Only when the operator policy lists `sesh.report@1`, only rows of
+  the report's own characters (Sesh reads them against its fixed words), and only reported as done when Sesh answers for
+  exactly this claim. The same rows may be sent again, so each attempt has its own idempotency key: the gateway would
+  otherwise replay the first refusal for ever.
+  """
+  @spec report(map(), String.t(), keyword()) :: {:ok, true} | {:error, term()}
+  def report(%{"service" => service, "id" => ticket, "claim_id" => claim_id, "ready_revision" => revision, "text_hash" => hash, "nonce" => nonce}, rows, opts \\ []) do
+    with {:ok, %Policy{service_id: ^service, grants: grants}} <- Policy.fetch(),
+         :ok <- if("sesh.report@1" in grants, do: :ok, else: {:error, :report_not_granted}),
+         true <- is_integer(claim_id) and claim_id > 0,
+         true <- is_binary(rows) and byte_size(rows) <= @max_report and Regex.match?(@report, rows),
+         {:ok, fields} <- fields(ticket, revision, hash, nonce),
+         {:ok, result} <- invoke("report", "report " <> fields <> " \"" <> rows <> "\"", Keyword.put(opts, :attempt, :crypto.strong_rand_bytes(16))),
+         %{"id" => ^ticket, "claim_id" => ^claim_id, "ready_revision" => ^revision, "reported" => true} <- result do
+      {:ok, true}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :report_unconfirmed}
+    end
+  end
+
   defp fields(ticket, revision, hash, nonce) do
     if is_integer(ticket) and ticket in 1..@max_id and is_integer(revision) and revision in 1..2_147_483_647 and
          is_binary(hash) and Regex.match?(~r/^sha256:[0-9a-f]{64}$/, hash) and
@@ -91,7 +116,7 @@ defmodule SymphonyElixir.Sesh.Execution do
     auth = Keyword.get(opts, :auth, &ServiceAuth.token/0)
     post = Keyword.get(opts, :post, &Req.post/2)
     capability = "sesh." <> verb
-    key = :crypto.hash(:sha256, sentence) |> Base.encode16(case: :lower)
+    key = :crypto.hash(:sha256, [sentence, Keyword.get(opts, :attempt, "")]) |> Base.encode16(case: :lower)
 
     with {:ok, %Policy{connect_origin: origin}} <- Policy.fetch() do
       invoke(auth, post, origin <> "/rest/v1/capabilities/", capability, sentence, key)
@@ -117,8 +142,8 @@ defmodule SymphonyElixir.Sesh.Execution do
           {:ok, %{status: 200}} ->
             {:error, :sesh_transport_uncertain}
 
-          {:ok, %{status: status}} ->
-            {:error, {:sesh_refused, status}}
+          {:ok, %{status: status, body: body}} ->
+            {:error, failure(status, body)}
 
           _ ->
             {:error, :sesh_transport_uncertain}
@@ -130,4 +155,15 @@ defmodule SymphonyElixir.Sesh.Execution do
   rescue
     _ -> {:error, :sesh_transport_uncertain}
   end
+
+  defp failure(status, body) do
+    if refusal?(status, body), do: {:sesh_refused, status}, else: :sesh_transport_uncertain
+  end
+
+  # Only an answer that says no. A gateway error, a timeout, "too many" or "the first call with
+  # this key is still running" all leave open whether Sesh wrote, and must never be taken as proof
+  # that it did not.
+  defp refusal?(status, _body) when status in [408, 425, 429] or status not in 400..499, do: false
+  defp refusal?(409, body), do: not String.contains?(inspect(body), "idempotency_in_progress")
+  defp refusal?(_status, _body), do: true
 end

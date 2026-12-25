@@ -4,7 +4,7 @@
 import {readFileSync,openSync,closeSync,fstatSync,lstatSync,constants,readSync} from "node:fs";
 import {join,isAbsolute} from "node:path";
 import {isRepo,isTicketId} from "./repo-policy.mjs";
-import {fileScopeHash as hashScope,DISCOVERY_MODE} from "./scope-policy.mjs";
+import {fileScopeHash as hashScope,DISCOVERY_MODE,REPORT_EFFECT} from "./scope-policy.mjs";
 import {AdmissionError,DEFAULT_SKEW_SECONDS,MAX_ENVELOPE_BYTES,serviceMatches,
   parseStrict,pinKeys,verifyEnvelope} from "./admission-statement.mjs";
 
@@ -79,11 +79,12 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
       fail("admission_scope_invalid");
     // Recompute the file-scope hash exactly as dispatchOnce does; never trust the passed-in value alone.
     if(scope.readMode!==undefined&&scope.readMode!==DISCOVERY_MODE)fail("admission_scope_invalid");
+    if(scope.effect!==undefined&&(scope.effect!==REPORT_EFFECT||scope.readMode!==DISCOVERY_MODE||scope.newFiles.length))fail("admission_scope_invalid");
     const fileScopeHash = hashScope(scope);
     if (scope.fileScopeHash !== fileScopeHash) fail("admission_binding_mismatch");
     const s = await readStatement(binding);
     // Exact bound-field match against the controller's own scope (the ticket binding was checked on read).
-    if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash || s.scope.readMode !== scope.readMode) fail("admission_binding_mismatch");
+    if (s.repo !== repo.name || s.base_commit !== repo.commit || s.file_scope_hash !== fileScopeHash || s.scope.readMode !== scope.readMode || s.scope.effect !== scope.effect) fail("admission_binding_mismatch");
     if (!serviceMatches(s) || s.service_authorized !== true) fail("admission_service_denied");
     if (s.user_authorized !== true) fail("admission_user_denied");
     const a = s.ariadne;
@@ -102,7 +103,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     catch { return fail("admission_replay_store_failed"); }
     if (first !== true) fail("admission_replayed");
     return {ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash,repo:repo.name,commit:repo.commit,
-      fileScopeHash,...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),expiresAt:s.expires_at*1000,subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
+      fileScopeHash,...(s.scope.readMode===undefined?{}:{readMode:s.scope.readMode}),...(s.scope.effect===undefined?{}:{effect:s.scope.effect}),expiresAt:s.expires_at*1000,subject:s.initiating_subject,userAuthorized:true,serviceAuthorized:true,ariadne};
   }
   return Object.freeze({configured:true,admit,readStatement});
 }

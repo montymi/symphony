@@ -32,6 +32,8 @@ export function createBridgeClient({url,secret,fetcher=fetch,timeoutMs=30000}){
   // Exact-revision/hash/nonce claim. The nonce is the durable preclaim nonce.
   claimTicket:({ticketId,revision,textHash,nonce})=>call("claim",{id:ticketId,ready_revision:revision,text_hash:textHash,nonce}),
   submit:async({claim,pr})=>(await call("submit",{claim,pr})).ok===true,
+  // Answer a report request (docs/contracts/report-runs.md). True only when Sesh confirmed it for exactly this claim.
+  sendReport:async({claim,report})=>(await call("report",{claim,report})).ok===true,
   // Give a claim back (docs/contracts/claim-release.md). True only when Sesh confirmed it for exactly this claim.
   releaseClaim:async({claim,reason})=>(await call("release",{claim,reason})).ok===true
  });

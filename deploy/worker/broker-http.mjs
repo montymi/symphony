@@ -8,6 +8,8 @@ import {readGraph} from "./ariadne.mjs";
 import {createModelCalls} from "./model-calls.mjs";
 // A request carries the whole conversation (see chat-contract.mjs); a reply carries up to the granted output tokens.
 export const MAX_BODY=10485760,MAX_REPLY=1048576;
+// All a report run's worker may ask for (docs/contracts/report-runs.md). Checked before any operation is looked at.
+const REPORT_KINDS=["repo.read","repo.list","context.read","model.infer"];
 const send=(res,status,body)=>{res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
 // The trusted controller owns the TLS configuration and provider functions.
 // No raw URL, arbitrary HTTP headers, shell commands or credentials are accepted.
@@ -58,6 +60,8 @@ export function brokerHandler({store,readFile,readContext,infer,ui}){
           catch(e){if(e?.code==="call_conflict")return send(res,409,{error:"call_conflict"});throw e;}
         }
       }
+      const effect=store.grantEffect?.(match?.[1]??request?.runId);
+      if(effect!==undefined&&(effect!=="report"||!REPORT_KINDS.includes(request?.kind)))return send(res,403,{error:"refused"});
       // Run-scoped proposal operations use the existing authenticated ingress,
       // but never enter the inference/repository-provider dispatch path.
       if(!match&&["proposal.save","proposal.resume"].includes(request?.kind)){
@@ -115,6 +119,8 @@ export function brokerHandler({store,readFile,readContext,infer,ui}){
         tracer.response(run,call,completion,Date.now()-started);
         return send(res,200,completion);
       }
+      // What a report may cite is what this run was really given. Not best effort: an unrecorded read is not answered.
+      if(effect==="report"&&op.kind==="repo.read")store.recordServed(run,op.path);
       tracer.read(run,request.path,Buffer.byteLength(result));
       return send(res,200,{result});
     }catch{

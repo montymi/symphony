@@ -14,19 +14,22 @@
 import {SeamError} from "./dispatch-seams.mjs";
 import {vercelWorker} from "./vercel-launcher.mjs";
 import {policy} from "./policy.mjs";
-import {githubReader} from "./provider-adapters.mjs";
+import {githubReader,githubDiscovery} from "./provider-adapters.mjs";
 import {allowedContext} from "./ariadne.mjs";
 import {githubWriter} from "./github-writer.mjs";
 import {loadSandbox} from "./sandbox-loader.mjs";
 import {isRepo} from "./repo-policy.mjs";
-import {DISCOVERY_MODE} from "./scope-policy.mjs";
+import {DISCOVERY_MODE,REPORT_EFFECT} from "./scope-policy.mjs";
 export const RUNTIME_ENV_KEYS=Object.freeze(["SYMPHONY_RUNTIME_VERCEL_TOKEN","SYMPHONY_RUNTIME_VERCEL_TEAM_ID","SYMPHONY_RUNTIME_VERCEL_PROJECT_ID","SYMPHONY_RUNTIME_SNAPSHOT_ID","SYMPHONY_RUNTIME_GITHUB_WRITE_TOKEN","SYMPHONY_RUNTIME_GITHUB_READ_TOKEN","SYMPHONY_RUNTIME_BROKER_MODELS","SYMPHONY_RUNTIME_MAX_OUTPUT_TOKENS","SYMPHONY_RUNTIME_TOTAL_UNITS","SYMPHONY_RUNTIME_READS","SYMPHONY_RUNTIME_CALLS","SYMPHONY_RUNTIME_SPEND_MICRODOLLARS"]);
 const invalid=()=>new SeamError("invalid_runtime_config");
 const SHA=/^[0-9a-f]{40}$/,SECRET=/^[\x21-\x7e]{8,512}$/,ID=/^[A-Za-z0-9_-]{1,128}$/,MODEL=/^[A-Za-z0-9._\/-]{1,128}$/;
 const ENVELOPE=new Set(["broker","run","repo","commit","task","files","newFiles","architecture","maxOutputTokens","readMode","proposalJournal","repairRounds","contextVerbs"]);
+const REPORT_ENVELOPE=new Set(["broker","run","repo","commit","task","files","readMode","report","contextVerbs","maxOutputTokens","architecture"]);
 const secret=v=>{if(typeof v!=="string"||!SECRET.test(v))throw invalid();return v;};
 const int=(v,max)=>{if(typeof v!=="string"||!/^[1-9][0-9]{0,11}$/.test(v))throw invalid();const n=Number(v);if(!Number.isSafeInteger(n)||n>max)throw invalid();return n;};
 const RETIRED="SYMPHONY_RUNTIME_BROKER_URL";
+// Optional: a report run's own monetary cap, never above the run cap. Unset it is half of it.
+export const REPORT_SPEND_KEY="SYMPHONY_RUNTIME_REPORT_SPEND_MICRODOLLARS";
 export const hasRuntimeEnv=env=>!!env&&typeof env==="object"&&[...RUNTIME_ENV_KEYS,RETIRED].some(k=>env[k]!==undefined);
 export function parseRuntime(env){
  if(!env||typeof env!=="object"||RUNTIME_ENV_KEYS.some(k=>env[k]===undefined)||env[RETIRED]!==undefined)throw invalid();
@@ -40,7 +43,9 @@ export function parseRuntime(env){
  const models=rawModels.split(",");
  if(models.length>4||new Set(models).size!==models.length||!models.every(m=>MODEL.test(m)))throw invalid();
  const limits=Object.freeze({models:Object.freeze(models),maxOutputTokens:int(e("MAX_OUTPUT_TOKENS"),131072),totalUnits:int(e("TOTAL_UNITS"),1000000000),reads:int(e("READS"),10000),calls:int(e("CALLS"),10000)});
- return Object.freeze({token,teamId,projectId,snapshotId,write,read,broker:policy().brokerOrigin,limits,spend:int(e("SPEND_MICRODOLLARS"),100000000)});
+ const spend=int(e("SPEND_MICRODOLLARS"),100000000);
+ const reportSpend=env[REPORT_SPEND_KEY]===undefined?Math.max(1,Math.floor(spend/2)):int(env[REPORT_SPEND_KEY],spend);
+ return Object.freeze({token,teamId,projectId,snapshotId,write,read,broker:policy().brokerOrigin,limits,spend,reportSpend});
 }
 const checkScope=s=>{
  if(!s||(s.readMode!==undefined&&s.readMode!==DISCOVERY_MODE)||!isRepo(s.repo?.name)||!SHA.test(s.repo.commit??"")||!Array.isArray(s.files)||!Array.isArray(s.newFiles))throw new SeamError("runtime_scope_invalid");
@@ -54,8 +59,30 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
    const scope={repo:{name:plan.repo,commit:plan.base},...plan.scope};checkScope(scope);
    return writer(scope).recover(plan,journal,options);
   },
+  // A report run (docs/contracts/report-runs.md): what it needs to read and be stopped, and nothing that could write. The write
+  // token is never handed to anything here, so there is no writer to misuse.
+  async buildReport(scope){
+   checkScope(scope);
+   if(scope.effect!==REPORT_EFFECT||scope.readMode!==DISCOVERY_MODE||scope.newFiles.length||!scope.files.length)throw new SeamError("runtime_scope_invalid");
+   const Sandbox=await load();
+   const worker=vercelWorker({Sandbox,token:c.token,teamId:c.teamId,projectId:c.projectId,snapshotId:c.snapshotId,broker:c.broker});
+   const reader=githubDiscovery({token:c.read,repo:scope.repo.name,commit:scope.repo.commit,...(fetcher?{fetcher}:{})});
+   return Object.freeze({broker:c.broker,create:worker.create,
+    readSource:path=>reader({kind:"repo.read",repo:scope.repo.name,commit:scope.repo.commit,path,readMode:DISCOVERY_MODE}),
+    launch:async(vm,{config,token}={})=>{
+     const verbs=config?.contextVerbs;
+     if(!config||typeof config!=="object"||!Object.keys(config).every(k=>REPORT_ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
+        config.readMode!==DISCOVERY_MODE||!Array.isArray(config.report?.rows)||!Array.isArray(config.files)||[...config.files].sort().join("\n")!==[...scope.files].sort().join("\n")||
+        config.report.rows.some(r=>!scope.files.includes(r?.path))||
+        (verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||new Set(verbs).size!==verbs.length||!verbs.every(allowedContext)||typeof config.architecture!=="string"||!config.architecture)))
+      throw Error("launch outside admitted scope");
+     return worker.launch(vm,{config,token});
+    },
+    limits:c.limits,spend:c.reportSpend});
+  },
   async build(scope){
    checkScope(scope);
+   if(scope.effect!==undefined)throw new SeamError("runtime_scope_invalid");
    const Sandbox=await load();
    const worker=vercelWorker({Sandbox,token:c.token,teamId:c.teamId,projectId:c.projectId,snapshotId:c.snapshotId,broker:c.broker});
    const write=writer(scope);
