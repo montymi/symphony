@@ -31,6 +31,13 @@ F2 | ...
   (`report_request.rs`). They share the cases in `report-request-vectors.json`, which also holds the word lists below.
 - A description that starts with `Symphony-Report` and does not parse is refused. It never falls back to a normal run.
 
+Before asking, whoever picks the rows:
+
+1. settles a noisy rule in bulk, instead of paying for the same answer many times;
+2. asks once for several findings on the same line, and takes High first;
+3. keeps one unread report per repository, and gives an accepted fix priority over a new report;
+4. writes `-` for a key that is not plain hex. Keys change when a rule or a place does, and stay when a guard elsewhere does.
+
 ## Signed as read-only
 
 The admission statement's scope carries `"effect":"report"`, hashed into `file_scope_hash` as the last key:
