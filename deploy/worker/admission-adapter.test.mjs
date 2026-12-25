@@ -11,7 +11,7 @@ import {TEST_POLICY_DOC} from "./test-policy.mjs";
 const REQUIRED_GRANTS=TEST_POLICY_DOC.service.grants;
 import {checkAdmission} from "./dispatch-once.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
-import {testKey,payload,envelope,generate,hex,scopeHash,scoped,withoutKey,BASE,NOW,VECTOR_PATH} from "./admission-test-vectors.mjs";
+import {testKey,payload,envelope,generate,hex,scopeHash,scoped,withoutKey,reportScope,reporting,BASE,NOW,VECTOR_PATH} from "./admission-test-vectors.mjs";
 
 const k1=testKey("test-1"),k2=testKey("test-2"),stranger=testKey("unpinned-3");
 const keys=pinKeys([{kid:k1.kid,public_key:k1.publicKey},{kid:k2.kid,public_key:k2.publicKey}]);
@@ -361,6 +361,22 @@ test("readStatement: verified, bound, non-consuming; refuses missing, forged, wr
  assert.equal(await out(async()=>undefined),"admission_statement_invalid");
  for(const bad of [null,"x",{ticketId:31,revision:1,textHash:BASE.textHash},{ticketId:30,revision:0,textHash:BASE.textHash},{ticketId:30,revision:1,textHash:"nope"}])
   assert.equal(await out(envelope(payload()),{b:bad}),"admission_binding_mismatch");
+});
+
+test("a report effect is carried from the signature, and only agrees with itself",async()=>{
+ const report={...reportScope},hash=hex(JSON.stringify(report)),live={...report,fileScopeHash:hash};
+ const {effect,...plain}=report,plainHash=hex(JSON.stringify(plain));
+ const signed=envelope(reporting());
+ assert.equal(await code(signed,{scope:live}),"allow");
+ assert.equal(await code(signed,{scope:{...plain,fileScopeHash:plainHash}}),"admission_binding_mismatch");
+ assert.equal(await code(envelope(reporting(plain)),{scope:live}),"admission_binding_mismatch");
+ const s=setup(signed);
+ try{
+  const {createScopeSeam}=await import("./scope-resolver.mjs");
+  const resolved=await createScopeSeam({reader:s.adapter}).resolve(binding);
+  assert.equal(resolved.effect,"report");
+  assert.equal((await s.adapter.admit(binding,repo,resolved)).effect,"report");
+ }finally{s.done();}
 });
 
 test("repository discovery is explicit in the signed scope and hash; a legacy admission cannot be upgraded",async()=>{

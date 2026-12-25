@@ -80,11 +80,26 @@ export function summarizeCompletion(completion){
  return out;
 }
 
+// A report run (docs/contracts/report-runs.md) reads source to look for unfixed weaknesses. Its trace keeps which tools it called on
+// which files and how much was said, never what: no source, no reasoning, no answer.
+const TEXTS=["preview","content","reasoning","args"],DROPPED=["edit","file","plan","paths","reason"];
+export function withhold(value){
+ if(Array.isArray(value))return value.map(withhold);
+ if(value===null||typeof value!=="object")return value;
+ const out={};
+ for(const [k,v] of Object.entries(value))if(!DROPPED.includes(k))out[k]=TEXTS.includes(k)?"":withhold(v);
+ return out;
+}
+
 // One recorder per broker: remembers, per run, how many messages the last request had and how many calls were made,
 // and writes events best effort. A trace failure is never a run failure.
 export function createTracer(store){
  const seen=new Map();
- const put=(run,kind,data,blobs)=>{try{store.recordTrace?.(run,kind,data,undefined,blobs);}catch{}};
+ const put=(run,kind,data,blobs)=>{try{
+  // Asked each time from the durable grant; if it cannot be read, nothing is recorded.
+  if(store.grantEffect?.(run)!==undefined)store.recordTrace?.(run,kind,{...withhold(data),withheld:true});
+  else store.recordTrace?.(run,kind,data,undefined,blobs);
+ }catch{}};
  return Object.freeze({
   request(run,{model,maxTokens,chat}){
    const entry=seen.get(run)??{messages:0,calls:0};

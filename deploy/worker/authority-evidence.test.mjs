@@ -21,7 +21,7 @@ async function fixture(t,{readMode}={}){
  const dir=mkdtempSync(join(tmpdir(),"authority-evidence-")),store=openRunStore(join(dir,"runs.sqlite"));
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  const seen={};
- const result=await dispatchOnce({store,repo,files:["a.py"],newFiles:["migration.py"],readMode,readTicket:async()=>ticket,
+ const result=await dispatchOnce({requireContract:false,store,repo,files:["a.py"],newFiles:["migration.py"],readMode,readTicket:async()=>ticket,
   preflight:async()=>({passed:true,cleanup:"stopped",stage:"cleanup",category:null}),
   admit:async(binding,r,scope)=>{
    seen.admission={binding,scope};

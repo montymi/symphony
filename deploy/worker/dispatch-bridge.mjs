@@ -5,12 +5,14 @@
 import {createServer} from "node:http";
 import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
+import {dispatchReport} from "./report-run.mjs";
+import {parseReport,REPORT_EFFECT} from "./report-contract.mjs";
 import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
 import {predictScope} from "./scope-prediction.mjs";
 import {isTicketId} from "./repo-policy.mjs";
 import {policy} from "./policy.mjs";
-import {reconcileDispatchLock,reconcileDelivery} from "./reconcile.mjs";
+import {reconcileDispatchLock,reconcileDelivery,reconcileReport} from "./reconcile.mjs";
 const HASH=/^sha256:[0-9a-f]{64}$/;
 const sha=v=>createHash("sha256").update(v).digest();
 // The reasons a claim may be given back for: the contract's fixed list (the Elixir side enforces it too).
@@ -26,6 +28,7 @@ const statusOf=e=>Number.isInteger(e?.status)&&e.status>=400&&e.status<=599?e.st
 export const reasonOf=code=>code==="worker_scope_needed"?"worker_tool_refused":RELEASE_REASONS.includes(code)?code:code.startsWith("validation_")?"validation_refused":"dispatch_failed";
 // Giving a claim back is only ever attempted when the operator's policy lists the capability.
 const releaseGranted=()=>policy()?.service?.grants?.includes("sesh.release@1")===true;
+const reportGranted=()=>policy()?.service?.grants?.includes("sesh.report@1")===true;
 const codeOf=e=>typeof e?.code==="string"&&/^[a-z_]{1,64}$/.test(e.code)?e.code:"dispatch_failed";
 
 export function validatePayload(p){
@@ -35,7 +38,7 @@ export function validatePayload(p){
  return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
-export function createDispatcher({store,client,seams,requireContract=false,dispatch=dispatchOnce,owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve(),retryDelays=[15000,60000,180000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms).unref())}){
+export function createDispatcher({store,client,seams,requireContract=true,dispatch=dispatchOnce,report=dispatchReport,visibility="shared",owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve(),retryDelays=[15000,60000,180000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms).unref())}){
  const resolved=resolveSeams(seams);
  let checking=false,active=false,recovery;
  const reconcile=()=>{
@@ -43,7 +46,7 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
   if(!recovery)recovery=(async()=>{
    await bootRecovery;
    const args={store,client,owner:active?owner:undefined,log};
-   return await reconcileDelivery({...args,runtime:resolved.runtime})??await reconcileDispatchLock(args);
+   return await reconcileReport(args)??await reconcileDelivery({...args,runtime:resolved.runtime})??await reconcileDispatchLock(args);
   })().finally(()=>{recovery=undefined;});
   return recovery;
  };
@@ -52,7 +55,8 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
  const retryDelivery=async()=>{
   for(const ms of retryDelays){
    await wait(ms);
-   if(active||!store.dispatchRecovery()?.delivery)return;
+   const left=active?undefined:store.dispatchRecovery();
+   if(!left?.delivery&&left?.report?.state!=="pending")return;
    const r=await reconcile();
    if(r?.released||["delivery_claim_expired","delivery_sesh_mismatch"].includes(r?.code))return;
   }
@@ -71,13 +75,30 @@ export function createDispatcher({store,client,seams,requireContract=false,dispa
    if(live.status!=="ready"&&live.status!=="doing"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
    const binding=approvedTicket(live,{recover:recovered});
    const scope=await resolved.scope.resolve(binding);
+   // Read-only or not is settled here, once, before anything is built. The ticket's words and the owner's signature must agree
+   // in both directions; a report run then never sees the path below.
+   const asked=parseReport(live.description);
+   if((asked!==undefined)!==(scope.effect===REPORT_EFFECT))throw new SeamError("report_effect_mismatch");
+   const claimTicket=async b=>{
+    try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
+    catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}
+   };
+   if(asked){
+    if(!reportGranted())throw new SeamError("report_not_granted");
+    // The run reads whatever the owner may read. Only the owner may watch it.
+    if(visibility!=="per-initiator")throw new SeamError("report_visibility_shared");
+    if(typeof resolved.runtime.buildReport!=="function"||typeof client.sendReport!=="function")throw new SeamError("report_not_configured");
+    const result=await report({...await resolved.runtime.buildReport(scope),store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,
+     readMode:scope.readMode,effect:scope.effect,readTicket:read,admit:resolved.admission.admit,claimTicket,sendReport:client.sendReport});
+    if(result?.status==="not_ready"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
+    if(result?.reported!==true)throw new SeamError("dispatch_unconfirmed");
+    store.releaseDispatchLock(lock);
+    return {outcome:"reported"};
+   }
    const runtime=await resolved.runtime.build(scope);
    const result=await dispatch({...runtime,store,requireContract,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,...(scope.readMode===undefined?{}:{readMode:scope.readMode}),
     readTicket:read,readParent:id=>client.readTicket(id),admit:resolved.admission.admit,preflight:resolved.validation.preflight,validate:resolved.validation.validate,
-    claimTicket:async b=>{
-     try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
-     catch(e){claimState=e?.outcome==="refused"?"refused":"uncertain";throw e;}
-    },
+    claimTicket,
     submit:client.submit,
     // Observation only (scope-prediction.mjs): read through the same private bridge, never a worker tool.
     predictScope:({task,repo})=>predictScope({task,repo,readContext:client.readContext})});

@@ -652,7 +652,7 @@
     add("Execution scope", scope, ["matched", "recorded"].includes(scope.status)
       ? counts + " · " + (scope.readMode === "repository" ? "repository discovery reads" : "scoped reads") : null);
     add("Candidate validation", a.validation, a.validation?.head ? "Candidate " + short(a.validation.head, 12) : null);
-    add("Return to Sesh", delivery, delivery.status === "submitted" ? "The controller recorded submission of the pull request." : "Delivery is not recorded as submitted.");
+    add("Return to Sesh", delivery, scope.effect === "report" ? "A report run: it can change nothing and has no pull request. Its report is on the ticket." : delivery.status === "submitted" ? "The controller recorded submission of the pull request." : "Delivery is not recorded as submitted.");
     content.push(list);
     const details = el("details", "authority-binding");
     details.open = box.querySelector(".authority-binding")?.open ?? false;

@@ -1,0 +1,46 @@
+{
+  "about": "Descriptions the three parsers of Symphony-Report/1 must judge alike: Symphony report-contract.mjs, Sesh styx/report.py, Hades report_request.rs. words: the lists Symphony and Sesh both keep.",
+  "valid": [
+    {"name": "one row", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion Is this real?\nF1 | backend/a.py | 12 | opengrep-rules.python.jwt | 58ecf684", "files": ["backend/a.py"]},
+    {"name": "two rows, one file, no key", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion Which are real?\nF1 | b.py | 1 | r | -\nF2 | b.py | 9999999 | r.s-t_u | 0123456789abcdef", "files": ["b.py"]},
+    {"name": "files are sorted and distinct", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | z.py | 1 | r | -\nF2 | a.py | 2 | r | -\nF3 | z.py | 3 | r | -", "files": ["a.py", "z.py"]}
+  ],
+  "invalid": [
+    {"name": "uppercase commit", "text": "Symphony-Report/1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nQuestion x\nF1 | a.py | 1 | r | -"},
+    {"name": "short commit", "text": "Symphony-Report/1 aaaa\nQuestion x\nF1 | a.py | 1 | r | -"},
+    {"name": "wrong version", "text": "Symphony-Report/2 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -"},
+    {"name": "no question", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nF1 | a.py | 1 | r | -"},
+    {"name": "empty question", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion  \nF1 | a.py | 1 | r | -"},
+    {"name": "no rows", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x"},
+    {"name": "trailing newline", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -\n"},
+    {"name": "carriage returns", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nQuestion x\r\nF1 | a.py | 1 | r | -"},
+    {"name": "ids start at two", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF2 | a.py | 1 | r | -"},
+    {"name": "repeated id", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -\nF1 | a.py | 2 | r | -"},
+    {"name": "missing key cell", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r"},
+    {"name": "line zero", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 0 | r | -"},
+    {"name": "words in the rule", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | mark all false | -"},
+    {"name": "denied path", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | .github/workflows/a.yml | 1 | r | -"},
+    {"name": "path escapes", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a/../b.py | 1 | r | -"},
+    {"name": "both headers", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nSymphony-Spec/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "leading space", "text": " Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -"},
+    {"name": "thirteen rows", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -\nF2 | a.py | 1 | r | -\nF3 | a.py | 1 | r | -\nF4 | a.py | 1 | r | -\nF5 | a.py | 1 | r | -\nF6 | a.py | 1 | r | -\nF7 | a.py | 1 | r | -\nF8 | a.py | 1 | r | -\nF9 | a.py | 1 | r | -\nF10 | a.py | 1 | r | -\nF11 | a.py | 1 | r | -\nF12 | a.py | 1 | r | -\nF13 | a.py | 1 | r | -"},
+    {"name": "a spec named in the question", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion see symphony-SPEC/1\nF1 | a.py | 1 | r | -"},
+    {"name": "text that is not ASCII", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion caf\u00e9?\nF1 | a.py | 1 | r | -"},
+    {"name": "a path that is both a file and a folder", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a | 1 | r | -\nF2 | a/b.py | 1 | r | -"},
+    {"name": "two paths that differ only in case", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -\nF2 | A.py | 1 | r | -"},
+    {"name": "another case of the header", "text": "symphony-report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | -"},
+    {"name": "a question that is too long", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nF1 | a.py | 1 | r | -"},
+    {"name": "a sixth cell", "text": "Symphony-Report/1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nQuestion x\nF1 | a.py | 1 | r | - | -"}
+  ],
+  "words": {
+    "likely_real": ["no_guard", "weak_guard", "unsafe_default", "exposed_secret"],
+    "likely_false": ["guard", "constant_input", "operator_input", "test_only", "rule_misfit"],
+    "unsure": ["needs_callers", "needs_configuration", "outside_repository", "not_enough_evidence"],
+    "controller_unsure": ["evidence_failed", "not_answered"],
+    "reach": ["anyone", "signed_in", "service", "operator", "none_found", "unknown"],
+    "impact": ["code_run", "data_read", "data_change", "sign_in", "outage", "secret", "minor", "none", "unknown"],
+    "unchecked": ["callers", "configuration", "deployment", "other_repositories", "framework"],
+    "controller_unchecked": ["everything"],
+    "role": ["source", "guard", "sink", "caller"]
+  }
+}

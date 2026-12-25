@@ -25,7 +25,7 @@ async function fixture(t,{fail,description="Owner can edit a.py\n\nAdd tests in 
  const title="Revision history",text_hash="sha256:"+sha(JSON.stringify([title,description]));
  const ticket={id:30,session:"Sesh",status:"ready",ready_revision:19,title,description,text_hash};
  let name;
- const run=dispatchOnce({store,repo,files,newFiles,readTicket:async()=>ticket,
+ const run=dispatchOnce({requireContract:false,store,repo,files,newFiles,readTicket:async()=>ticket,
   preflight:async()=>({passed:true,stage:"cleanup",category:null,cleanup:"stopped"}),
   admit:async(b,r,s)=>({...b,repo:r.name,commit:r.commit,fileScopeHash:s.fileScopeHash,subject:"user-1",
    userAuthorized:true,serviceAuthorized:true,ariadne:{status:"unavailable",reason:"user_not_entitled",sourceVerified:true}}),

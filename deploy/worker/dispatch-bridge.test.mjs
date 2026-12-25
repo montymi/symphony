@@ -55,7 +55,7 @@ function setup(t,over={}){
    writePR:async a=>{events.push("pr");return fakeWrite(a,PR)}})},
   ...over
  };
- const make=(extra={})=>createDispatcher({store,client:eng.client,seams,log:m=>logs.push(m),...extra});
+ const make=(extra={})=>createDispatcher({requireContract:false,store,client:eng.client,seams,log:m=>logs.push(m),...extra});
  return {eng,events,logs,seams,make,get store(){return store},reopen(){store.close();store=openRunStore(path);}};
 }
 const finish=async r=>(await r.done);
@@ -96,19 +96,19 @@ test("default seams refuse every run with explicit codes and leave no lock or no
  for(const [name,code] of [["admission","admission_not_configured"],["scope","scope_not_configured"],["validation","validation_not_configured"],["runtime","runtime_not_configured"]]){
   const k=setup(t);
   const seams={...k.seams};delete seams[name];
-  const d=createDispatcher({store:k.store,client:k.eng.client,seams});
+  const d=createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams});
   assert.deepEqual(await d.handle(payload),{status:"refused",code});
   assert.equal(k.eng.claims.length,0);assert.equal(k.store.getPreclaim(30,1),undefined);
   assert.equal(k.store.acquireDispatchLock({ticketId:30,revision:1,owner:"2".repeat(32)}).acquired,true);
  }
- const k=setup(t),d=createDispatcher({store:k.store,client:k.eng.client,seams:{}});
+ const k=setup(t),d=createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams:{}});
  assert.equal((await d.handle(payload)).code,"admission_not_configured");
- assert.throws(()=>createDispatcher({store:k.store,client:k.eng.client,seams:{admission:{configured:false}}}),/invalid_admission_seam/);
+ assert.throws(()=>createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams:{admission:{configured:false}}}),/invalid_admission_seam/);
 });
 
 test("lock store failure fails closed",async t=>{
  const k=setup(t);
- const d=createDispatcher({store:{...k.store,acquireDispatchLock(){throw Error("disk")}},client:k.eng.client,seams:k.seams});
+ const d=createDispatcher({requireContract:false,store:{...k.store,acquireDispatchLock(){throw Error("disk")}},client:k.eng.client,seams:k.seams});
  assert.deepEqual(await d.handle(payload),{status:"refused",code:"lock_unavailable"});
 });
 
@@ -117,7 +117,7 @@ test("overlap: a second wake-up during an in-flight run never starts another wor
  const wait=new Promise(r=>gate=r),inside=new Promise(r=>entered=r);
  const build=k.seams.runtime.build;
  const seams={...k.seams,runtime:{configured:true,build:async s=>{const rt=await build(s);return {...rt,launch:async(...a)=>{entered();await wait;return rt.launch(...a)}}}}};
- const d=createDispatcher({store:k.store,client:k.eng.client,seams});
+ const d=createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams});
  const first=await d.handle(payload);await inside;
  assert.deepEqual(await d.handle(payload),{status:"busy",code:"in_flight"});
  assert.deepEqual(await d.handle({...payload,ready_revision:2}),{status:"busy",code:"in_flight"});
@@ -238,17 +238,17 @@ test("unconfirmed submit keeps the PR receipt and never repeats the PR",async t=
 
 test("a dispatch that returns neither a PR nor not_ready is not treated as success",async t=>{
  const k=setup(t);
- const d=createDispatcher({store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({})});
+ const d=createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({})});
  assert.deepEqual(await finish(await d.handle(payload)),{outcome:"failed",code:"dispatch_unconfirmed",retained:false});
- const d2=createDispatcher({store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({status:"not_ready"})});
+ const d2=createDispatcher({requireContract:false,store:k.store,client:k.eng.client,seams:k.seams,dispatch:async()=>({status:"not_ready"})});
  assert.deepEqual(await finish(await d2.handle(payload)),{outcome:"not_ready"});
 });
 
 test("dispatchOnce only accepts a doing ticket in explicit recovery mode",async t=>{
  const k=setup(t);
  const args={store:k.store,repo,files:["a.py"],readTicket:async()=>({id:30,session:"Sesh",status:"doing",ready_revision:1,title,description,text_hash}),admit:async()=>{throw Error("no")},claimTicket:async()=>{throw Error("no")}};
- assert.deepEqual(await dispatchOnce(args),{status:"not_ready"});
- await assert.rejects(dispatchOnce({...args,recover:true}),/durable preclaim/);
+ assert.deepEqual(await dispatchOnce({requireContract:false,...args}),{status:"not_ready"});
+ await assert.rejects(dispatchOnce({requireContract:false,...args,recover:true}),/durable preclaim/);
 });
 
 // Giving a claim back (docs/contracts/claim-release.md): only when the policy lists sesh.release@1, the store proves

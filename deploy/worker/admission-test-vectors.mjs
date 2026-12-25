@@ -49,6 +49,9 @@ export function envelope(p,key=testKey("test-1"),{kid=key.kid,raw,mutateSig}={})
 // Payload whose file_scope_hash is consistent with the (possibly invalid) scope given, so only the scope rules are exercised.
 export const scoped = (files,newFiles) =>
   payload({scope:{files,newFiles},file_scope_hash:scopeHash(files,newFiles)});
+// A scope for a run that may only report (docs/contracts/report-runs.md), hashed over `hashed`, or itself when that is left out.
+export const reportScope = {files:["lib/a.ex"],newFiles:[],readMode:"repository",effect:"report"};
+export const reporting = (scope = reportScope,hashed = scope) => payload({scope,file_scope_hash:hex(JSON.stringify(hashed))});
 export const withoutKey = (p,k) => { const {[k]:_,...rest} = p; return rest; };
 
 export function generate() {
@@ -80,6 +83,11 @@ export function generate() {
     c("scope_unsorted_new_files","admission_statement_invalid",envelope(scoped(["lib/a.ex"],["lib/z.ex","lib/y.ex"]))),
     c("scope_extra_key","admission_statement_invalid",envelope(payload({scope:{files:[...BASE.files],newFiles:[...BASE.newFiles],extra:[]}}))),
     c("scope_no_files","admission_statement_invalid",envelope(scoped([],["lib/new.ex"]))),
+    c("report_is_another_scope","admission_binding_mismatch",envelope(reporting())),
+    c("report_with_new_files","admission_statement_invalid",envelope(reporting({...reportScope,newFiles:["lib/new.ex"]}))),
+    c("report_without_read_mode","admission_statement_invalid",envelope(reporting(withoutKey(reportScope,"readMode")))),
+    c("report_unknown_effect","admission_statement_invalid",envelope(reporting({...reportScope,effect:"write"}))),
+    c("report_hash_without_effect","admission_scope_invalid",envelope(reporting(reportScope,withoutKey(reportScope,"effect")))),
     c("repo_not_sesh","admission_binding_mismatch",envelope(payload({repo:"montymi/other"}))),
     c("extra_field","admission_statement_invalid",envelope(payload({extra:"x"}))),
     c("duplicate_key","admission_duplicate_key",envelope(null,k1,{raw:Buffer.from(canonicalize(payload()).replace('"issuer":"charon"','"issuer":"charon","issuer":"charon"'),"utf8")})),

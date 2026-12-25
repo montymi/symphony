@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
     "/internal/v1/sesh/ticket" => :ticket,
     "/internal/v1/sesh/claim" => :claim,
     "/internal/v1/sesh/submit" => :submit,
-    "/internal/v1/sesh/release" => :release
+    "/internal/v1/sesh/release" => :release,
+    "/internal/v1/sesh/report" => :report
   }
   @receipt_keys ~w(claim_id expires_at id nonce ready_revision service text_hash)
 
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
 
   defp read_json(conn) do
     with ["application/json"] <- get_req_header(conn, "content-type"),
-         {:ok, raw, _conn} <- read_body(conn, length: 4096, read_length: 4096),
+         {:ok, raw, _conn} <- read_body(conn, length: 8192, read_length: 8192),
          {:ok, %{} = body} <- Jason.decode(raw) do
       {:ok, body}
     else
@@ -126,6 +127,20 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
     end
   end
 
+  defp handle(:report, %{"claim" => %{"id" => id} = receipt, "report" => rows} = body, opts)
+       when is_integer(id) and id in 1..2_147_483_647 and is_binary(rows) and map_size(body) == 2 do
+    report = Keyword.get(opts, :report, &Execution.report/2)
+
+    if receipt |> Map.keys() |> Enum.sort() == @receipt_keys and service?(receipt) do
+      case report.(receipt, rows) do
+        {:ok, true} -> {200, %{"ok" => true}}
+        {:error, reason} -> failure(reason)
+      end
+    else
+      {422, %{"error" => "invalid_request", "outcome" => "refused"}}
+    end
+  end
+
   defp handle(_route, _body, _opts), do: {422, %{"error" => "invalid_request", "outcome" => "refused"}}
 
   defp ticket_reply(id, %{native_ref: ref} = issue) do
@@ -150,6 +165,7 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
   defp failure(:invalid_claim_binding), do: {409, %{"error" => "invalid_claim_binding", "outcome" => "refused"}}
   defp failure(:sesh_auth_unavailable), do: {409, %{"error" => "sesh_auth_unavailable", "outcome" => "refused"}}
   defp failure(:release_not_granted), do: {409, %{"error" => "release_not_granted", "outcome" => "refused"}}
+  defp failure(:report_not_granted), do: {409, %{"error" => "report_not_granted", "outcome" => "refused"}}
   defp failure(:policy_not_configured), do: {409, %{"error" => "policy_not_configured", "outcome" => "refused"}}
   defp failure(_), do: {502, %{"error" => "sesh_uncertain", "outcome" => "uncertain"}}
 

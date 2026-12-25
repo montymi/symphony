@@ -82,7 +82,7 @@ async function fixture(t){
   },
   preparePR:writer.prepare,verifyParent:writer.verifyParent,writePR:writer,
   verifyPR:async(p,pr)=>await writer.recover(p,{attempt:()=>false})===pr,submit:async()=>true};
- const original=await dispatchOnce(args);
+ const original=await dispatchOnce({requireContract:false,...args});
  args.requireContract=true;
  const head=git.prs[0].head.sha;
  const child=ticket(31,"Refine",["Symphony-Spec/1 "+commit+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice","Technical Preserve both values",
@@ -100,7 +100,7 @@ async function fixture(t){
 }
 test("approved child replays the exact tree, records red and green, keeps the parent receipt and submits the same PR",async t=>{
  const {args,original,git,head,claims}=await fixture(t);
- const child=await dispatchOnce(args);
+ const child=await dispatchOnce({requireContract:false,...args});
  assert.deepEqual(claims,[30,31]);
  assert.equal(original.pr,child.pr);assert.equal(git.prs.length,1);
  const store=args.store,run=store.getRun(child.run);
@@ -120,9 +120,9 @@ test("changed owner, graph, PR, ticket, scope or seed tree stops before another 
  for(const change of [{admit:async(...a)=>({...await admit(...a),subject:"other"})},
   {admit:async(...a)=>({...await admit(...a),ariadne:{status:"unavailable",sourceVerified:true,reason:"repo_not_indexed"}})},
   {readParent:async()=>({...await args.readParent(),status:"done"})},{files:["a.py","b.py"]},{readSource:async()=>"x=1 # different\n"}])
-  await assert.rejects(dispatchOnce({...args,...change}));
+  await assert.rejects(dispatchOnce({requireContract:false,...args,...change}));
  git.prs[0].head.sha=commit;
- await assert.rejects(dispatchOnce(args));
+ await assert.rejects(dispatchOnce({requireContract:false,...args}));
  assert.deepEqual(claims,[30]);
 });
 
@@ -134,7 +134,7 @@ test("the trace separates expected red from final validation and omits unapprove
    stats:{tests:11,secret:"private"},specs:["B1","B77","private"],output:"secret output",round:99,phase:"forged"});
   return validate(opts);
  };
- const child=await dispatchOnce(args);
+ const child=await dispatchOnce({requireContract:false,...args});
  const trace=args.store.traceEvents(child.run,0,100).filter(e=>e.kind.startsWith("checks."));
  const progress=trace.filter(e=>e.kind==="checks.progress"&&e.data.stage==="check").map(e=>e.data);
  assert.deepEqual(progress.map(e=>[e.round,e.phase,e.stats,e.specs]),[[1,"red",{tests:11},["B1"]],[0,"delivery",{tests:11},["B1"]]]);
@@ -158,7 +158,7 @@ async function retries(t){
  };
  const attempt=async (work,description=child.description)=>{
   const current={...ticket(child.id,child.title,description),ready_revision:++revision};
-  return dispatchOnce({...args,readTicket:async()=>current,launch:async(vm,{config,token})=>{
+  return dispatchOnce({requireContract:false,...args,readTicket:async()=>current,launch:async(vm,{config,token})=>{
    const {run,repo,commit}=config,{store}=args;
    const op=(kind,extra)=>store.proposalOperation(token,{kind,runId:run,repo,commit,...extra});
    const seed=op("proposal.resume"),state=structuredClone(seed.state);
@@ -565,7 +565,7 @@ test("a child signed on a newer main replays the parent's files, delivers a two-
  args.readTicket=async()=>ticket(31,"Refine",["Symphony-Spec/1 "+NEXT+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice",
   "Technical Preserve both values","B1 | a.py | test_a.py | Given two edits When one changes Then show a choice"].join("\n"));
  args.requireContract=true;
- const child=await dispatchOnce(args);
+ const child=await dispatchOnce({requireContract:false,...args});
  const store=args.store,intent=store.getDeliveryIntent(child.run);
  assert.equal(child.pr,original.pr);assert.equal(git.prs.length,1);
  assert.deepEqual(intent.commit.parents,[head,NEXT]);
@@ -587,7 +587,7 @@ test("a child on a newer main is refused before any worker when the files it may
  args.readTicket=async()=>ticket(31,"Refine",["Symphony-Spec/1 "+NEXT+" "+original.run+" 7 "+head,"PRD Safe edits","Design Display a choice",
   "Technical Preserve both values","B1 | a.py | test_a.py | Given two edits When one changes Then show a choice"].join("\n"));
  args.requireContract=true;
- await assert.rejects(dispatchOnce(args),e=>e.code==="delivery_base_changed");
+ await assert.rejects(dispatchOnce({requireContract:false,...args}),e=>e.code==="delivery_base_changed");
  assert.deepEqual(claims,[30],"no claim was taken for the refused refinement");
  assert.equal(git.prs[0].head.sha,head,"the draft is untouched");
 });
