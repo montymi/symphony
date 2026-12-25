@@ -71,7 +71,8 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
                )
 
       assert bandit[:port] == 39_002
-      assert bandit[:plug] == {Plug, [secret: @secret, fetch_ticket: :t, claim: :c, submit: :s, release: :r, report: :p]}
+      calls = [fetch_ticket: :t, claim: :c, submit: :s, release: :r, report: :p]
+      assert bandit[:plug] == {Plug, [secret: @secret] ++ calls}
       assert poller[:url] == "http://127.0.0.1:39001"
       assert Keyword.take(poller, [:fetch, :notify, :interval]) == [fetch: :f, notify: :n, interval: 5]
     end

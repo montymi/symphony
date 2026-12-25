@@ -143,7 +143,7 @@ defmodule SymphonyElixir.Sesh.Execution do
             {:error, :sesh_transport_uncertain}
 
           {:ok, %{status: status, body: body}} ->
-            if refusal?(status, body), do: {:error, {:sesh_refused, status}}, else: {:error, :sesh_transport_uncertain}
+            {:error, failure(status, body)}
 
           _ ->
             {:error, :sesh_transport_uncertain}
@@ -156,8 +156,13 @@ defmodule SymphonyElixir.Sesh.Execution do
     _ -> {:error, :sesh_transport_uncertain}
   end
 
-  # Only an answer that says no. A gateway error, a timeout, "too many" or "the first call with this key is still running"
-  # all leave open whether Sesh wrote, and must never be taken as proof that it did not.
+  defp failure(status, body) do
+    if refusal?(status, body), do: {:sesh_refused, status}, else: :sesh_transport_uncertain
+  end
+
+  # Only an answer that says no. A gateway error, a timeout, "too many" or "the first call with
+  # this key is still running" all leave open whether Sesh wrote, and must never be taken as proof
+  # that it did not.
   defp refusal?(status, _body) when status in [408, 425, 429] or status not in 400..499, do: false
   defp refusal?(409, body), do: not String.contains?(inspect(body), "idempotency_in_progress")
   defp refusal?(_status, _body), do: true
