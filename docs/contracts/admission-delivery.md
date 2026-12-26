@@ -1,6 +1,6 @@
 # Admission statement delivery (Hades to Symphony)
 
-Status: implemented on both sides. Hades (`auth-mcp/src/admission_deliver.rs` in montymi/charon)
+Status: implemented on both sides. Hades (`auth-mcp/src/admission_deliver.rs` in montymi/hades)
 POSTs the exact signed envelope; Symphony's controller (`deploy/worker/admission-intake.mjs`)
 verifies and stores it. The statement format is `docs/contracts/admission-statement.md`; nothing here
 changes it. Hades and Symphony are separate Railway services with no shared volume, so this replaces
