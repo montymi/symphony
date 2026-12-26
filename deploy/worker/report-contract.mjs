@@ -14,6 +14,8 @@ export const WORDS=Object.freeze({
  impact:Object.freeze(["code_run","data_read","data_change","sign_in","outage","secret","minor","none","unknown"]),
  unchecked:Object.freeze(["callers","configuration","deployment","other_repositories","framework"]),
  role:Object.freeze(["source","guard","sink","caller"])});
+// A basis that names a kind of line stands only on a cite of that kind.
+export const BASIS_ROLE=Object.freeze({guard:"guard",weak_guard:"guard",constant_input:"source",operator_input:"source"});
 // Said only by the controller, about a row whose evidence failed or that nobody answered.
 export const CONTROLLER_BASIS=Object.freeze(["evidence_failed","not_answered"]);
 const HEADER=/^Symphony-Report\/1 ([0-9a-f]{40})$/,QUESTION=/^Question ([!-~][ -~]{0,398})$/;
@@ -78,7 +80,10 @@ export function judge(verdicts,request,{served,sources}){
   if(!cites.every(c=>exact(c,"line,path,quote,role")&&WORDS.role.includes(c.role)&&typeof c.path==="string"&&CITED_PATH.test(c.path)&&
      isDiscoveryPath(c.path)&&holds(c.path,c.line,c.quote)))return;
   if(verdict!=="unsure"&&!holds(row.path,row.line,v.quote))return;
-  if(verdict==="likely_false"&&!cites.some(c=>c.path!==row.path||c.line!==row.line))return;
+  // The finding's own line is the quote, never evidence about itself.
+  if(cites.some(c=>c.path===row.path&&c.line===row.line))return;
+  if(verdict==="likely_false"&&!cites.length)return;
+  if(Object.hasOwn(BASIS_ROLE,basis)&&!cites.some(c=>c.role===BASIS_ROLE[basis]))return;
   return {id:row.id,verdict,basis,reach,impact,unchecked:[...unchecked],cites:cites.map(({role,path,line})=>({role,path,line}))};
  };
  const out=request.rows.map(row=>given.has(row.id)?check(row,given.get(row.id))??doubted(row.id,"evidence_failed"):doubted(row.id,"not_answered"));

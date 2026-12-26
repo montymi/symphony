@@ -79,7 +79,9 @@ That finding is `unsure needs_callers`.
 The controller treats all of it as hostile and checks, with its own reads at the pinned commit:
 
 - each quote is the trimmed text of that line, and each cited file was served to this run by the broker;
-- `likely_false` cites at least one line that is not the flagged one;
+- no cite names the flagged line itself, which is already the quote, and `likely_false` has at least one cite;
+- a basis that names a kind of line has a cite of that kind: `guard` and `weak_guard` a `guard`, `constant_input` and
+  `operator_input` a `source`;
 - `duplicate` names another asked id whose own verdict stands and is not `duplicate`.
 
 A row that fails becomes `unsure evidence_failed`; one that was not answered becomes `unsure not_answered`. Rows are never
@@ -157,6 +159,12 @@ of the rest. Counting correct answers would hide this: most findings are false, 
 - A hostile repository can steer the model to a wrong verdict. The checks catch missing and invented evidence, not bad reasoning.
 - A compromised worker can send any readable file to the configured model provider, as in any run.
 - Verdict words, line numbers and file names could carry a few dozen bytes out per report.
+
+## What the first trial changed
+
+One `unsure` row cited the flagged line itself as a `guard`. A cite of the flagged line is now refused, and a basis that
+names a guard or a source needs a cite with that role. The word lists and the report's shape are unchanged, so Sesh and
+Hades need no change.
 
 ## What the reviews changed
 

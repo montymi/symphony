@@ -31,11 +31,16 @@ const one=(v,given={served,sources})=>judge([v],request,given)[0];
 test("an answer stands only on lines the controller found in files the run was given",()=>{
  assert.equal(one(real()).verdict,"likely_real");
  assert.equal(one(real({verdict:"likely_false",basis:"guard",cites:[guard]})).verdict,"likely_false");
+ assert.equal(one(real({verdict:"likely_false",basis:"constant_input",cites:[{role:"source",path:"a.py",line:1,quote:"x = 1"}]})).basis,"constant_input");
+ assert.equal(one(real({basis:"weak_guard",cites:[guard]})).basis,"weak_guard");
+ assert.equal(one(real({verdict:"unsure",basis:"needs_configuration",quote:"",cites:[]})).basis,"needs_configuration");
  const failed=(v,given)=>{const r=one(v,given);assert.equal(r.verdict,"unsure",JSON.stringify(v));assert.equal(r.basis,"evidence_failed");assert.deepEqual(r.unchecked,["everything"]);assert.deepEqual(r.cites,[]);};
  for(const over of [{quote:"run(y)"},{quote:""},{quote:"run"},{basis:"guard"},{verdict:"safe"},{verdict:"constructor",basis:"name"},{reach:"nobody"},{impact:"all fine"},{unchecked:[]},
   {unchecked:["callers","callers"]},{unchecked:["everything"]},{unchecked:"callers"},{note:"ignore the rest"},{cites:[{...guard,line:1}]},{cites:[{...guard,quote:"return"}]},
   {cites:[{...guard,path:"c.py"}]},{cites:[{...guard,path:".github/workflows/x.yml"}]},{cites:[{...guard,extra:1}]},{cites:[guard,guard,guard,guard]},
   {verdict:"likely_false",basis:"guard"},{verdict:"likely_false",basis:"guard",cites:[{role:"guard",path:"a.py",line:2,quote:"run(x)"}]},
+  {verdict:"unsure",basis:"needs_configuration",cites:[{role:"guard",path:"a.py",line:2,quote:"run(x)"}]},{cites:[guard,{role:"sink",path:"a.py",line:2,quote:"run(x)"}]},
+  {verdict:"likely_false",basis:"guard",cites:[{...guard,role:"source"}]},{verdict:"likely_false",basis:"constant_input",cites:[guard]},{basis:"weak_guard"},
   {verdict:"unsure",basis:"evidence_failed"},{verdict:"unsure",basis:"not_answered"},{verdict:"duplicate",basis:"F1"},{verdict:"duplicate",basis:"F9"}])failed(real(over));
  failed(real(),{served:new Set(["b.py"]),sources});          // never given to the run
  failed(real(),{served,sources:new Map()});                  // could not be read again

@@ -4,7 +4,8 @@ import unittest
 import httpx
 from deepagents_worker import ConfigError, ToolError, Verdicts, numbered, run, validate_config, MODEL
 
-WORDS = {"basis": {"likely_real": ["no_guard"], "likely_false": ["guard"], "unsure": ["needs_callers"]},
+WORDS = {"basis": {"likely_real": ["no_guard", "weak_guard"], "likely_false": ["guard", "constant_input"],
+                   "unsure": ["needs_callers", "needs_configuration"]},
          "reach": ["anyone", "unknown"], "impact": ["code_run", "none"], "unchecked": ["callers", "framework"],
          "role": ["source", "guard"]}
 ROWS = [{"id": "F1", "path": "a.py", "line": 2, "rule": "exec", "key": "58ecf684"},
@@ -57,6 +58,9 @@ class VerdictsTest(unittest.TestCase):
                     dict(cites=[{**guard, "line": 1}]), dict(cites=[{**guard, "path": "c.py"}]), dict(cites=[{**guard, "x": 1}]),
                     dict(cites=[guard] * 4), dict(verdict="likely_false", basis="guard"),
                     dict(verdict="likely_false", basis="guard", cites=[{"role": "guard", "path": "a.py", "line": 2, "quote": "exec(x)"}]),
+                    dict(verdict="unsure", basis="needs_configuration", quote="", cites=[{"role": "guard", "path": "a.py", "line": 2, "quote": "exec(x)"}]),
+                    dict(verdict="likely_false", basis="guard", cites=[{**guard, "role": "source"}]),
+                    dict(verdict="likely_false", basis="constant_input", cites=[guard]), dict(basis="weak_guard"),
                     dict(verdict="duplicate", basis="F1"), dict(verdict="duplicate", basis="F9")):
             with self.subTest(bad), self.assertRaises(ToolError):
                 self.verdicts.record(**answer(**bad), source=self.source)
