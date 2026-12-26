@@ -365,6 +365,10 @@ def numbered(text):
     return "\n".join("%d| %s" % (number, line) for number, line in enumerate(text.split("\n"), 1))
 
 
+# A basis that names a kind of line stands only on a cite of that kind (report-contract.mjs BASIS_ROLE).
+BASIS_ROLE = {"guard": "guard", "weak_guard": "guard", "constant_input": "source", "operator_input": "source"}
+
+
 class Verdicts:
     """What the agent has answered so far, one answer a finding. Pure bookkeeping, tested without a model. The checks are the
     controller's own, made here first so that the agent can correct itself; passing them here proves nothing to the controller."""
@@ -415,9 +419,15 @@ class Verdicts:
             kept.append(dict(cite))
         if verdict != "unsure":
             self._quote("quote", row["path"], row["line"], quote, source)
-        if verdict == "likely_false" and not any((c["path"], c["line"]) != (row["path"], row["line"]) for c in kept):
+        if any((c["path"], c["line"]) == (row["path"], row["line"]) for c in kept):
+            raise ToolError("a cite names another line than the finding's own, which is already the quote; "
+                            "if no other line bears on it, give no cite")
+        if verdict == "likely_false" and not kept:
             raise ToolError("likely_false needs a cite of the line that makes it so, other than the finding's own line; "
                             "without one the answer is unsure")
+        needed = BASIS_ROLE.get(basis)
+        if needed and not any(c["role"] == needed for c in kept):
+            raise ToolError("basis %s needs a cite with role %s: the line that is the %s" % (basis, needed, needed))
         self.given[id] = {"id": id, "verdict": verdict, "basis": basis, "reach": reach, "impact": impact,
                           "unchecked": list(unchecked), "quote": quote if isinstance(quote, str) else "", "cites": kept}
         left = [i for i in self.rows if i not in self.given]
@@ -441,6 +451,10 @@ def report_prompt(words):
             "duplicate: the same line and the same cause as another finding, with that finding's id as the basis. "
             "quote is the whole text of the finding's own line, and each cite quotes the whole text of the line it names, copied from "
             "read_source without the line number. A quote that differs is refused. "
+            "A cite's role says what that line does: guard is code that checks or refuses, source is where the value comes from, sink "
+            "is where it is used, caller is code that calls this. Never cite the finding's own line. A setting that is absent is not a "
+            "guard: for unsure, cite a line that shows what is missing or what you could not read, or give no cite. "
+            "Basis guard or weak_guard needs a guard cite; constant_input or operator_input needs a source cite. "
             "Words you may use. "
             + " ".join("%s basis: %s." % (verdict, ", ".join(basis)) for verdict, basis in words["basis"].items())
             + " " + " ".join("%s: %s." % (name, ", ".join(words[name])) for name in REPORT_LISTS)
