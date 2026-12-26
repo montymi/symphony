@@ -91,7 +91,7 @@ export function createAdmissionAdapter({keys,ownerSubject,fetchStatement,store,n
     let ariadne;
     if (a.decision === "entitled") {
       ariadne = {status:"available",serviceAuthorized:true,userRepoVisible:true,snapshot:a.snapshot,asOf:a.as_of,
-        queries:[...a.queries],sourceVerified:a.source_verified,context:a.context};
+        queries:[...a.queries],...(a.worker_queries?{workerQueries:[...a.worker_queries]}:{}),sourceVerified:a.source_verified,context:a.context};
     } else if (REASON[a.decision]) {
       // Only an explicit negative with scoped source verification may fall back to source inspection.
       if (a.source_verified !== true) fail("admission_ariadne_source_unverified");

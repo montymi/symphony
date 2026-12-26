@@ -77,7 +77,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  }else{
  let streaming=false;
  let result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async(vm)=>{
-   const contextVerbs=contextTools(architecture,repo.name);
+   const contextVerbs=contextTools(architecture,repo.name,readMode,repo.commit);
    const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length+newFiles.length),contextVerbs,files,...(readMode===undefined?{}:{readMode})});
    try{
      store.grantSpend(plan.name,spend);

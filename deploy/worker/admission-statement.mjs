@@ -1,3 +1,4 @@
+import {validWorkerQueries} from "./ariadne-reads.mjs";
 // Pure, side-effect-free verification of a Charon admission statement
 // (symphony.admission/1). Contract: docs/contracts/admission-statement.md.
 // This module can only VERIFY. It holds no private key and never signs.
@@ -185,7 +186,12 @@ export function validateStatement(s) {
   const a = s.ariadne;
   if (!a || typeof a.decision !== "string" || !DECISIONS.includes(a.decision)) bad();
   if (a.decision === "entitled") {
-    if (!keysOf(a,["decision","source_verified","snapshot","as_of","queries","context"]) || typeof a.source_verified !== "boolean" ||
+    const names=["decision","source_verified","snapshot","as_of","queries","context"];
+    if (Object.hasOwn(a,"worker_queries")) {
+      if (!validWorkerQueries(a.worker_queries,s.scope.readMode,a.source_verified,a.as_of,s.base_commit)) bad();
+      names.push("worker_queries");
+    }
+    if (!keysOf(a,names) || typeof a.source_verified !== "boolean" ||
         typeof a.snapshot !== "string" || !a.snapshot || a.snapshot.length > 128 || !SHA.test(a.as_of) || !same(a.queries,REQUIRED_QUERIES) ||
         typeof a.context !== "string" || !a.context || Buffer.byteLength(a.context) > 12000) bad();
   } else if (!keysOf(a,["decision","source_verified"]) || typeof a.source_verified !== "boolean") bad();

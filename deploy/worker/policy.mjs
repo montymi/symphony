@@ -9,7 +9,7 @@
 // {
 //   "version": 1,
 //   "service":  {"id","issuer","styx_subject","grants":["<verb>@<n>", ...],    who signs for whom; grants are one app's verbs
-//                "read_only_grants"?:[...], "context_grants"?:[...]},         the same app's read-only subset; another app's read-only verbs
+//                "read_only_grants"?:[...], "context_grants"?:[...], "worker_context_grants"?:[...]},         the same app's read-only subset; another app's read-only verbs
 //   "connect":  {"origin":"https://...","issuer":"https://..."},                where capabilities are invoked; who issues tokens
 //   "broker":   {"origin":"https://..."},                                        where workers reach the broker
 //   "inference": {"base_url":"https://...", "model":"<id>"}?,                    optional: the one model endpoint the broker may call
@@ -19,6 +19,7 @@
 // }
 // A check is an opaque argument vector run without a shell. Its authority is the operator's: it never comes
 // from a ticket, a worker, a proposal or a file in the repository, so any language's tools fit.
+import {extraCapabilities} from "./ariadne-reads.mjs";
 import {createHash} from "node:crypto";
 import {readFileSync,lstatSync} from "node:fs";
 import {isAbsolute} from "node:path";
@@ -51,7 +52,7 @@ function parseChecks(list){
 export function parsePolicy(doc,rawText){
  if(!own(doc,["version","service","connect","broker","inference","branches","repos","profiles"])||doc.version!==POLICY_VERSION)throw invalid();
  const sv=doc.service;
- if(!own(sv,["id","issuer","styx_subject","grants","read_only_grants","context_grants"])||!NAME.test(sv.id??"")||!NAME.test(sv.issuer??"")||!SUBJECT.test(sv.styx_subject??""))throw invalid();
+ if(!own(sv,["id","issuer","styx_subject","grants","read_only_grants","context_grants","worker_context_grants"])||!NAME.test(sv.id??"")||!NAME.test(sv.issuer??"")||!SUBJECT.test(sv.styx_subject??""))throw invalid();
  const grantList=(list,required)=>{
   if(list===undefined&&!required)return Object.freeze([]);
   if(!Array.isArray(list)||list.length<1||list.length>16||new Set(list).size!==list.length||!list.every(g=>typeof g==="string"&&GRANT.test(g)))throw invalid();
@@ -59,6 +60,8 @@ export function parsePolicy(doc,rawText){
  };
  const appOf=g=>g.slice(0,g.indexOf("."));   // "<app>.<verb>@<n>"
  const grants=grantList(sv.grants,true),readOnly=grantList(sv.read_only_grants,false),context=grantList(sv.context_grants,false);
+ const worker=grantList(sv.worker_context_grants,false);
+ if(!worker.every(g=>extraCapabilities.includes(g)&&context.includes(g)))throw invalid();
  // One app's verbs, its read-only subset, and (optionally) another app's read-only verbs.
  const app=appOf(grants[0]);
  if(!grants.every(g=>g.includes(".")&&appOf(g)===app)||!readOnly.every(g=>grants.includes(g)))throw invalid();
@@ -88,7 +91,7 @@ export function parsePolicy(doc,rawText){
  }
  const digest=createHash("sha256").update(rawText??JSON.stringify(doc)).digest("hex"); // the raw bytes when loaded, so Node and Elixir report the same digest
  return Object.freeze({version:POLICY_VERSION,digest,
-  service:Object.freeze({id:sv.id,issuer:sv.issuer,styxSubject:sv.styx_subject,grants,readOnlyGrants:readOnly,contextGrants:context,app}),
+  service:Object.freeze({id:sv.id,issuer:sv.issuer,styxSubject:sv.styx_subject,grants,readOnlyGrants:readOnly,contextGrants:context,workerContextGrants:worker,app}),
   connect:Object.freeze({origin:doc.connect.origin,issuer:doc.connect.issuer}),
   brokerOrigin:doc.broker.origin,
   branchPrefix:doc.branches.prefix,

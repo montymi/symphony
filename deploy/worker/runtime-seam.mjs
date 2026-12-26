@@ -74,7 +74,7 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>REPORT_ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
         config.readMode!==DISCOVERY_MODE||!Array.isArray(config.report?.rows)||!Array.isArray(config.files)||[...config.files].sort().join("\n")!==[...scope.files].sort().join("\n")||
         config.report.rows.some(r=>!scope.files.includes(r?.path))||
-        (verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||new Set(verbs).size!==verbs.length||!verbs.every(allowedContext)||typeof config.architecture!=="string"||!config.architecture)))
+        (verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||new Set(verbs).size!==verbs.length||!verbs.every(v=>allowedContext(v,config.readMode))||typeof config.architecture!=="string"||!config.architecture)))
       throw Error("launch outside admitted scope");
      return worker.launch(vm,{config,token});
     },
@@ -107,8 +107,8 @@ export function createRuntimeSeam({env,loadSandbox:load=loadSandbox,fetcher}){
     launch:async(vm,{config,token}={})=>{
      // Only advertise the controller's read tools. The broker still checks the actual run grant.
      const verbs=config?.contextVerbs;
-     if(verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||verbs.length>4||new Set(verbs).size!==verbs.length||
-        !verbs.every(allowedContext)||typeof config.architecture!=="string"||!config.architecture))throw Error("launch outside admitted scope");
+     if(verbs!==undefined&&(!Array.isArray(verbs)||!verbs.length||new Set(verbs).size!==verbs.length||
+        !verbs.every(v=>allowedContext(v,config.readMode))||typeof config.architecture!=="string"||!config.architecture))throw Error("launch outside admitted scope");
      if(!config||typeof config!=="object"||!Object.keys(config).every(k=>ENVELOPE.has(k))||config.repo!==scope.repo.name||config.commit!==scope.repo.commit||
         (config.proposalJournal!==undefined&&config.proposalJournal!==true)||(config.repairRounds!==undefined&&!(Number.isSafeInteger(config.repairRounds)&&config.repairRounds>=1&&config.repairRounds<=5))||config.readMode!==scope.readMode||!sameList(config.files,scope.files)||!sameList(config.newFiles??[],scope.newFiles))throw Error("launch outside admitted scope");
      return worker.launch(vm,{config,token});

@@ -5,7 +5,8 @@ This directory contains the current Elixir/OTP implementation of Symphony, based
 
 The private Sesh bridge also handles [read-only Ariadne requests](../docs/contracts/agent-context-tools.md)
 from the trusted controller. It uses the existing bridge secret, operator policy and service
-identity. Run `mix test test/sesh_bridge_test.exs` for the isolated bridge checks.
+identity. Repository-wide worker reads also require the worker grant and an exact single-repository snapshot.
+Run `mix test test/sesh_bridge_test.exs test/sesh_ariadne_test.exs test/sesh_policy_test.exs` for bridge checks.
 
 > [!WARNING]
 > Symphony Elixir is prototype software intended for evaluation only and is presented as-is.

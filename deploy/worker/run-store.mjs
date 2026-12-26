@@ -320,7 +320,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     db.prepare("UPDATE broker_grants SET remaining_units=remaining_units-?,remaining_reads=remaining_reads-?,remaining_calls=remaining_calls-? WHERE run_name=?")
       .run(units,reads,calls,run.name);
     return Object.freeze({runId:run.name,requestId:request.requestId,kind:request.kind,reservedUnits:units,
-      ...(request.kind==="context.read"?{repo:run.repo,commit:run.commit_sha,name:request.name,verb:request.verb}:
+      ...(request.kind==="context.read"?{repo:run.repo,commit:run.commit_sha,name:request.name,verb:request.verb,readMode}:
         reads?{repo:run.repo,commit:run.commit_sha,path:request.path,...(readMode===undefined?{}:{readMode})}:{model:request.model,...(chat?{chat}:{input:request.input}),maxOutputTokens:request.maxOutputTokens})});
   };
   const callRow=(run,id)=>db.prepare("SELECT * FROM model_calls WHERE run_name=? AND request_id=?").get(run,id);
@@ -735,7 +735,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         db.prepare("INSERT INTO broker_grants VALUES(?,?,?,?,?,?,?,0)")
           .run(name,digest,JSON.stringify(limits.models),limits.maxOutputTokens,limits.totalUnits,limits.reads,limits.calls);
         for(const verb of limits.contextVerbs??[]){
-          if(!allowedContext(verb))throw Error("invalid context grant");
+          if(!allowedContext(verb,limits.readMode))throw Error("invalid context grant");
           db.prepare("INSERT INTO broker_context VALUES(?,?)").run(name,verb);
         }
         if(limits.files)for(const path of limits.files)db.prepare("INSERT INTO broker_file_scope VALUES(?,?)").run(name,path);
