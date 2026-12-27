@@ -120,7 +120,7 @@ export function brokerHandler({store,readFile,readContext,infer,ui}){
         return send(res,200,completion);
       }
       // What a report may cite is what this run was really given. Not best effort: an unrecorded read is not answered.
-      if(effect==="report"&&op.kind==="repo.read")store.recordServed(run,op.path);
+      if(effect==="report"&&op.kind==="repo.read")store.recordServed(run,op.path,auth.slice(7));
       tracer.read(run,request.path,Buffer.byteLength(result));
       return send(res,200,{result});
     }catch{

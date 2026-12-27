@@ -91,6 +91,58 @@ export function judge(verdicts,request,{served,sources}){
  return out.map(r=>r.verdict==="duplicate"&&!stands.has(r.basis)?doubted(r.id,"evidence_failed"):r);
 }
 
+// Report/1 has no authenticated scanner severity. Until it does, any decisive verdict may
+// be High. Recheck all of them (including duplicates); already-unsure rows cannot be strengthened.
+// Selection happens in the controller after quote validation, not on a model-supplied severity.
+export function verificationRows(request,first){
+ const decisive=new Set(first.filter(r=>r.verdict!=="unsure").map(r=>r.id));
+ return request.rows.filter(r=>decisive.has(r.id));
+}
+
+// Compare independent, separately judged rows. Agreement must include the reason, exposure and
+// impact, not just the label. A checked caller is mandatory for a decisive second answer.
+// No caller found is not proof of absence; do not promote or silently retain a first-pass verdict.
+export function reconcileVerification(first,selected,second){
+ const ids=new Set(selected.map(r=>r.id)),byId=new Map(second.map(r=>[r.id,r]));
+ const counts={requested:ids.size,confirmed:0,disagreed:0,missing:0,noCaller:0};
+ const result=first.map(r=>{
+  if(!ids.has(r.id))return r;
+  const v=byId.get(r.id);
+  if(!v||CONTROLLER_BASIS.includes(v.basis)){
+   counts.missing++;
+   return doubted(r.id,v?.basis==="evidence_failed"?"evidence_failed":"not_answered");
+  }
+  if(!v.cites.some(c=>c.role==="caller")||v.unchecked.includes("callers")||["none_found","unknown"].includes(v.reach)){
+   counts.noCaller++;
+   return {...doubted(r.id,"needs_callers"),unchecked:["callers"]};
+  }
+  if(["verdict","basis","reach","impact"].some(k=>r[k]!==v[k])){
+   counts.disagreed++;
+   return {...doubted(r.id,"not_enough_evidence"),unchecked:[...WORDS.unchecked]};
+  }
+  // Prefer independent evidence and keep any uncertainty not resolved by checking the caller.
+  // Sesh limits each row to 290 characters: put the shortest caller first, and do
+  // not publish a decisive verdict if even that caller would be truncated away.
+  const confirmed={...v,cites:[...v.cites].sort((a,b)=>Number(b.role==="caller")-Number(a.role==="caller")||
+    (a.role==="caller"&&b.role==="caller"?(a.path+":"+a.line).length-(b.path+":"+b.line).length:0)),
+   unchecked:[...new Set([...r.unchecked.filter(w=>w!=="callers"),...v.unchecked])]};
+  if(!reportText([confirmed]).includes(" caller@")){
+   counts.noCaller++;
+   return {...doubted(r.id,"not_enough_evidence"),unchecked:[...WORDS.unchecked]};
+  }
+  counts.confirmed++;
+  return confirmed;
+ });
+ // A duplicate cannot stand if its target lost its independent verdict. Do not count it as confirmed.
+ const stands=new Set(result.filter(r=>r.verdict!=="duplicate"&&r.verdict!=="unsure").map(r=>r.id));
+ const rows=result.map(r=>{
+  if(r.verdict!=="duplicate"||stands.has(r.basis))return r;
+  counts.confirmed--;counts.disagreed++;
+  return {...doubted(r.id,"not_enough_evidence"),unchecked:[...WORDS.unchecked]};
+ });
+ return {rows,counts};
+}
+
 // The rows as Sesh takes them. A citation that does not fit is counted, not cut.
 export function reportText(rows){
  return rows.map(r=>{

@@ -775,7 +775,7 @@ class ContextLoopTest(unittest.TestCase):
 
         result = run(cfg, token, transport=httpx.MockTransport(broker))
         self.assertEqual(calls, ["coverage"])
-        self.assertEqual(set(result), {"run", "repo", "commit", "verdicts"})
+        self.assertEqual(set(result), {"run", "repo", "commit", "verdicts", "refusals"})
 
 
 if __name__ == "__main__":
