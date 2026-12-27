@@ -855,7 +855,7 @@ def run(config, token, *, transport=None, verify=True):
             data = {"changed": changed, "created": proposal.created, "red": red_recorded}
             return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).digest()
 
-        guard = Guard(progress=progress_key, limit=config["report"]["refusalBudget"] if verification else MAX_REFUSALS)
+        guard = Guard(progress=progress_key, limit=config["report"]["refusalBudget"]) if verification else Guard(progress=progress_key)
 
         @wrap_tool_call
         def account_invocation_refusals(request, handler):
