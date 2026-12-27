@@ -507,8 +507,8 @@ def report_prompt(words):
             "Think briefly. Stop when every finding is answered; nothing you write outside record_verdict is read by anyone.")
 
 # How many refused tool calls one run tolerates. A refusal is answered to the model so it can correct itself (an
-# ambiguous `old` text, a file it has not read). What ends a run is a loop: the same kind of refusal again and again
-# with nothing in between that worked. Different mistakes, or the same one after something succeeded, are not a loop.
+# ambiguous `old` text, a file it has not read). What ends a run is a loop: one kind of refusal in consecutive model
+# replies, regardless of what else is in those replies. A reply without that kind breaks its streak.
 # MAX_REFUSALS is only a backstop for a run that fails in many different ways.
 MAX_SAME_REFUSALS = 6
 MAX_REFUSALS = 100
@@ -531,14 +531,15 @@ class Guard:
         self.last = None
         self.lock = threading.RLock()
         self.phase_refused = False
-        self.replies = 0
-        self.counted = set()
+        self.previous = {}
+        self.current = None
 
     def begin_reply(self):
         with self.lock:
-            self.phase_refused = False
-            self.replies += 1
-            self.counted = set()
+            # The previous reply's tools have completed; only its refusal kinds can continue a streak.
+            self.previous = self.current or {}
+            self.current = {}
+            self.streak = 0
 
     def call(self, action, done=None):
         # The framework can execute parallel tool calls. Serialize mutations and
@@ -552,22 +553,25 @@ class Guard:
         except ToolError as error:
             self.refused += 1
             kind = refusal_kind(error)
-            # The model cannot act on a phase refusal until the next reply.
-            # Refuse each edit and charge the absolute cap, but count a batch
-            # against the repeat limit only once for that locked phase.
-            phase = isinstance(error, PhaseError)
-            # Nor can it act on any refusal until then: nine verdicts sent in one
-            # reply and refused for one reason are one mistake, not nine.
-            again = self.replies > 0 and kind in self.counted
-            if not (again or (phase and self.phase_refused and kind == self.last)):
-                self.streak = self.streak + 1 if kind == self.last else 1
-            self.counted.add(kind)
-            self.phase_refused = phase
-            self.last = kind
+            if self.current is not None:
+                # The model cannot react to any tool result until its next reply. Count each kind
+                # once per reply; neither a different refusal nor a successful sibling hides it.
+                if kind not in self.current:
+                    self.current[kind] = self.previous.get(kind, 0) + 1
+                    self.streak = max(self.streak, self.current[kind])
+            else:
+                # Preserve call-by-call behavior for callers without explicit reply boundaries,
+                # including the locked-phase batch allowance.
+                phase = isinstance(error, PhaseError)
+                if not (phase and self.phase_refused and kind == self.last):
+                    self.streak = self.streak + 1 if kind == self.last else 1
+                self.phase_refused = phase
+                self.last = kind
             if self.streak > self.same or self.refused > self.limit:
                 raise ToolError("too many refused tool calls") from error
             return "Refused: " + str(error)
-        self.streak, self.last, self.phase_refused = 0, None, False
+        if self.current is None:
+            self.streak, self.last, self.phase_refused = 0, None, False
         return value if done is None else done
 
 

@@ -174,6 +174,22 @@ class AgentLoopTest(unittest.TestCase):
         self.assertIn("answer = 4\n", seen["replies"])
         self.assertFalse(any(r.startswith("Refused:") for r in seen["replies"]))
 
+    def test_mixed_refusals_and_a_success_repeated_in_model_replies_stop_the_loop(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError, exit_code, EXIT
+
+        # Real tool handlers and PatientChat reply boundaries; the broker is entirely scripted.
+        missing = ("propose_edit", {"path": "a.py", "old": "absent", "new": "2"})
+        outside = ("read_source", {"path": "outside.py"})
+        read = ("read_source", {"path": "a.py"})
+        batch = [missing, read, outside, missing]
+        cfg, token, broker, seen = self._scripted([batch] * (MAX_SAME_REFUSALS + 1))
+        with self.assertRaisesRegex(ToolError, "too many refused tool calls") as caught:
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(exit_code(caught.exception), EXIT["tool"])
+        self.assertEqual(seen["infer"], MAX_SAME_REFUSALS + 1)
+        self.assertTrue(any("old text not found" in r for r in seen["replies"]))
+        self.assertTrue(any("file outside scope" in r for r in seen["replies"]))
+
     def test_the_common_edit_argument_names_are_accepted(self):
         cfg, token, broker, seen = self._scripted(
             [("propose_edit", {"path": "a.py", "old_string": "answer = 1", "new_string": "answer = 2"})])
