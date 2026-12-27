@@ -23,11 +23,73 @@ def receipt(now, n, status, outcome):
 
 
 class QaViewTest(unittest.TestCase):
-    def open(self, browser, theme):
+    def test_each_proven_row_is_a_met_requirement_and_a_refused_read_says_why(self):
+        # Shaped like a real run: six rows, a test corrected after RED, and a token that may not read pull requests.
+        now = int(time.time() * 1000) - 600000
+
+        def of(n, status, base, candidate):
+            r = receipt(now, n, status, "passed")
+            r["checks"] = [{"name": "unit", "on": "base", "outcome": base, "durationMs": 1},
+                           {"name": "unit", "on": "candidate", "outcome": candidate, "durationMs": 1}]
+            return r
+
+        final = of(9, "passed", "passed", "passed")
+        contract = {"spec": "a" * 64, "graph": "b" * 64, "red": "3" * 64, "tests": "d" * 64, "green": final["id"],
+                    "base": "f" * 40, "round": 3, "corrections": 1,
+                    "cases": [{"id": f"B{n}", "source": 0, "test": 1, "check": "unit", "failed": True} for n in range(1, 7)]}
+        quality = {"status": "unavailable", "reason": "github_refused", "matrix": {
+            "repo": "example/shop", "textHash": "sha256:" + "f" * 64, "truncated": False, "hasCandidate": True,
+            "contract": contract,
+            "criteria": [{"id": i, "topics": [], "refs": []} for i in ["T", *(f"L{n}" for n in range(1, 11))]],
+            "files": [{"path": "shop/refund.py", "test": False, "added": False, "blob": "1" * 40},
+                      {"path": "tests/test_refund.py", "test": True, "added": True, "blob": "2" * 40}]}}
+        rounds = [of(1, "failed", "passed", "failed"), of(2, "failed", "not_run", "failed"),
+                  of(3, "failed", "not_run", "failed"), of(4, "incomplete", "not_run", "passed")]
+        events = [{"seq": n, "at": now + n * 1000, "kind": "checks.finished", "data": json.dumps(d)} for n, d in enumerate([
+            {"round": 1, "phase": "red", "passed": False, "red": "recorded"}, {"round": 2, "phase": "green", "passed": False},
+            {"round": 3, "phase": "red", "passed": False, "red": "recorded"}, {"round": 4, "phase": "green", "passed": True}], 1)]
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
+            try:
+                page = self.open(browser, None, quality=quality, rounds=rounds, events=events, validation=final)
+                qa = page.locator("#quality")
+                tile = qa.locator(".qa-tile", has_text="Requirements")
+                expect(tile).to_contain_text("6 of 6 proven")
+                expect(tile.locator(".qa-mark-pass")).to_have_count(6)
+                expect(qa.locator(".qa-matrix summary")).to_have_text(
+                    "6 of 6 acceptance criteria proven by their tests · 5 context lines for a person")
+                qa.locator(".qa-matrix summary").click()
+                row = qa.locator(".qa-matrix .qa-criterion", has_text="L10 ·")
+                expect(row).to_contain_text("B6 · proven · failed on the old code, passed in the final checks")
+                expect(row).to_contain_text("New test · tests/test_refund.py · created")
+                expect(qa.locator(".qa-matrix .qa-criterion", has_text="L4 ·")).to_contain_text("Context · for a person to read")
+                expect(qa).to_contain_text("The tests were corrected once")
+                expect(qa).to_contain_text("Whether the test sets up a realistic case")
+                # A failing test-only round is the point of that round; only round 2 was a real failure.
+                expect(qa).to_contain_text("Round 1 · tests failed on the old code, as they must")
+                expect(qa).to_contain_text("Round 4 · passed on the change; the old code was not run again")
+                expect(qa.locator(".qa-round-fail")).to_have_count(1)
+                expect(qa).to_contain_text("needs Pull requests: read")
+                page.close()
+
+                # Proof belongs to one candidate, and to each row on its own.
+                contract["green"] = "0" * 64
+                page = self.open(browser, None, quality=quality, rounds=rounds, events=events, validation=final)
+                expect(page.locator("#quality .qa-tile", has_text="Requirements")).to_contain_text("0 of 6 proven")
+                page.close()
+                contract["green"] = final["id"]
+                contract["cases"][2]["failed"] = False
+                page = self.open(browser, None, quality=quality, rounds=rounds, events=events, validation=final)
+                expect(page.locator("#quality .qa-tile", has_text="Requirements")).to_contain_text("5 of 6 proven")
+                self.assertEqual(self.errors, [])
+            finally:
+                browser.close()
+
+    def open(self, browser, theme, quality=None, rounds=None, events=None, validation=None):
         now = int(time.time() * 1000) - 600000
         row = {"name": "example-run", "ticket_id": 30, "revision": 15, "state": "stopped", "updated_at": now,
                "charged_microdollars": 100000, "model_calls": 2, "outcome": "submitted", "pr": 12}
-        quality = {"status": "matched", "at": now, "matrix": {
+        quality = quality or {"status": "matched", "at": now, "matrix": {
             "repo": "example/shop", "textHash": "sha256:" + "f" * 64, "truncated": False, "hasCandidate": True,
             "criteria": [{"id": "T", "topics": ["checkout"], "refs": [0]}, {"id": "L1", "topics": ["refunds"], "refs": [0, 1], "gate": "machine"},
                          {"id": "L2", "topics": ["audit"], "refs": []}],
@@ -39,7 +101,7 @@ class QaViewTest(unittest.TestCase):
                 {"id": 8, "reviewer": 99, "state": "CHANGES_REQUESTED", "at": now, "links": [
                     {"criterion": "T", "spec": -1, "file": 0, "step": 1, "severity": "major", "state": "open"}]}]}
 
-        scope_events = [
+        scope_events = events or [
             {"seq": 1, "at": now, "kind": "scope.predicted", "data": json.dumps({
                 "status": "available", "asOf": "c" * 40,
                 "files": [{"path": "shop/refund.py", "ring": "named", "confidence": 0.3},
@@ -70,8 +132,8 @@ class QaViewTest(unittest.TestCase):
             elif path.endswith("/usage"):
                 r.fulfill(json={"totals": {"calls": 2, "charged": 100000}, "calls": []})
             elif path.startswith("/ui/api/runs/"):
-                r.fulfill(json={"run": {**row, "ticket": 30}, "validation": receipt(now, 3, "passed", "passed"),
-                                "rounds": [receipt(now, 1, "failed", "failed"), receipt(now, 2, "passed", "passed")],
+                r.fulfill(json={"run": {**row, "ticket": 30}, "validation": validation or receipt(now, 3, "passed", "passed"),
+                                "rounds": rounds or [receipt(now, 1, "failed", "failed"), receipt(now, 2, "passed", "passed")],
                                 "quality": quality})
             elif path in ("/ui", "/ui/"):
                 r.fulfill(path=UI / "index.html")

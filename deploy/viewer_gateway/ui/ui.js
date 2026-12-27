@@ -691,14 +691,25 @@
     return wrap;
   }
   // The checks the agent asked for during the run, one receipt per round, each describing only the candidate it ran on.
+  // What a round showed. A test-only round is meant to end with the tests failing (or, for an edit's first step, passing), and a
+  // round after the first runs only the change, because an earlier one proved the old code. Neither is a failure or a gap.
+  function roundState(rd) {
+    const done = parse(trace.find(e => e.kind === "checks.finished" && parse(e.data)?.round === rd.round)?.data) || {};
+    if (done.phase === "red" && done.red === "recorded" && rd.status === "failed") return {mark: "pass", word: "tests failed on the old code, as they must"};
+    if (done.phase === "before" && done.before === "recorded" && ["passed", "incomplete"].includes(rd.status)) return {mark: "pass", word: "tests of today's behavior passed on the old code"};
+    const side = on => (rd.checks || []).filter(c => c.on === on);
+    if (rd.status === "incomplete" && rd.cleanup === "stopped" && side("candidate").length && side("candidate").every(c => c.outcome === "passed") &&
+        side("base").every(c => c.outcome === "not_run")) return {mark: "pass", word: "passed on the change; the old code was not run again"};
+    return {mark: {passed: "pass", failed: "fail"}[rd.status] || "unknown", word: {passed: "passed", failed: "failed", incomplete: "incomplete"}[rd.status] || "unavailable"};
+  }
   function roundsSection(rounds) {
     const sec = el("div", "qa-sub");
     sec.append(el("h4", "", "Validation rounds"),
       el("p", "qa-muted", "Each round validated the agent's edits as they stood, in the trusted check sandbox. A round describes that candidate only, not the final one."));
     rounds.forEach((rd, i) => {
       const bad = Array.isArray(rd.checks) ? rd.checks.find(c => !["passed", "not_run"].includes(c.outcome)) : undefined;
-      const word = {passed: "passed", failed: "failed", incomplete: "incomplete"}[rd.status] || "unavailable";
-      const details = el("details", "qa-round qa-round-" + (rd.status === "passed" ? "pass" : rd.status === "failed" ? "fail" : "unknown"));
+      const {word, mark} = roundState(rd);
+      const details = el("details", "qa-round qa-round-" + mark);
       details.dataset.round = String(rd.round);
       const previous = [...$("quality").querySelectorAll(".qa-round")].find(node => node.dataset.round === details.dataset.round);
       details.open = previous?.open ?? (i === rounds.length - 1);
@@ -739,6 +750,15 @@
     return "";
   }
 
+  // The rows of the technical contract are the ticket's acceptance criteria. One is proven when its own test was seen to fail on the
+  // old code and that same test file then passed in the final checks of this candidate. The controller records both; no reviewer can.
+  function acceptance(matrix, v) {
+    const contract = matrix?.contract;
+    if (!contract?.cases?.length) return null;
+    const green = v.status === "passed" && !!v.id && v.id === contract.green;
+    return contract.cases.map((c, i) => ({...c, row: "L" + (5 + i), proven: green && c.failed === true && !!matrix.files[c.test]?.test}));
+  }
+
   function reviewSections(q, v, proposed) {
     const parity = el("div", "qa-sub"), review = el("div", "qa-sub"), matrix = q.matrix;
     parity.append(el("h4", "", "Business requirements & edge cases"));
@@ -747,7 +767,7 @@
     if (!matrix) {
       parity.append(el("p", "qa-muted", "Criterion-to-test mapping not recorded. Functional parity and edge-case coverage remain unverified."));
     } else {
-      const contract = matrix.contract;
+      const contract = matrix.contract, criteria = acceptance(matrix, v);
       if (contract) {
         const red = contract.redRun ? carriedRed(contract.redRun, contract.round) : "Test-only round " + contract.round + " reproduced the failures";
         const green = v.status === "passed" && v.id && v.id === contract.green;
@@ -759,7 +779,7 @@
           " after they first failed. Check that they were not weakened."));
         for (const [index,item] of contract.cases.entries()) {
           const line = el("div", "qa-criterion");
-          line.append(el("strong", "", item.id + " · L" + (5 + index) + (item.edit ? " · edit, passed on the old code first" : "") +
+          line.append(el("strong", "", item.id + " · L" + (5 + index) + (criteria[index].proven ? " · proven" : "") + (item.edit ? " · edit, passed on the old code first" : "") +
             (item.failed ? " · failure observed" + (item.check ? " in " + item.check : "") : " · test mapped, failure unconfirmed")),
             el("div", "qa-muted", matrix.files[item.source].path + " → " + matrix.files[item.test].path));
           parity.append(line);
@@ -780,10 +800,16 @@
       const details = el("details", "qa-matrix");
       details.open = $("quality").querySelector(".qa-matrix")?.open ?? (matrix.criteria.length <= 5);
       const linked = matrix.criteria.filter(c => links.some(l => l.criterion === c.id && l.spec >= 0)).length;
-      details.append(el("summary", "", linked + " of " + matrix.criteria.length + " source rows linked to tests · coverage unverified"));
-      details.append(el("p", "qa-muted", "T is the approved title. L numbers refer to description lines. Topic labels are inferred. A suite result cannot prove an individual requirement."));
+      const byRow = new Map((criteria || []).map(c => [c.row, c]));
+      const context = matrix.criteria.filter(c => !byRow.has(c.id)).length;
+      details.append(el("summary", "", criteria
+        ? criteria.filter(c => c.proven).length + " of " + criteria.length + " acceptance criteria proven by their tests · " + context + " context lines for a person"
+        : linked + " of " + matrix.criteria.length + " source rows linked to tests · coverage unverified"));
+      details.append(el("p", "qa-muted", "T is the approved title. L numbers refer to description lines. Topic labels are inferred. " + (criteria
+        ? "Proven means the criterion's own test failed on the old code and passed in the final checks. Whether the test sets up a realistic case, and whether the criteria cover every case, is for a person to judge."
+        : "A suite result cannot prove an individual requirement.")));
       const gated = matrix.criteria.filter(c => c.gate).length;
-      details.append(el("p", gated ? "qa-muted" : "note", gated
+      if (gated || !criteria) details.append(el("p", gated ? "qa-muted" : "note", gated
         ? "A gate is an approved line tagged [machine] or [person]. Machine gates stand on the final checks as a whole. A person gate waits for a person; nothing here settles it."
         : "This ticket states no gates. Nothing was refused for it; the run stands on its checks alone."));
       const hash = el("div", "qa-hash");
@@ -800,7 +826,10 @@
         row.append(el("strong", "", label));
         for (const i of refs) row.append(el("div", "qa-muted", "Mentioned · " + fileLabel(i)));
         const findings = links.filter(l => l.criterion === id);
-        if (!findings.length) row.append(el("div", "qa-muted", "No review mapping"));
+        const own = byRow.get(id);
+        if (own) row.append(el("div", own.proven ? "qa-pass" : "qa-fail", own.id + (own.proven
+          ? " · proven · failed on the old code, passed in the final checks" : " · not proven for this candidate")), el("div", "", fileLabel(own.test)));
+        else if (!findings.length) row.append(el("div", "qa-muted", criteria ? "Context · for a person to read" : "No review mapping"));
         for (const l of findings) {
           const result = v.checks[l.step];
           const line = el("div", "qa-finding");
@@ -847,7 +876,8 @@
     } else if (q.status === "matched" && !reviews) {
       review.append(el("p", "qa-muted", "Review history unavailable or incomplete."));
     } else {
-      review.append(el("p", "qa-muted", "No independent reviewer findings verified for the current head."));
+      review.append(el("p", "qa-muted", "No independent reviewer findings verified for the current head." +
+        (q.status === "matched" ? " A review by the pull request's own author does not count." : "")));
     }
     review.append(el("p", "qa-muted", "No owner decision recorded. Checks and review submissions do not authorize delivery."));
     return [parity, review];
@@ -879,9 +909,13 @@
     tile("Final checks", checks ? checks.filter(c => c.outcome === "passed").length + " of " + checks.length : "Not recorded",
       checks?.map(c => mark(c.outcome)));
     const list = Array.isArray(rounds) ? rounds : [];
-    tile("Rounds", list.length ? String(list.length) : "None", list.map(r => mark(r.status)));
+    tile("Rounds", list.length ? String(list.length) : "None", list.map(r => roundState(r).mark));
     const matrix = q.matrix, reviews = q.status === "matched" && Array.isArray(q.reviews) ? q.reviews : null;
-    if (matrix) {
+    const criteria = acceptance(matrix, v);
+    if (criteria) {
+      const n = criteria.filter(c => c.proven).length;
+      tile("Requirements", n + " of " + criteria.length + " proven", criteria.map(c => c.proven ? "pass" : "unknown"));
+    } else if (matrix) {
       const linked = new Set((reviews || []).flatMap(r => r.links.filter(l => l.spec >= 0).map(l => l.criterion)));
       const n = matrix.criteria.filter(c => linked.has(c.id)).length;
       tile("Requirements", n + " of " + matrix.criteria.length + " linked", null, [n, Math.max(1, matrix.criteria.length)]);
@@ -921,6 +955,9 @@
     const freshness = {delivery_unconfirmed: "PR delivery unconfirmed", matched: "PR head, base and check configuration matched", stale: "PR changed · fresh validation required",
       policy_changed: "Check configuration changed · fresh validation required", closed: "PR closed · historical evidence only",
       unavailable: "Current evidence unavailable", no_pr: "No recorded pull request", unverified: "Current PR head and policy not verified"}[q.status];
+    const refusal = {github_refused: "GitHub refused Symphony's read of the pull request. Its read token needs Pull requests: read on this repository.",
+      github_failed: "Symphony could not read the pull request from GitHub this time."}[q.reason];
+    if (q.status === "unavailable" && refusal && v.id) content.push(el("p", "qa-fail", refusal));
     if (freshness && v.id) content.push(el("p", historical ? "qa-fail" : "qa-muted", freshness + (q.at ? " · " + new Date(q.at).toISOString() : "")));
     if (q.status === "delivery_unconfirmed") {
       const row = listed.get(r.name) || {};

@@ -58,14 +58,16 @@ export function createReviewReader({token,fetcher=fetch,now=Date.now}){
    const response=await fetcher(...args);
    if(response.status!==200||response.headers.has("link")){
     await response.body?.cancel();
-    throw Error("incomplete GitHub evidence");
+    throw Object.assign(Error("incomplete GitHub evidence"),{refused:[401,403,404].includes(response.status)});
    }
    return response;
   };
   const get=path=>jsonResponse(strictFetch,root+path,{method:"GET",headers},{timeoutMs:2500,max:262144});
   // Read the head last. Never present reviews for an obsolete candidate.
   const result=await get("/reviews?per_page=100").catch(()=>null);
-  const pr=await get("");
+  // A refusal is the token's rights, which only the owner can change. GitHub answers 404 for what a token may not see.
+  let pr;
+  try{pr=await get("");}catch(error){return {...unavailable(),reason:error?.refused?"github_refused":"github_failed"};}
   const at=now();
   if(pr?.number!==number||pr.html_url!==url||!positive(pr.user?.id)||!["open","closed"].includes(pr.state))return unavailable();
   if(pr.state!=="open")return {status:"closed",at};

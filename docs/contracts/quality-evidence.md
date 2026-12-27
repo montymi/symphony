@@ -45,7 +45,7 @@ performs its own verification.
 | policy_changed | Check configuration differs. Historical results only |
 | delivery_unconfirmed | The delivery journal is in writing state. A passing receipt does not prove PR creation |
 | no_pr or unverified | No recorded PR, no final receipt or no configured reader |
-| unavailable | Inconsistent evidence or failed PR read |
+| unavailable | Inconsistent evidence or failed PR read. `github_refused` means GitHub answered 401, 403 or 404: the read token (`SYMPHONY_RUNTIME_GITHUB_READ_TOKEN`) needs Pull requests: read on that repository. `github_failed` is any other failed read |
 
 Only submitted GitHub User reviews on the matching head by a member, owner
 or collaborator distinct from the PR author are displayed. Review and user
@@ -55,6 +55,19 @@ submissions stay visible. GitHub user identity alone cannot establish a
 separate model reviewer or the Sesh owner's decision. Both remain unverified.
 No review body, private notes, raw validation output or credentials are copied
 to this projection.
+
+## Acceptance criteria
+
+The rows of a technical contract are the ticket's acceptance criteria. The viewer counts a row as **proven** when
+the controller recorded that row's own test failing on the old code, and the passing final receipt belongs to this
+candidate. No review is needed for that. The title and the PRD, Design and Technical lines are context: they are
+listed for a person to read and are not counted as unmet. A ticket without a contract keeps the count of rows that
+a reviewer linked to tests.
+
+Proven does not mean the test sets up a realistic case, or that the rows cover every case. A person judges both.
+
+In the list of rounds, a test-only round that recorded RED reads as tests failing as they must, and a later round
+that ran only the change reads as passed on the change. The final receipt always covers both sides.
 
 ## Optional structured reviewer links
 
