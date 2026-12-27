@@ -211,6 +211,21 @@ class GuardTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "too many refused"):
             guard.call(blocked)
 
+    def test_one_reply_refused_many_times_for_one_reason_counts_once_against_the_repeat_limit(self):
+        def refused():
+            raise ToolError("basis guard needs a cite with role guard: the line that is the guard")
+        guard = Guard()
+        guard.begin_reply()
+        for _ in range(MAX_SAME_REFUSALS + 3):  # one reply carrying a verdict per finding
+            self.assertTrue(guard.call(refused).startswith("Refused"))
+        self.assertEqual((guard.streak, guard.refused), (1, MAX_SAME_REFUSALS + 3))
+        for _ in range(MAX_SAME_REFUSALS - 1):  # the same mistake in later replies still runs out
+            guard.begin_reply()
+            guard.call(refused)
+        guard.begin_reply()
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.call(refused)
+
     def test_a_refusal_is_a_reply_the_model_can_act_on_and_the_run_goes_on(self):
         p = Proposal(["a.py"], [])
         p.record_source("a.py", "x = 1\nx = 2\n")

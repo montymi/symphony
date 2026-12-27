@@ -525,10 +525,14 @@ class Guard:
         self.last = None
         self.lock = threading.RLock()
         self.phase_refused = False
+        self.replies = 0
+        self.counted = set()
 
     def begin_reply(self):
         with self.lock:
             self.phase_refused = False
+            self.replies += 1
+            self.counted = set()
 
     def call(self, action, done=None):
         # The framework can execute parallel tool calls. Serialize mutations and
@@ -546,8 +550,12 @@ class Guard:
             # Refuse each edit and charge the absolute cap, but count a batch
             # against the repeat limit only once for that locked phase.
             phase = isinstance(error, PhaseError)
-            if not (phase and self.phase_refused and kind == self.last):
+            # Nor can it act on any refusal until then: nine verdicts sent in one
+            # reply and refused for one reason are one mistake, not nine.
+            again = self.replies > 0 and kind in self.counted
+            if not (again or (phase and self.phase_refused and kind == self.last)):
                 self.streak = self.streak + 1 if kind == self.last else 1
+            self.counted.add(kind)
             self.phase_refused = phase
             self.last = kind
             if self.streak > self.same or self.refused > self.limit:
