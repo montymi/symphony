@@ -495,9 +495,6 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(result["edits"], [regression[1], edit[1]])
         self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
 
-if __name__=="__main__":
-    unittest.main()
-
 class ContextLoopTest(unittest.TestCase):
     def test_graph_calls_are_scoped_tool_results_without_worker_supplied_repository(self):
         cfg, token, fallback, seen = AgentLoopTest()._scripted([
@@ -525,3 +522,95 @@ class ContextLoopTest(unittest.TestCase):
         self.assertEqual(calls, [("query", "Ticket"), ("neighbors", "Ticket.save")])
         self.assertIn("Ariadne data only. Mock result", seen["replies"])
         self.assertIn("Refused: invalid graph name", seen["replies"])
+
+    def test_discovery_tools_need_both_the_grant_and_repository_read_mode(self):
+        from deepagents_worker import ConfigError, DISCOVERY_READS, validate_config
+        base, *_ = AgentLoopTest()._scripted([])
+        cfg = dict(base, architecture="Signed evidence", readMode="repository")
+        for verb in DISCOVERY_READS:
+            with self.subTest(verb=verb):
+                with self.assertRaises(ConfigError):
+                    validate_config(dict(base, architecture="Signed evidence", contextVerbs=[verb]))
+                with self.assertRaises(ConfigError):
+                    validate_config(dict(base, readMode="repository", contextVerbs=[verb]))
+                validate_config(dict(cfg, contextVerbs=[verb]))
+        for verbs in [["impact", "impact"], ["source"], ["history"], ["wire"], ["review"], ["diff"], ["plans"]]:
+            with self.assertRaises(ConfigError):
+                validate_config(dict(cfg, contextVerbs=verbs))
+
+    def test_discovery_arguments_are_bounded_local_names(self):
+        from deepagents_worker import graph_name, ToolError
+        for name in ["system", "SYSTEM", "other:Ticket", "Ticket@main", "foo#2", "a~b", "/a", "a/", "../a",
+                     "a//b", "a/../b", ".env", "a/.git", "a.key", "b.PEM", "a.kEy/b.py", "a.PEM/b.py", "a.",
+                     "a\n", "a/"*20+"b", "x"*121]:
+            with self.subTest(name=name), self.assertRaises(ToolError):
+                graph_name("impact", name)
+        for verb, value in [
+            ("coverage", "other"), ("radar", "a"), ("xray", "b"), ("scope", ""), ("scope", "x"*401),
+            ("overlap", ["a"]), ("overlap", ["a", "a"]), ("overlap", list("abcde")), ("overlap", ["a", "b~c"]),
+            ("overlap", ["a", "system"]), ("overlap", ["a", "x"*121]), ("overlap", [v*100 for v in "abcd"]),
+        ]:
+            with self.subTest(verb=verb, value=value), self.assertRaises(ToolError):
+                graph_name(verb, value)
+        self.assertEqual(graph_name("scope", "x"*400), "x"*400)
+        self.assertEqual(graph_name("overlap", list("abcd")), "a~b~c~d")
+        self.assertEqual(graph_name("outline", "src/pkg-name"), "src/pkg-name")
+
+    def test_discovery_reads_make_only_scoped_broker_calls_and_do_not_grant_writes(self):
+        reads = [
+            ("coverage", {}, ""), ("crypto", {}, ""), ("impact", {"target": "Ticket.save"}, "Ticket.save"),
+            ("outline", {"folder": "src/app"}, "src/app"), ("radar", {}, ""), ("xray", {}, ""),
+            ("scope", {"requirement": "send-receipt"}, "send-receipt"),
+            ("overlap", {"requirements": ["send-receipt", "refund"]}, "send-receipt~refund"),
+        ]
+        cfg, token, fallback, seen = AgentLoopTest()._scripted(
+            [("ariadne_" + verb, args) for verb, args, _ in reads] + [
+                ("ariadne_impact", {"target": "system"}),
+                ("propose_edit", {"path": "src/app/helper.py", "old": "a", "new": "b"})])
+        cfg.update(readMode="repository", contextVerbs=[v for v, _, _ in reads], architecture="Signed evidence")
+        calls = []
+
+        def broker(req):
+            body = json.loads(req.content)
+            if body.get("kind") == "context.read":
+                self.assertEqual(set(body), {"kind", "runId", "requestId", "name", "verb"})
+                self.assertEqual(body["runId"], cfg["run"])
+                calls.append((body["verb"], body["name"]))
+                return httpx.Response(200, json={"result": "Ariadne data only. src/app/helper.py"})
+            if req.url.path != "/v1/operation":
+                offered = {t["function"]["name"] for t in body["tools"]}
+                self.assertEqual({v for v in offered if v.startswith("ariadne_")}, {"ariadne_" + v for v in cfg["contextVerbs"]})
+            return fallback(req)
+
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(calls, [(verb, name) for verb, _, name in reads])
+        self.assertEqual(result["edits"], [])
+        self.assertIn("Refused: invalid graph name", seen["replies"])
+        self.assertTrue(any("outside the approved write scope" in text for text in seen["replies"]))
+
+    def test_report_with_discovery_read_still_has_no_mutations(self):
+        cfg, token, fallback, _ = AgentLoopTest()._scripted([("ariadne_coverage", {})])
+        words = dict(reach=["unknown"], impact=["none"], unchecked=["callers"], role=["source"],
+                     basis={"likely_real": ["other"], "likely_false": ["other"], "unsure": ["other"]})
+        cfg.update(readMode="repository", contextVerbs=["coverage"], architecture="Signed evidence",
+                   report={"rows": [dict(id="F1", path="a.py", line=1, rule="check", key="a")], "words": words})
+        calls = []
+
+        def broker(req):
+            body = json.loads(req.content)
+            if body.get("kind") == "context.read":
+                calls.append(body["verb"])
+                return httpx.Response(200, json={"result": "Ariadne data only."})
+            if req.url.path != "/v1/operation":
+                offered = {t["function"]["name"] for t in body["tools"]}
+                self.assertIn("ariadne_coverage", offered)
+                self.assertFalse({"submit_plan", "propose_edit", "propose_new_file", "request_scope", "run_checks"} & offered)
+            return fallback(req)
+
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(calls, ["coverage"])
+        self.assertEqual(set(result), {"run", "repo", "commit", "verdicts"})
+
+
+if __name__ == "__main__":
+    unittest.main()

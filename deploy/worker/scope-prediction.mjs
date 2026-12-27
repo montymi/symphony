@@ -1,7 +1,7 @@
 // Ariadne's predicted scope for a run: the files the requirement brings up, read before the worker starts and
 // held against what the run then changed. It is an observation only. The admitted file scope is still decided by
 // the signed admission statement; nothing here widens it, narrows it, or can fail a run. Every function returns
-// a value instead of throwing, and the worker never sees the prediction or gets a tool for it.
+// a value instead of throwing, and the worker never receives this result. Interactive reads require a separate grant.
 import {policy} from "./policy.mjs";
 import {graphRepo} from "./ariadne.mjs";
 const SHA=/^[0-9a-f]{40}$/;

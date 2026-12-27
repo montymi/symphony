@@ -1,3 +1,4 @@
+import {validWorkerQueries} from "./ariadne-reads.mjs";
 import {asksReport} from "./report-contract.mjs";
 import {parseContract,bindContract,resolveParent} from "./contract.mjs";
 import {applyEdits} from "./edits.mjs";
@@ -40,12 +41,13 @@ export function checkAdmission(admission,binding,repo,fileScopeHash){
    if(a.serviceAuthorized!==true||a.userRepoVisible!==true||
       typeof a.snapshot!=="string"||!a.snapshot||a.snapshot.length>128||
       !SHA.test(a.asOf)||!Array.isArray(a.queries)||
+      (a.workerQueries!==undefined&&!validWorkerQueries(a.workerQueries,admission.readMode,a.sourceVerified,a.asOf,repo.commit))||
       !required.every(v=>a.queries.includes(v))||
       (a.asOf!==repo.commit&&a.sourceVerified!==true)||
       typeof a.context!=="string"||!a.context||Buffer.byteLength(a.context)>12000)
       throw Error("required Ariadne preflight refused");
    return Object.freeze({subject:admission.subject,status:a.status,snapshot:a.snapshot,
-     asOf:a.asOf,queries:required,sourceVerified:a.sourceVerified===true,context:a.context});
+     asOf:a.asOf,queries:required,...(a.workerQueries?{workerQueries:Object.freeze([...a.workerQueries])}:{}),sourceVerified:a.sourceVerified===true,context:a.context});
  }
  if(a?.status==="unavailable"&&["user_not_entitled","repo_not_visible","repo_not_indexed"].includes(a.reason)&&
     a.sourceVerified===true)

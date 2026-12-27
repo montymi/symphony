@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Sesh.Policy do
   which grants it may hold are data, never constants in this code.
 
   Set `SYMPHONY_POLICY_FILE` (absolute path) or `SYMPHONY_POLICY` (inline JSON), not both. Only the fields
-  this side needs are read: `service` (id, issuer, grants, read_only_grants, context_grants) and `connect`
+  this side needs are read: `service` (id, issuer, grants, read_only_grants, context_grants, worker_context_grants) and `connect`
   (origin, issuer). Node validates the whole document at boot; if it refuses, so does this side by
   construction, because both read the same text. With no policy configured every call here refuses
   (`:policy_not_configured`). The digest is the SHA-256 of the raw text, the same one Node reports.
@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Sesh.Policy do
     :issuer,
     grants: [],
     read_only_grants: [],
-    context_grants: []
+    context_grants: [],
+    worker_context_grants: []
   ]
 
   @type t :: %__MODULE__{
@@ -41,7 +42,8 @@ defmodule SymphonyElixir.Sesh.Policy do
           issuer: String.t(),
           grants: [String.t()],
           read_only_grants: [String.t()],
-          context_grants: [String.t()]
+          context_grants: [String.t()],
+          worker_context_grants: [String.t()]
         }
 
   @doc "Read the policy from the environment: `:unset` when neither variable is set."
@@ -116,6 +118,7 @@ defmodule SymphonyElixir.Sesh.Policy do
          grants: grants.grants,
          read_only_grants: grants.read_only,
          context_grants: grants.context,
+         worker_context_grants: grants.worker,
          connect_origin: origin,
          issuer: issuer
        }}
@@ -132,15 +135,19 @@ defmodule SymphonyElixir.Sesh.Policy do
 
   defp identity(_), do: {:error, :invalid_policy}
 
+  @worker_grants Enum.map(~w(coverage crypto impact outline overlap radar scope xray), &("ariadne." <> &1 <> "@1"))
+
   # One app's verbs; a read-only subset of them; optionally another app's read-only verbs.
   defp grants(%{"grants" => grants} = service) do
     with {:ok, execution} <- grant_list(grants, true),
          {:ok, read_only} <- grant_list(Map.get(service, "read_only_grants"), false),
          {:ok, context} <- grant_list(Map.get(service, "context_grants"), false),
+         {:ok, worker} <- grant_list(Map.get(service, "worker_context_grants", :absent), :worker),
+         true <- Enum.all?(worker, &(&1 in context and &1 in @worker_grants)),
          [app] <- execution |> Enum.map(&grant_app/1) |> Enum.uniq(),
          true <- Enum.all?(read_only, &(&1 in execution)),
          true <- context_ok?(context, app) do
-      {:ok, %{app: app, grants: execution, read_only: read_only, context: context}}
+      {:ok, %{app: app, grants: execution, read_only: read_only, context: context, worker: worker}}
     else
       _ -> {:error, :invalid_policy}
     end
@@ -157,6 +164,7 @@ defmodule SymphonyElixir.Sesh.Policy do
     end
   end
 
+  defp grant_list(:absent, :worker), do: {:ok, []}
   defp grant_list(nil, false), do: {:ok, []}
 
   defp grant_list(list, _required) when is_list(list) and list != [] and length(list) <= 16 do

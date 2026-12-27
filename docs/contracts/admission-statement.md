@@ -66,6 +66,10 @@ exponent. Only strings, integers, booleans, arrays and objects are allowed.
   (1..12000 bytes, the verified graph context handed to the worker). Becomes Ariadne
   `status:"available"`. A stale `as_of` is accepted by the verifier only as input to
   `checkAdmission`, which requires `source_verified:true` in that case (unchanged strictness).
+  For a verified repository discovery run at the exact base commit, Hades may also sign
+  `worker_queries`, a nonempty sorted array of distinct names from the
+  [worker read protocol](agent-context-tools.md). The receiving controller intersects that
+  list with its live worker grants. Omitting the field authorizes no additional reads.
 - `not_entitled`, `repo_not_visible`, `repo_not_indexed`: only `decision` and `source_verified`. These
   are the only decisions that may fall back to source inspection, and only with `source_verified:true`
   (scoped verification of the source at `base_commit` by Charon). They map to

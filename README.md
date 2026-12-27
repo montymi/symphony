@@ -5,7 +5,8 @@ work instead of supervising coding agents.
 
 Sesh dispatch checks its trusted validator before claiming work. Admitted workers can use
 [scoped Ariadne reads](docs/contracts/agent-context-tools.md) through the broker when the
-initiating user and service have access. See the [worker boundary](deploy/WORKER_BOUNDARY.md).
+initiating user and service have access. A signed repository read grant can include eight additional
+analyses at the approved commit. File write permissions stay fixed. See the [worker boundary](deploy/WORKER_BOUNDARY.md).
 
 The deployed read-only run viewer supports shared history (the default) or
 per-initiator history with app admin review. See the [run visibility settings](deploy/README.md#the-run-viewer).

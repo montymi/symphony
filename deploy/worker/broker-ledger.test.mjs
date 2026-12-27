@@ -183,11 +183,11 @@ test("graph reads need a run grant, have no worker-supplied scope and share the 
  const handler=brokerHandler({store,readContext:async body=>{
   invoked++;
   assert.deepEqual(body,{repo:"sesh",commit:plan.repo.commit,verb:"query",name:"Ticket.save"});
-  return {repo:"sesh",as_of:"a".repeat(40),data:"x".repeat(16000),clipped:true};
+  return {repo:"sesh",as_of:plan.repo.commit,data:"x".repeat(16000),clipped:true};
  }});
  const res=await call(handler,token,op);
  assert.equal(res.status,200);
- assert.match(res.body.result,/data only.*as_of a{40}.*stale.*clipped/);
+ assert.match(res.body.result,/data only.*as_of c{40}.*clipped/);
  assert.ok(Buffer.byteLength(res.body.result)<=16384);
  assert.equal((await call(handler,token,op)).status,403);
  assert.throws(()=>store.authorizeBroker(token,{...read,path:"new.txt"}));
@@ -216,7 +216,7 @@ test("graph calls have a durable 60 request ceiling and cannot fall through to i
 test("malformed, oversized and wrong-graph results are withheld and charged",async t=>{
  const {store,plan,token}=setup(t,20,{reads:5,contextVerbs:["query"]});
  let n=0;
- for(const override of [{repo:"other"},{as_of:"main"},{data:"€".repeat(6000)},{clipped:null}]){
+ for(const override of [{repo:"other"},{as_of:"a".repeat(40)},{as_of:"main"},{data:"€".repeat(6000)},{clipped:null}]){
   const handler=brokerHandler({store,readContext:async()=>({repo:"sesh",as_of:plan.repo.commit,data:"private",clipped:false,...override})});
   const r=await call(handler,token,graph(plan,++n));
   assert.equal(r.status,502);
@@ -244,4 +244,27 @@ test("stopping a run revokes its broker grant even when the controller never rea
  assert.equal(grant(),0);
  store.mark("stopping",plan.name,"running",now);store.mark("stopped",plan.name,"stopping",now);
  assert.equal(grant(),1);
+});
+
+test("repository extensions are durable per run, charged and revocable, including reports",async t=>{
+ const {parsePolicy,configurePolicy}=await import("./policy.mjs");
+ const {TEST_POLICY_DOC:doc,useTestPolicy}=await import("./test-policy.mjs");
+ const worker_context_grants=["ariadne.impact@1","ariadne.coverage@1"];
+ const context_grants=[...doc.service.context_grants,...worker_context_grants];
+ configurePolicy(parsePolicy({...doc,service:{...doc.service,context_grants,worker_context_grants}}));
+ t.after(useTestPolicy);
+ const {store,token,plan,path}=setup(t,20,{files:["a.txt"],readMode:"repository",effect:"report",contextVerbs:["impact"]});
+ const op={...graph(plan),verb:"impact"};
+ const second=openRunStore(path);
+ try{
+  assert.throws(()=>second.authorizeBroker(token,{...op,verb:"coverage",name:""}));
+  const handler=brokerHandler({store:second,readContext:async body=>{
+   assert.deepEqual(body,{name:"Ticket.save",repo:"sesh",commit:plan.repo.commit,verb:"impact",worker:true});
+   return {repo:"sesh",as_of:plan.repo.commit,clipped:false,data:"[]"};
+  }});
+  assert.equal((await call(handler,token,op)).status,200);
+  assert.equal(store.listRuns()[0].reads,1);
+  useTestPolicy();
+  assert.equal((await call(handler,token,{...op,requestId:"2".repeat(32)})).status,403);
+ }finally{second.close();}
 });

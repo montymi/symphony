@@ -53,7 +53,7 @@ export async function executeReport({store,claim,repo,request,architecture,broke
  const reservation=store.reserve(plan,claim,Date.now(),{issuer:policy().connect.issuer,subject:architecture.subject});
  const files=[...request.files];
  const result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async vm=>{
-  const contextVerbs=contextTools(architecture,repo.name);
+  const contextVerbs=contextTools(architecture,repo.name,DISCOVERY_MODE,repo.commit);
   const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length),contextVerbs,files,readMode:DISCOVERY_MODE,effect:REPORT_EFFECT});
   try{
    store.grantSpend(plan.name,spend);

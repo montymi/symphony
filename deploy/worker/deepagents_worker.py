@@ -284,6 +284,44 @@ def exit_code(error):
         error = error.__cause__ or error.__context__
     return 1
 
+GRAPH_READS = ("query", "neighbors", "connections", "decisions")
+DISCOVERY_READS = ("coverage", "crypto", "impact", "outline", "overlap", "radar", "scope", "xray")
+
+
+def graph_name(verb, value):
+    """Only the broker can choose the repository and revision. Pass a bounded name, never a sentence."""
+    if verb in GRAPH_READS:
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_./-]{1,120}", value):
+            return value
+        raise ToolError("invalid graph name")
+    if verb not in DISCOVERY_READS:
+        raise ToolError("invalid graph tool")
+    if verb in ("coverage", "radar", "xray"):
+        if value != "":
+            raise ToolError("invalid graph name")
+        return ""
+    if verb in ("crypto", "impact", "outline") and value == "":
+        return ""
+    if verb == "overlap":
+        if not isinstance(value, list) or not 2 <= len(value) <= 4:
+            raise ToolError("give two to four requirements")
+        names = value
+    else:
+        names = [value]
+    for name in names:
+        if not isinstance(name, str) or not 1 <= len(name) <= (400 if verb == "scope" else 120):
+            raise ToolError("invalid graph name")
+        parts = name.split("/")
+        if (name.lower() == "system" or len(parts) > 20
+                or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part)
+                       or part.lower().endswith((".", ".pem", ".key")) for part in parts)):
+            raise ToolError("invalid graph name")
+    joined = "~".join(names)
+    if len(joined) > 400 or len(names) != len(set(names)):
+        raise ToolError("give distinct requirements totaling at most 400 characters")
+    return joined
+
+
 def validate_config(config):
     required = {"broker", "run", "repo", "commit", "task", "files"}
     if not required <= set(config) or set(config) - required - {"newFiles", "architecture", "contextVerbs", "maxOutputTokens", "readMode", "proposalJournal", "repairRounds", "report"}:
@@ -307,7 +345,8 @@ def validate_config(config):
     if architecture is not None and (not isinstance(architecture, str) or not 0 < len(architecture.encode()) <= 12000):
         raise ConfigError("invalid architecture context")
     verbs = config.get("contextVerbs", [])
-    if (not isinstance(verbs, list) or any(v not in ("query", "neighbors", "connections", "decisions") for v in verbs)
+    allowed = GRAPH_READS + (DISCOVERY_READS if config.get("readMode") == "repository" else ())
+    if (not isinstance(verbs, list) or any(v not in allowed for v in verbs)
             or len(verbs) != len(set(verbs)) or (verbs and not architecture)):
         raise ConfigError("invalid graph tools")
     if "proposalJournal" in config and config["proposalJournal"] is not True:
@@ -790,8 +829,7 @@ def run(config, token, *, transport=None, verify=True):
             return "Recorded for controller review. Patch budget: %d of %d bytes used." % (proposal.used(), RESULT_BUDGET)
 
         def graph(verb, name):
-            if not re.fullmatch(r"[A-Za-z0-9_./-]{1,120}", name):
-                raise ToolError("invalid graph name")
+            name = graph_name(verb, name)
             try:
                 response = client.post(origin + "/v1/operation", headers={"Authorization": "Bearer " + token},
                     json={"kind": "context.read", "runId": config["run"], "requestId": secrets.token_hex(16),
@@ -824,7 +862,49 @@ def run(config, token, *, transport=None, verify=True):
             """Read logged decisions that mention a file or symbol."""
             return guard.call(lambda: graph("decisions", target))
 
-        graph_tools = [item for item in (ariadne_query, ariadne_neighbors, ariadne_connections, ariadne_decisions)
+        @tool
+        def ariadne_coverage() -> str:
+            """Check which files Ariadne could index and how complete the evidence is."""
+            return guard.call(lambda: graph("coverage", ""))
+
+        @tool
+        def ariadne_crypto(target: str = "") -> str:
+            """Inventory cryptographic dependencies for a symbol or the admitted repository."""
+            return guard.call(lambda: graph("crypto", target))
+
+        @tool
+        def ariadne_impact(target: str = "") -> str:
+            """Trace possible effects of changing a symbol or file. Omit target for the repository."""
+            return guard.call(lambda: graph("impact", target))
+
+        @tool
+        def ariadne_outline(folder: str = "") -> str:
+            """List indexed files, symbols and folders. Omit folder for the repository root."""
+            return guard.call(lambda: graph("outline", folder))
+
+        @tool
+        def ariadne_overlap(requirements: list[str]) -> str:
+            """Compare two to four distinct hyphenated requirements for potentially shared work."""
+            return guard.call(lambda: graph("overlap", requirements))
+
+        @tool
+        def ariadne_radar() -> str:
+            """Read possible structural inconsistencies in the admitted repository."""
+            return guard.call(lambda: graph("radar", ""))
+
+        @tool
+        def ariadne_scope(requirement: str) -> str:
+            """Predict relevant files for a requirement written with hyphens. Predictions grant no access."""
+            return guard.call(lambda: graph("scope", requirement))
+
+        @tool
+        def ariadne_xray() -> str:
+            """Read the admitted repository's route and guard evidence. Verify it against source."""
+            return guard.call(lambda: graph("xray", ""))
+
+        graph_tools = [item for item in (ariadne_query, ariadne_neighbors, ariadne_connections, ariadne_decisions,
+                                         ariadne_coverage, ariadne_crypto, ariadne_impact, ariadne_outline,
+                                         ariadne_overlap, ariadne_radar, ariadne_scope, ariadne_xray)
                        if item.name.removeprefix("ariadne_") in config.get("contextVerbs", [])]
 
         @tool
