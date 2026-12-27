@@ -88,6 +88,40 @@ A row that fails becomes `unsure evidence_failed`; one that was not answered bec
 dropped, so every asked id is in the report. Quotes are used for the check and then thrown away: source text and secrets do not
 reach Sesh.
 
+## Independent verification of decisive verdicts (Sesh #263)
+
+Report/1 does not carry trusted scanner severity. The controller therefore treats every decisive first-pass verdict
+as potentially High, including duplicates, and independently checks it. An already-unsure row is not promoted or
+rechecked. A future signed severity field could limit the second pass to High findings and likely-false verdicts with
+unchecked callers; neither a rule name nor a model-supplied severity may lower this coverage.
+
+The controller first judges the raw answers using its pinned reads, and selects only the decisive rows. The same
+read-only sandbox, run, lease and monetary grant are used for a second **fresh worker process and conversation**.
+Only the selected rows (with original ids), question and authorized graph context are supplied; the first verdicts,
+reasoning and tool results are not. This is independent inference with the same configured model, not an independent
+provider or a human security review. The verifier preloads only the files of its selected rows and may discover more
+within the original signed read scope.
+
+The controller rotates the broker credential once, fences prior delayed reads and expires first-pass completion
+payloads without touching the billing ledger. It separately records files served to the verifier. Both passes share
+the original spend, read, unit, call and absolute refusal budgets; the verifier may use at most 16 remaining broker
+calls, at most 16,384 output tokens per call (or the lower original limit), and at most 12 logical model replies.
+No extra claim, write authority, separate spend grant or deadline extension is made. A first-pass hard refusal stop
+or outstanding queued/dispatched model call prevents the verifier from starting.
+
+For an affirmative second result, the verifier must quote a caller it actually read (in addition to any basis-required
+cite), not list callers as unchecked, and state a known reach. If no caller is found, the answer is unsure, not proof
+that none exists. The controller validates both sets of quotes separately, using its pinned source reads and the
+respective served-file sets. It compares verdict, basis, reach and impact; any disagreement is `unsure not_enough_evidence`.
+Missing, malformed, unaffordable or interrupted verification fails closed to an unsure row. A duplicate whose target
+loses its verdict also becomes unsure. Confirmed rows retain the verifier's citations (caller first) and conservative
+unchecked dimensions. The existing Sesh report word lists and shape are unchanged.
+
+The private trace records the verification boundary with first-pass settled/held cost and call count, and final
+requested, confirmed, disagreed, missing and no-caller counts; existing usage accounting measures the total. No
+source text or reasoning is added to the trace. Even two matching, quoted verdicts are model proposals: caller cites
+prove that a line exists, not that all callers or all security assumptions were checked.
+
 ## Reporting to Sesh
 
 ```
@@ -118,9 +152,9 @@ It stores the rows on the claim (`reported_at`, `report`), adds one comment of c
   claim may be given back and the lock freed.
 - Only a 4xx other than 408, 425, 429 and the gateway's "still running" 409 is a refusal. Anything else is uncertain. This also
   fixes `claim`, `submit` and `release`, which recorded a 502 as "no effect".
-- 120 seconds of the lease are kept for checking and reporting.
-- A worker that is cut short returns what it had recorded; the rest is `unsure not_answered`. With nothing recorded the run fails
-  and the claim is given back.
+- 120 seconds of the lease are kept for checking and reporting. Both worker passes fit the same sandbox deadline.
+- A first worker that is cut short returns what it had recorded; the rest is `unsure not_answered`. With nothing recorded the run fails
+  and the claim is given back. A cut verifier preserves only independently corroborated rows; other selected rows are unsure.
 
 ## Turning it on
 

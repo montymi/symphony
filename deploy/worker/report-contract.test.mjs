@@ -2,7 +2,7 @@ import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {asksReport,parseReport,judge,reportText,citedFiles,WORDS,CONTROLLER_BASIS,REPORT_TEXT,MAX_ROW} from "./report-contract.mjs";
+import {asksReport,parseReport,judge,reportText,citedFiles,WORDS,CONTROLLER_BASIS,REPORT_TEXT,MAX_ROW,verificationRows,reconcileVerification} from "./report-contract.mjs";
 import {fileScopeHash} from "./scope-policy.mjs";
 
 const vectors=JSON.parse(readFileSync(new URL("../../docs/contracts/report-request-vectors.json",import.meta.url),"utf8"));
@@ -70,4 +70,58 @@ test("the text carries words, names and numbers only, and says what did not fit"
 test("the controller reads only files that were given to the run",()=>{
  assert.deepEqual(citedFiles([real({cites:[guard,{...guard,path:"secret.pem"},{...guard,path:"c.py"}]})],request,new Set(["a.py","b.py","secret.pem"])),["a.py","b.py"]);
  assert.deepEqual(citedFiles("x",request,served),[]);
+});
+
+test("a missing severity never lets a decisive verdict bypass verification",()=>{
+ const first=judge([real(),real({id:"F2",verdict:"unsure",basis:"needs_callers",quote:""})],request,{served,sources});
+ assert.deepEqual(verificationRows(request,first),[request.rows[0]]);
+ assert.deepEqual(verificationRows(request,judge([],request,{served,sources})),[]);
+});
+
+test("positive corroboration, disagreement and dependent duplicates stay conservative",()=>{
+ const src=new Map(sources);src.set("b.py","def ok(x):\n    raise ValueError\ncall_site()\n");
+ const caller={role:"caller",path:"b.py",line:3,quote:"call_site()"};
+ const one=real({verdict:"likely_false",basis:"guard",cites:[guard]});
+ const dup=real({id:"F2",verdict:"duplicate",basis:"F1",quote:"run(1)"});
+ const first=judge([one,dup],request,{served,sources:src});
+ const rows=verificationRows(request,first);
+ const good=[{...one,unchecked:["configuration"],cites:[guard,caller]},{...dup,unchecked:["configuration"],cites:[caller]}];
+ const verified=judge(good,request,{served,sources:src});
+ const ok=reconcileVerification(first,rows,verified);
+ assert.equal(ok.counts.confirmed,2);assert.deepEqual(ok.rows.map(r=>r.verdict),["likely_false","duplicate"]);
+ assert.equal(ok.rows[0].cites[0].role,"caller");
+ const changed=judge([{...good[0],verdict:"likely_real",basis:"no_guard",impact:"code_run"},good[1]],request,{served,sources:src});
+ const conflict=reconcileVerification(first,rows,changed);
+ assert.deepEqual(conflict.rows.map(r=>r.verdict),["unsure","unsure"]);
+ assert.equal(conflict.counts.confirmed,0);assert.equal(conflict.counts.disagreed,2);
+});
+
+test("offline calibration: injected second-pass disagreements catch five planted false negatives, not agreement as proof",()=>{
+ // 20 labelled fixtures, in two admitted batches of ten. The first pass falsely dismisses
+ // five planted bugs; a scripted independent pass finds them. This proves reconciliation,
+ // not that any particular model will find the bugs.
+ const total={baselineFalseNegatives:0,finalFalseNegatives:0,confirmed:0,unsure:0};
+ for(let batch=0;batch<2;batch++){
+  const rows=[],first=[],second=[],src=new Map(),served=new Set();
+  for(let i=0;i<10;i++){
+   const id="F"+(i+1),path="case"+i+".py",bug=batch*10+i<5;
+   rows.push({id,path,line:2,rule:"synthetic.rule",key:""});
+   const body=(bug?"value = user_input":"value = constant")+"\nsink(value)\ncall_site()\n";
+   src.set(path,body);served.add(path);
+   const source={role:"source",path,line:1,quote:body.split("\n")[0]},caller={role:"caller",path,line:3,quote:"call_site()"};
+   const v={id,verdict:"likely_false",basis:"constant_input",reach:"anyone",impact:"none",unchecked:["callers"],quote:"sink(value)",cites:[source]};
+   first.push(v);
+   second.push({...v,unchecked:["configuration"],cites:[caller,source],...(bug?{verdict:"likely_real",basis:"no_guard",impact:"data_read"}:{})});
+  }
+  const req={rows},a=judge(first,req,{served,sources:src}),b=judge(second,req,{served,sources:src});
+  const result=reconcileVerification(a,verificationRows(req,a),b);
+  for(let i=0;i<10;i++){
+   const bug=batch*10+i<5;
+   if(bug&&a[i].verdict==="likely_false")total.baselineFalseNegatives++;
+   if(bug&&result.rows[i].verdict==="likely_false")total.finalFalseNegatives++;
+   if(result.rows[i].verdict==="unsure")total.unsure++;
+  }
+  total.confirmed+=result.counts.confirmed;
+ }
+ assert.deepEqual(total,{baselineFalseNegatives:5,finalFalseNegatives:0,confirmed:15,unsure:5});
 });

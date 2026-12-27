@@ -185,6 +185,12 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
   CREATE TABLE IF NOT EXISTS broker_served (
     run_name TEXT NOT NULL REFERENCES runs(name), path TEXT NOT NULL, PRIMARY KEY(run_name,path)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS report_verification (
+    run_name TEXT PRIMARY KEY REFERENCES runs(name)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS broker_verification_served (
+    run_name TEXT NOT NULL REFERENCES report_verification(run_name), path TEXT NOT NULL, PRIMARY KEY(run_name,path)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS run_reports (
     run_name TEXT PRIMARY KEY REFERENCES runs(name), text TEXT NOT NULL CHECK(length(text)<=3600),
     state TEXT NOT NULL CHECK(state IN ('pending','accepted','refused')), updated_at INTEGER NOT NULL
@@ -423,11 +429,37 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
         ["refused",undefined].includes(reportOf(run.name)?.state);
     },
     grantEffect(name) {return effectOf(name);},
-    recordServed(name,path) {
+    recordServed(name,path,token,now=Date.now()) {
       if(effectOf(name)!=="report"||typeof path!=="string"||!path||path.length>512)throw Error("served file denied");
-      transaction(()=>db.prepare("INSERT OR IGNORE INTO broker_served VALUES(?,?)").run(name,path));
+      return transaction(()=>{
+        // A delayed read from the first process must not become evidence for its verifier.
+        liveGrant(token,name,now);
+        db.prepare("INSERT OR IGNORE INTO broker_served VALUES(?,?)").run(name,path);
+        if(db.prepare("SELECT 1 FROM report_verification WHERE run_name=?").get(name))
+          db.prepare("INSERT OR IGNORE INTO broker_verification_served VALUES(?,?)").run(name,path);
+      });
     },
-    servedFiles(name) {return new Set(db.prepare("SELECT path FROM broker_served WHERE run_name=?").all(name).map(r=>r.path));},
+    servedFiles(name,{verification=false}={}) {
+      const sql=verification?"SELECT path FROM broker_verification_served WHERE run_name=?":"SELECT path FROM broker_served WHERE run_name=?";
+      return new Set(db.prepare(sql).all(name).map(r=>r.path));
+    },
+    // Trusted controller only: rotate the credential once, not the grant or the spend ledger.
+    // Existing in-flight requests lose access; the verifier gets a separate served-file ledger.
+    beginReportVerification(name,token,now=Date.now()) {
+      const next=randomBytes(32).toString("hex");
+      return transaction(()=>{
+        liveGrant(token,name,now);
+        if(effectOf(name)!=="report"||db.prepare("SELECT 1 FROM model_calls WHERE run_name=? AND state IN ('queued','dispatched')").get(name))
+          throw Error("verification denied");
+        db.prepare("INSERT INTO report_verification VALUES(?)").run(name);
+        // A fresh context cannot poll the first worker's durable completions, even if
+        // it somehow learns an old call id. The usage/reservation ledger is untouched.
+        db.prepare("UPDATE model_calls SET request=NULL,result=NULL,state='expired',error='verification_started' WHERE run_name=?").run(name);
+        db.prepare("UPDATE broker_grants SET digest=?,remaining_calls=min(remaining_calls,16),max_output=min(max_output,16384) WHERE run_name=?")
+          .run(createHash("sha256").update(next).digest("hex"),name);
+        return next;
+      });
+    },
     // The report is written once. Saving the same text again is the same report; other text is refused.
     saveReport(name,text,now=Date.now()) {
       return transaction(()=>{

@@ -10,10 +10,11 @@ import {contextTools} from "./ariadne.mjs";
 import {scopedLimits} from "./envelope.mjs";
 import {isRepo} from "./repo-policy.mjs";
 import {fileScopeHash as hashScope,DISCOVERY_MODE} from "./scope-policy.mjs";
-import {parseReport,REPORT_EFFECT,WORDS,CONTROLLER_BASIS,citedFiles,judge,reportText} from "./report-contract.mjs";
+import {parseReport,REPORT_EFFECT,WORDS,CONTROLLER_BASIS,citedFiles,judge,reportText,verificationRows,reconcileVerification} from "./report-contract.mjs";
 const hash=value=>createHash("sha256").update(value).digest("hex");
 // Kept from the lease, after the worker, for checking the evidence and sending the report.
 export const REPORT_RESERVE_MS=120_000;
+const REPORT_REFUSAL_LIMIT=100; // MAX_REFUSALS in the worker: one absolute cap across both passes
 const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
 
 export async function dispatchReport({store,readTicket,admit,claimTicket,sendReport,repo,files,newFiles,readMode,effect,recover=false,execute=executeReport,...runtime}){
@@ -52,28 +53,52 @@ export async function executeReport({store,claim,repo,request,architecture,broke
  const plan=planRun(claim,repo,Date.now(),{reserve:REPORT_RESERVE_MS});
  const reservation=store.reserve(plan,claim,Date.now(),{issuer:policy().connect.issuer,subject:architecture.subject});
  const files=[...request.files];
- const result=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async vm=>{
+ // The same admitted run, sandbox and grant cover both fresh worker processes. No new
+ // claim or budget, and no first-pass answer in the verifier's input.
+ const deadline=Date.now()+plan.timeout,sources=new Map();
+ const valid=(result,limit=REPORT_REFUSAL_LIMIT)=>result!==null&&typeof result==="object"&&
+  Object.keys(result).sort().join()==="commit,refusals,repo,run,verdicts"&&result.run===plan.name&&result.repo===repo.name&&
+  result.commit===repo.commit&&Array.isArray(result.verdicts)&&Number.isSafeInteger(result.refusals)&&result.refusals>=0&&result.refusals<=limit+1;
+ const checked=async(result,asked,verification=false)=>{
+  const served=store.servedFiles(plan.name,{verification});
+  const wanted=citedFiles(result.verdicts,asked,served).filter(p=>!sources.has(p));
+  // A file the controller cannot read again proves nothing. Reads are pinned; cache
+  // only successful reads so both verdicts can be judged without duplicate I/O.
+  for(let i=0;i<wanted.length;i+=8)await Promise.all(wanted.slice(i,i+8).map(async path=>{
+   if(Date.now()<plan.expiresAt-45_000)try{sources.set(path,await readSource(path));}catch{}
+  }));
+  return judge(result.verdicts,asked,{served,sources});
+ };
+ const evaluated=await withReservedWorker({plan,reservation,create,mark:(...args)=>store.mark(...args),execute:async vm=>{
   const contextVerbs=contextTools(architecture,repo.name,DISCOVERY_MODE,repo.commit);
   const token=store.grantBroker(plan.name,{...scopedLimits(limits,files.length),contextVerbs,files,readMode:DISCOVERY_MODE,effect:REPORT_EFFECT});
+  const base={broker,run:plan.name,repo:repo.name,commit:repo.commit,task:request.question,files,readMode:DISCOVERY_MODE,
+   ...(contextVerbs.length?{contextVerbs}:{}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),
+   ...(architecture.status==="available"?{architecture:architecture.context}:{})};
   try{
    store.grantSpend(plan.name,spend);
-   return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task:request.question,files,readMode:DISCOVERY_MODE,
-    report:{rows:request.rows,words:WORDS},...(contextVerbs.length?{contextVerbs}:{}),
-    ...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),
-    ...(architecture.status==="available"?{architecture:architecture.context}:{})},token});
+   const firstResult=await launch(vm,{config:{...base,report:{rows:request.rows,words:WORDS}},token});
+   if(!valid(firstResult))throw new SeamError("report_invalid");
+   const first=await checked(firstResult,request),selected=verificationRows(request,first);
+   let second=[];
+   if(selected.length&&firstResult.refusals<=REPORT_REFUSAL_LIMIT&&Date.now()+10_000<deadline){
+    try{
+     const verificationToken=store.beginReportVerification(plan.name,token);
+     try{const usage=store.usageForRun(plan.name).totals;
+      store.recordTrace(plan.name,"report.verification",{asked:selected.length,firstCalls:usage.calls,firstCharged:usage.charged,firstHeld:usage.heldMicrodollars});}catch{}
+     const refusalBudget=REPORT_REFUSAL_LIMIT-firstResult.refusals;
+     const result=await launch(vm,{config:{...base,report:{rows:selected,words:WORDS,verification:true,refusalBudget},
+      ...(Number.isSafeInteger(base.maxOutputTokens)?{maxOutputTokens:Math.min(base.maxOutputTokens,16384)}:{})},token:verificationToken});
+     if(valid(result,refusalBudget))second=await checked(result,{...request,rows:selected},true);
+    }catch{} // lease, provider, broker spend, worker or evidence failure: never retain an unverified verdict
+   }
+   return reconcileVerification(first,selected,second);
   }finally{store.revokeBroker(plan.name);}
  }});
- if(result===null||typeof result!=="object"||Object.keys(result).sort().join()!=="commit,repo,run,verdicts"||result.run!==plan.name||
-    result.repo!==repo.name||result.commit!==repo.commit||!Array.isArray(result.verdicts))throw new SeamError("report_invalid");
  if(store.get(plan.name)?.state!=="stopped")throw Error("cleanup unconfirmed");
- const served=store.servedFiles(plan.name),sources=new Map(),wanted=citedFiles(result.verdicts,request,served);
- // A file the controller cannot read again proves nothing: its rows become unsure.
- for(let i=0;i<wanted.length;i+=8)await Promise.all(wanted.slice(i,i+8).map(async path=>{
-  if(Date.now()<plan.expiresAt-45_000)try{sources.set(path,await readSource(path));}catch{}
- }));
- const rows=judge(result.verdicts,request,{served,sources}),text=reportText(rows);
+ const {rows,counts}=evaluated,text=reportText(rows);
  try{store.recordTrace?.(plan.name,"report.checked",{asked:rows.length,answered:rows.filter(r=>!CONTROLLER_BASIS.includes(r.basis)).length,
-  evidenceFailed:rows.filter(r=>r.basis==="evidence_failed").length});}catch{}
+  evidenceFailed:rows.filter(r=>r.basis==="evidence_failed").length,verification:counts});}catch{}
  // Durable before the first attempt: from here the claim cannot be given back until Sesh's answer is known.
  store.saveReport(plan.name,text);
  if(await sendReport({claim,report:text})!==true)throw new SeamError("report_unconfirmed");

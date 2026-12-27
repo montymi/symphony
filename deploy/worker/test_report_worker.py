@@ -7,7 +7,7 @@ from deepagents_worker import ConfigError, ToolError, Verdicts, numbered, run, v
 WORDS = {"basis": {"likely_real": ["no_guard", "weak_guard"], "likely_false": ["guard", "constant_input"],
                    "unsure": ["needs_callers", "needs_configuration"]},
          "reach": ["anyone", "unknown"], "impact": ["code_run", "none"], "unchecked": ["callers", "framework"],
-         "role": ["source", "guard"]}
+         "role": ["source", "guard", "caller"]}
 ROWS = [{"id": "F1", "path": "a.py", "line": 2, "rule": "exec", "key": "58ecf684"},
         {"id": "F2", "path": "a.py", "line": 3, "rule": "exec", "key": ""}]
 SOURCE = "def f(x):\n    exec(x)\n    exec('1')\n"
@@ -44,6 +44,15 @@ class ReportConfigTest(unittest.TestCase):
         for words in ({}, {**WORDS, "more": ["x"]}, {**WORDS, "reach": []}, {**WORDS, "reach": ["No Guard"]}):
             with self.subTest(words), self.assertRaises(ConfigError):
                 validate_config(config(report={"rows": ROWS, "words": words}))
+
+
+    def test_verifier_accepts_only_ordered_distinct_original_ids(self):
+        valid = {"rows": [ROWS[1]], "words": WORDS, "verification": True, "refusalBudget": 100}
+        validate_config(config(report=valid))
+        for bad in ({**valid, "verification": False}, {**valid, "rows": [ROWS[1], ROWS[0]]},
+                    {**valid, "rows": [ROWS[1], ROWS[1]]}, {**valid, "rows": [{**ROWS[1], "id": "F13"}]}):
+            with self.assertRaises(ConfigError):
+                validate_config(config(report=bad))
 
 
 class VerdictsTest(unittest.TestCase):
@@ -107,7 +116,7 @@ class ReportLoopTest(unittest.TestCase):
             ("read_source", {"path": "b.py"}),
             ("record_verdict", answer(cites=[cite])),
             ("record_verdict", answer(id="F2", verdict="unsure", basis="needs_callers", quote=""))])
-        self.assertEqual(set(result), {"run", "repo", "commit", "verdicts"})
+        self.assertEqual(set(result), {"run", "repo", "commit", "verdicts", "refusals"})
         self.assertEqual([v["id"] for v in result["verdicts"]], ["F1", "F2"])
         self.assertEqual(reads, ["a.py", "b.py"])
         self.assertEqual({t["function"]["name"] for t in bodies[0]["tools"]},
@@ -145,6 +154,41 @@ class ReportLoopTest(unittest.TestCase):
         result, bodies, _ = self.loop([[good, wrong]] * 12)
         self.assertEqual([v["id"] for v in result["verdicts"]], ["F1"])
         self.assertEqual(len(bodies), MAX_SAME_REFUSALS + 2)  # first new finding resets the streak once
+
+    def test_fresh_verification_requires_caller_and_can_correct_it(self):
+        cfg = config(files=["a.py", "b.py"], report={"rows": [ROWS[1]], "words": WORDS, "verification": True, "refusalBudget": 100})
+        basic = answer(id="F2", quote="exec('1')", unchecked=["framework"])
+        caller = {"role": "caller", "path": "b.py", "line": 2, "quote": "if x not in OK: raise ValueError"}
+        result, bodies, reads = self.loop([
+            ("record_verdict", basic),
+            ("read_source", {"path": "b.py"}),
+            ("record_verdict", {**basic, "cites": [caller]}),
+        ], cfg=cfg)
+        self.assertEqual(reads, ["a.py", "b.py"])
+        self.assertEqual([r["id"] for r in result["verdicts"]], ["F2"])
+        self.assertEqual(result["verdicts"][0]["cites"], [caller])
+        self.assertIn("Independent verification", bodies[0]["messages"][0]["content"])
+        self.assertTrue(any("verification needs a caller cite" in str(m.get("content")) for m in bodies[1]["messages"]))
+        self.assertNotIn("b.py", str(bodies[0]["messages"]))
+        self.assertEqual({t["function"]["name"] for t in bodies[0]["tools"]},
+                         {"read_findings", "read_source", "grep_source", "list_source", "record_verdict"})
+
+    def test_verification_uses_the_remaining_absolute_refusal_budget(self):
+        cfg = config(report={"rows": ROWS, "words": WORDS, "verification": True, "refusalBudget": 1})
+        good = ("record_verdict", answer(verdict="unsure", basis="needs_callers", quote=""))
+        bad = ("record_verdict", answer())
+        result, bodies, _ = self.loop([good, [bad, bad], good], cfg=cfg)
+        self.assertEqual(result["refusals"], 2)
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual([v["verdict"] for v in result["verdicts"]], ["unsure"])
+
+    def test_verifier_can_record_unsure_without_caller_and_has_reply_ceiling(self):
+        from deepagents_worker import VERIFY_MAX_REPLIES
+        cfg = config(report={"rows": ROWS, "words": WORDS, "verification": True, "refusalBudget": 100})
+        good = ("record_verdict", answer(verdict="unsure", basis="needs_callers", quote=""))
+        result, bodies, _ = self.loop([good] + [("read_findings", {})] * (VERIFY_MAX_REPLIES + 3), cfg=cfg)
+        self.assertEqual([r["verdict"] for r in result["verdicts"]], ["unsure"])
+        self.assertEqual(len(bodies), VERIFY_MAX_REPLIES)
 
     def test_a_cut_run_keeps_what_it_recorded_and_an_empty_one_fails(self):
         result, _, _ = self.loop([("record_verdict", answer())], fail_after=1)
