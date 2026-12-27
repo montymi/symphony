@@ -39,6 +39,7 @@
     source_edit_before_red: "it changed a source file before its tests were seen to fail", edit_outside_spec: "it changed a file no spec row names",
     test_tag_missing: "a test file lacks its SPEC_B tag", test_tag_already_there: "a SPEC_B tag was already in the test file before the run",
     red_proof_invalid: "the carried proof of failing tests did not check out", red_never_recorded: "its tests were never seen to fail first",
+    before_never_recorded: "the tests of the behavior it edits were never seen to pass on the old code", test_steps_missing: "a test does not carry its row's Given, When and Then",
     tests_changed_after_red: "it changed the tests after they were seen to fail", no_source_change: "it changed no source file",
   };
   const why = (code) => REASONS[code] || String(code || "").replace(/_/g, " ");
@@ -480,7 +481,7 @@
   const roundText = d => Number.isSafeInteger(d.round) && d.round > 0 ? "Round " + d.round : d.round === 0 ? "Final validation" : "Validation";
   function checkProgress(d) {
     if (!Number.isSafeInteger(d?.round) || d.round < 0 || !Number.isSafeInteger(d.total) || d.total < 2 || d.total > 16 || d.total % 2 ||
-        !(d.round === 0 ? d.phase === "delivery" : ["red", "green", "validation"].includes(d.phase)) ||
+        !(d.round === 0 ? d.phase === "delivery" : ["before", "red", "green", "validation"].includes(d.phase)) ||
         typeof d.stage !== "string" || !Object.hasOwn(checkStages, d.stage)) return null;
     const step = {round: d.round, phase: d.phase, total: d.total, stage: d.stage, text: checkStages[d.stage], detail: reasonText(d), bad: d.stage === "incomplete"};
     if (d.stage !== "check") return step;
@@ -500,12 +501,15 @@
       text: [d.index + " of " + d.total, target, d.check, result, span(duration)].join(" · ")};
   }
 
-  function redFeedback(d) {
+  // What a test-only round showed: BEFORE, that an edited behavior's test passes on today's code; RED, that every test fails there.
+  function proofFeedback(d) {
+    if (d.phase === "before" && ["recorded", "missing"].includes(d.before))
+      return {recorded: d.before === "recorded", status: "BEFORE " + d.before, detail: d.before === "recorded" ? "Today's behavior shown · Tests of the change next" : "Implementation locked"};
     if (d.phase !== "red" || !["recorded", "missing"].includes(d.red)) return null;
     const matched = specIds(d.matched), missing = specIds(d.missing);
     const detail = [d.red === "recorded" ? "Implementation unlocked" : "Implementation locked",
       matched && "Matched " + matched, missing && "Missing " + missing].filter(Boolean).join(" · ");
-    return {status: d.red === "recorded" ? "RED recorded" : "RED missing", detail};
+    return {recorded: d.red === "recorded", status: d.red === "recorded" ? "RED recorded" : "RED missing", detail};
   }
 
   function checksBox() {
@@ -565,13 +569,13 @@
     if (box.dataset.snapshot === key) { tickCheck(); return; }
     box.dataset.snapshot = key;
     const checks = [...rows.values()].sort((a, b) => a.index - b.index);
-    const failed = checks.find(c => c.bad), red = finish && redFeedback(finish);
+    const failed = checks.find(c => c.bad), red = finish && proofFeedback(finish);
     const receiptNote = receipt?.id ? "Receipt recorded" : receipt?.status === "unavailable" ? "Receipt unavailable" : ended ? "No receipt" : "Awaiting receipt";
     let status = latest.index ? latest.running ? "Running" : "Check " + latest.index + " · " + latest.result : latest.text;
     let tone = latest.bad ? "bad" : "live";
     if (red) {
       status = red.status;
-      tone = finish.red === "recorded" ? "live" : "bad";
+      tone = red.recorded ? "live" : "bad";
     } else if (done) {
       const incomplete = latest.bad || finish?.incomplete || receipt?.status === "incomplete" || (latest.stage !== "complete" && !finish && !receipt?.id);
       const failure = failed?.result || (incomplete ? "Incomplete" : finish?.passed === false || receipt?.status === "failed" ? "Failed" : "");
@@ -580,7 +584,7 @@
     }
     const badge = box.querySelector("[role=status]");
     badge.className = "pill " + tone;
-    const phase = latest.phase === "red" ? "RED" : latest.phase === "green" ? "GREEN" : "";
+    const phase = ["before", "red", "green"].includes(latest.phase) ? latest.phase.toUpperCase() : "";
     const title = [roundText(latest), !red && phase, status].filter(Boolean).join(" · ");
     if (badge.textContent !== title) badge.textContent = title;
     const completed = checks.filter(c => !c.running).length;
@@ -751,9 +755,11 @@
           el("p", "qa-muted", (contract.pr ? "PR #" + contract.pr + " · parent " + contract.head.slice(0, 12) + " · " : "") +
             "Ariadne at " + contract.base.slice(0, 12) + " · " + contract.cases.length + " behaviors"),
           el("p", "", red + ". " + (green ? "The final suite passed with the same tests." : "No matching GREEN receipt for this run.")));
+        if (contract.corrections) parity.append(el("p", "", "The tests were corrected " + (contract.corrections === 1 ? "once" : num(contract.corrections) + " times") +
+          " after they first failed. Check that they were not weakened."));
         for (const [index,item] of contract.cases.entries()) {
           const line = el("div", "qa-criterion");
-          line.append(el("strong", "", item.id + " · L" + (5 + index) +
+          line.append(el("strong", "", item.id + " · L" + (5 + index) + (item.edit ? " · edit, passed on the old code first" : "") +
             (item.failed ? " · failure observed" + (item.check ? " in " + item.check : "") : " · test mapped, failure unconfirmed")),
             el("div", "qa-muted", matrix.files[item.source].path + " → " + matrix.files[item.test].path));
           parity.append(line);
@@ -1169,8 +1175,8 @@
     }
     else if (kind === "checks.finished") {
       label = "checks ended";
-      const red = redFeedback(d);
-      bad = red ? d.red === "missing" : d.passed === false;
+      const red = proofFeedback(d);
+      bad = red ? !red.recorded : d.passed === false;
       text = [roundText(d), red?.status || (d.incomplete ? "incomplete" : bad ? "failed" : "see QA for recorded evidence"), red?.detail, reasonText(d)].filter(Boolean).join(" · ");
     }
     else if (kind === "context.request" || kind === "context.read" || kind === "context.failed") {

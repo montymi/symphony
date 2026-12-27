@@ -96,14 +96,23 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   }
  };
  const marker=p=>`<!-- symphony run=${p.run} base=${p.base} head=${p.head} -->`;
+ // Row ids, paths and counts only; the approved wording stays in Sesh.
+ const cell=s=>"`"+s.replace(/[`|]/g,"?")+"`";
+ const acceptanceBlock=a=>"\n\n### Acceptance criteria\n\n| Row | Source | Test | Shown by the checks |\n| --- | --- | --- | --- |\n"+
+  a.cases.map(c=>`| ${c.id} | ${cell(c.source)} | ${cell(c.test)} | ${c.edit?"passed on the old code as the old behavior, then ":""}failed on the old code, passes on the new |`).join("\n")+
+  "\n\nEach test carries its row's Given, When and Then as comments. Check that the code under each step does what it says."+
+  (a.corrections?` **The tests were corrected ${a.corrections===1?"once":a.corrections+" times"} after they first failed.** Check that they were not weakened.`:"");
  const bodyFor=p=>(p.target?p.target.priorBody+"\n\n## Refinement from "+p.target.head+"\n\nTechnical contract \`"+p.target.contract+"\`\n\n":"")+`Ticket #${p.ticketId} in ${p.session}; symphony run ${p.run}; approved revision ${p.revision}. Controller-validated proposal; human review required.`+
-  (p.validation?receiptBlock(p.validation):"")+"\n\n"+marker(p);
+  (p.validation&&p.acceptance?acceptanceBlock(p.acceptance):"")+(p.validation?receiptBlock(p.validation):"")+"\n\n"+marker(p);
  const checkPlan=p=>{
   if(!p||p.version!==1||p.repo!==repoName||!RUN.test(p.run)||!isTicketId(p.ticketId)||!Number.isSafeInteger(p.revision)||p.revision<1||
     !Number.isSafeInteger(p.claimId)||p.claimId<1||!/^sha256:[0-9a-f]{64}$/.test(p.textHash??"")||!Number.isSafeInteger(p.expiresAt)||
     !BRANCH.test(p.baseName??"")||p.baseName.includes("..")||p.branch!==(p.target?p.target.branch:branchFor(p.ticketId,p.session,p.title))||
     fileScopeHash(p.scope)!==scopeHash||!SHA.test(p.base??"")||!SHA.test(p.baseTree??"")||!SHA.test(p.tree??"")||p.commit?.tree!==p.tree||
     JSON.stringify(p.commit.parents)!==JSON.stringify(parentsOf(p))||commitId(p.commit)!==p.head||
+    (p.acceptance!==undefined&&(!Array.isArray(p.acceptance.cases)||!p.acceptance.cases.length||p.acceptance.cases.length>24||
+      p.acceptance.cases.some(c=>!/^B[1-9]\d{0,3}$/.test(c?.id)||!allowed.has(c.source)||!allowed.has(c.test)||typeof c.edit!=="boolean")||
+      !Number.isSafeInteger(p.acceptance.corrections)||p.acceptance.corrections<0))||
     p.body!==bodyFor(p))throw fail("delivery_plan_invalid");
   if(p.target){
    const t=p.target;
@@ -161,13 +170,13 @@ export function githubWriter({token,readToken,repo:repoName,files,newFiles=[],re
   plan.tree=trees.at(-1).sha;
   return {blobs,trees};
  };
- const prepare=async({repo,replacements,claim,run,title,session,target})=>{
+ const prepare=async({repo,replacements,claim,run,title,session,target,acceptance})=>{
   if(repo?.name!==repoName||!SHA.test(repo.commit)||!isTicketId(claim?.id)||claim.service!==policy().service.id||!Number.isSafeInteger(claim.ready_revision)||claim.ready_revision<1||
     !Number.isSafeInteger(claim.claim_id)||claim.claim_id<1||!/^sha256:[0-9a-f]{64}$/.test(claim.text_hash??"")||!RUN.test(run)||!replacements||Array.isArray(replacements)||typeof replacements!=="object")throw Error("writer binding refused");
   const entries=checkedEntries(replacements);
   const branch=target?.branch??branchFor(claim.id,session,title),headline=title.split("\n")[0].trim().slice(0,200);
   const plan={version:1,run,repo:repoName,ticketId:claim.id,revision:claim.ready_revision,claimId:claim.claim_id,textHash:claim.text_hash,
-   expiresAt:Date.parse(claim.expires_at),branch,base:repo.commit,title,session,scope,...(target?{target}:{})};
+   expiresAt:Date.parse(claim.expires_at),branch,base:repo.commit,title,session,scope,...(target?{target}:{}),...(acceptance?{acceptance}:{})};
   fresh(plan);
   plan.baseName=(await get("")).default_branch;
   if(typeof plan.baseName!=="string"||!BRANCH.test(plan.baseName)||plan.baseName.includes(".."))throw Error("invalid default branch");

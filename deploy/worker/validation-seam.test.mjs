@@ -435,8 +435,8 @@ async function jestCandidate(stdout,stderr,ids,verify){
  const check={name:"frontend-tests",cmd:"npm",cwd:"frontend",args:["test","--","--watchAll=false"],timeoutMs:600000};
  await withPolicy(doc=>doc.profiles.default.checks.unshift(check),async()=>{
   const path="frontend/Editor.test.js";
-  const cycle=testCycle({cases:ids.map(id=>({id,test:path,source:"frontend/Editor.js"}))});
-  const replacements={[path]:ids.map(id=>'test("SPEC_'+id+'",()=>expect(false).toBe(true));').join("\n")};
+  const cycle=testCycle({cases:ids.map(id=>({id,test:path,source:"frontend/Editor.js",given:"a draft",when:"it is saved",then:"it is kept"}))});
+  const replacements={[path]:ids.map(id=>'test("SPEC_'+id+'",()=>{\n // Given a draft\n // When it is saved\n save();\n // Then it is kept\n expect(false).toBe(true);\n});').join("\n")};
   let calls=0;
   const sb=fakeSandbox({result:cmd=>{
    if(cmd==="npm"&&++calls===2)return {exitCode:1,stdout:async()=>stdout,stderr:async()=>stderr};

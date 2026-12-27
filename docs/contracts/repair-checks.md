@@ -6,7 +6,7 @@ repository's trusted checks on its current proposal (`run_checks`), read what fa
 ## Flow
 
 1. The controller registers a closure for the run before the worker starts (controller memory only). The launch envelope
-   carries `repairRounds` (3), so the worker offers the tool and says so in its prompt.
+   carries `repairRounds` (the rounds left in the current phase, 3 for a new run), so the worker offers the tool and says so in its prompt.
 2. `run_checks` sends the worker's current edits as `checks.start` on the existing `/v1/operation` route. The controller applies
    them to the pinned files with the same rules as a final proposal, prepares the candidate, and runs the same validation in the
    same trusted sandbox that delivery requires.
@@ -28,7 +28,8 @@ candidate preparation, candidate checks and cleanup. Each check shows its positi
 The viewer polls while checks run, including fresh delivery validation after worker shutdown. Replay follows the selected
 time. Earlier runs retain only the events they recorded.
 
-For a technical spec, the RED round tests the proposed regressions. The controller identifies matched and missing
+For a technical spec, a row that edits behavior starts with a BEFORE round: its test, stating today's behavior, passes on
+the code as it is. The RED round tests the proposed regressions. The controller identifies matched and missing
 behavior IDs when the round finishes. Only **RED recorded** unlocks implementation. A test failure by itself cannot
 unlock implementation. GREEN checks validate the implementation with the locked tests. Final validation uses round
 zero and runs only if the controller needs a fresh receipt.
@@ -44,7 +45,13 @@ An interrupted trace or a missing viewer cannot change a result, grant access or
 
 ## Bounds
 
-- At most 3 rounds and one at a time. A round starts only if it can finish before the worker's sandbox ends, estimated as the previous round's duration plus a quarter and half a minute (15 minutes before the first). A refused round tells the agent to finish; the controller then validates the final proposal after the worker stops, inside the rest of the lease.
+- At most 3 rounds in each phase (BEFORE, RED, GREEN, and corrections of the tests after RED), 16 in all, and one at a time.
+  Without a technical spec there is one phase. A proposal the rules refuse before anything runs costs no round of its phase.
+- A round that corrects the tests after RED runs the checks twice: the corrected tests with the old sources, then, if they fail
+  there, the whole proposal. Each run keeps its own receipt and number.
+- When the last correction is proven, the test files are locked. A last correction that proves nothing leaves them open and
+  tells the agent to put back the tests RED was recorded with.
+- A round starts only if it can finish before the worker's sandbox ends, estimated as the previous round's duration plus a quarter and half a minute (15 minutes before the first). A refused round tells the agent to finish; the controller then validates the final proposal after the worker stops, inside the rest of the lease.
 - A run needs a live broker grant for this exact run; a revoked grant gets 403.
 - The worker receives the last 12 KiB of scrubbed output from the first failing check. During RED the controller
   gives priority to a failure with no matching assertions and names the missing behaviors. Mapped candidate

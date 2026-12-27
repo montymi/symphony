@@ -163,6 +163,19 @@ class LiveChecksTest(unittest.TestCase):
         expect(status).to_contain_text("Timed out")
         expect(panel).not_to_contain_text("Candidate")
 
+        # An edited behavior is first shown working on today's code.
+        event("checks.started", round=4)
+        progress("check", phase="before", round=4, **base, outcome="passed", durationMs=3000)
+        poll()
+        expect(status).to_contain_text("Round 4 · BEFORE")
+        progress("check", phase="before", round=4, **candidate, outcome="passed", durationMs=3000)
+        progress("complete", phase="before", round=4)
+        event("checks.finished", round=4, phase="before", passed=True, before="recorded")
+        poll()
+        expect(status).to_contain_text("BEFORE recorded")
+        expect(panel).to_contain_text("Tests of the change next")
+        expect(panel).not_to_contain_text("Implementation unlocked")
+
         # Seek to the first running check. A later poll during replay must not
         # reveal future failed scenarios until the viewer returns to live.
         slider = page.locator("#pb-slider")

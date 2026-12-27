@@ -103,9 +103,9 @@ export function createQualityMatrix(db,priorRed){
     red&&receiptId(JSON.parse(red.receipt))===proof.roundReceipt&&spec.cases.every(item=>JSON.parse(red.receipt).checks.some(c=>c.on==="candidate"&&c.name===proof.checks[item.id]&&c.outcome==="failed"))&&
     db.prepare("SELECT digest FROM validation_receipts WHERE run_name=?").get(name)?.digest===green);
    put(name,"contract",{run:name,spec:spec.id,graph:spec.graph,base:spec.base,green,round:red.round,
-    red:proof.roundReceipt,tests:proof.tests,...(proof.redRun?{redRun:proof.redRun}:{}),
+    red:proof.roundReceipt,tests:proof.tests,...(proof.corrections?{corrections:proof.corrections}:{}),...(proof.redRun?{redRun:proof.redRun}:{}),
     ...(spec.parent?{pr:spec.parent.number,head:spec.parent.head,parent:spec.parent.run}:{}),
-    cases:spec.cases.map(c=>({id:c.id,source:paths.indexOf(c.source),test:paths.indexOf(c.test),check:proof.checks[c.id],failed:proof.failed.includes(c.id)}))});
+    cases:spec.cases.map(c=>({id:c.id,source:paths.indexOf(c.source),test:paths.indexOf(c.test),check:proof.checks[c.id],failed:proof.failed.includes(c.id),...(c.was?{edit:true}:{})}))});
   },
   candidate(name,plan,replacements,receipt){
    const {run,pre,scopeHash}=bound(name);

@@ -12,6 +12,19 @@ Technical Compare the submitted revision with the locked row before saving.
 B1 | app/edit.py | tests/test_edit.py | Given a stale draft When the owner saves Then refuse the write and preserve the newer text
 ```
 
+The rows are the acceptance criteria. A row describes new behavior, or, when it ends in `Was <what happens today>`, a change to behavior that exists:
+
+```text
+B2 | app/edit.py | tests/test_edit.py | Given a stale draft When the owner saves Then refuse the write Was overwrite the newer text
+```
+
+- **New behavior** is proven in two steps. RED: its test fails on the old code. GREEN: the same test passes on the new code.
+- **An edit** is proven in three. BEFORE: a test of today's behavior passes on the old code. RED: the same test, edited to the new outcome, fails there. GREEN: it passes on the new code.
+
+Write `Was` whenever the row changes what the code already does. `Was` and `Then` must differ. Symphony cannot tell from the text that a row without `Was` changes existing behavior.
+
+A source or test file in the approved scope that no row names cannot be changed. Approved documents (`.md`, `.mdx`, `.rst`, `.adoc`) need no row: they open once RED is recorded, and never count as the fix.
+
 For a refinement, replace the first line with the following form. Use the **latest submitted run** on the draft, its PR number and its exact head.
 
 ```text
@@ -40,6 +53,20 @@ told the runner crashed, not that its test did not fail.
 
 ## Evidence and acceptance
 
+- Each test carries its row. Inside the test for `B1`, comments state the row's own words in order, with the code that acts under `When` and the code that asserts under `Then`. During BEFORE, `Then` takes the words after `Was`. A test without its steps is refused, naming the row, before any check runs.
+
+  ```python
+  def test_SPEC_B1_stale_draft(self):
+      # Given a stale draft
+      draft = self.stale_draft()
+      # When the owner saves
+      reply = self.save(draft)
+      # Then refuse the write and preserve the newer text
+      self.assertEqual(reply.status_code, 409)
+  ```
+
+  This ties a test to its criterion for the reviewer. It cannot show that the code under a step does what the step says.
+- The pull request lists each row with its files and how it was proven, and says how often the tests were corrected after RED. It holds ids and paths, not the ticket's wording.
 - Write only mapped regressions first. Use names such as `test_SPEC_B1` for Django or a Jest title containing `SPEC_B1`. Each mapped assertion failure must be visible in the bounded output of a candidate test suite after a passing baseline. A matching failure in a test-only round allows another configured suite to run. The failed receipt remains ineligible for delivery.
 - Once all failures are observed, preserve the exact tests and implement the fixes in mapped sources. Both the proposal journal and final file comparison enforce the phase boundaries. All configured checks must pass on the pinned base and exact candidate and the sandbox must stop. The viewer links source and test paths, failure observations, graph and contract digests, receipts and parent identity without copying ticket prose.
 - The new commit has the old PR head as its sole parent. Only the original same-repository open draft can advance. Git receive-pack compares the previous object ID atomically, including against rewinds. After an uncertain push the controller checks the exact ref, commit and PR before updating the receipt. It preserves the old PR body and appends new evidence. A lost attempt with an unconfirmed head retains the lock for reconciliation. No force push, automatic merge or reviewer approval.
@@ -50,7 +77,7 @@ told the runner crashed, not that its test did not fail.
 Obtain fresh approval for the unchanged refinement ticket. Symphony verifies the submitted PR and the current Ariadne snapshot on every claim. It then considers only the newest earlier attempt of that ticket. The attempt must have stopped with its grant revoked and no delivery started. The approved text, technical spec, owner and issuer, repository, base, scope, submitted run, PR number and head must match. The controller replays the full encrypted journal against the pinned sources. If that journal is expired, damaged or ineligible, work starts from the verified submitted PR. Symphony never searches past a newer attempt for older edits. Setting `SYMPHONY_RESUME=off` also starts from the submitted PR.
 
 - **RED** resumes partially written tests. Only mapped tests can change until every required assertion fails against the submitted implementation.
-- **GREEN** resumes implementation with the exact tests locked. When RED is accepted, the controller seals the test digest, behavior IDs, failed checks, originating round and receipt digest with the admission, contract and Ariadne context. The evidence shares the journal's 14-day lifetime. A mapped test may still be corrected after RED: the next check round runs the corrected tests with the sources as they were before the run, and they replace the sealed ones only if every required assertion fails there. Until then the run cannot be delivered, and a resume from that state starts in RED again. A retry verifies that evidence, the original receipt and the replayed tests before allowing source edits.
+- **GREEN** resumes implementation with the exact tests locked. When RED is accepted, the controller seals the test digest, behavior IDs, failed checks, originating round and receipt digest with the admission, contract and Ariadne context. The evidence shares the journal's 14-day lifetime. A mapped test may still be corrected after RED: the next check round runs the corrected tests with the sources as they were before the run, and they replace the sealed ones only if every required assertion fails there. The same round then tries the implementation against them. Until then the run cannot be delivered, and a resume from that state starts in RED again. A retry verifies that evidence, the original receipt and the replayed tests before allowing source edits.
 - If a journal has implementation edits but no saved RED evidence, or the Ariadne context changed, the controller spends one of the new run's check rounds on just the saved tests against the submitted code. A successful reproduction restores the implementation. Otherwise the worker receives only the submitted code and saved tests for repair. An invalid authenticated record disqualifies the attempt.
 
 The viewer identifies the attempt supplying the edits and the run and round that established RED. These can differ across several retries. A prior GREEN result never authorizes delivery. The new claim must validate its exact candidate and recheck the original PR head before advancing the draft.

@@ -9,7 +9,7 @@ const refuse=()=>{throw Error("refinement_resume_refused");};
 // Restore the submitted implementation and apply only later regression edits.
 // This also allows older journals to earn fresh RED without testing the fix.
 function testProjection(base,state,spec){
- const tests=new Set(spec.cases.map(c=>c.test)),sources=new Set(spec.cases.map(c=>c.source));
+ const tests=new Set(spec.cases.map(c=>c.test)),sources=new Set([...spec.cases.map(c=>c.source),...(spec.docs??[])]);
  if(JSON.stringify(state.edits.slice(0,base.edits.length))!==JSON.stringify(base.edits))refuse();
  const out={edits:[...base.edits],newFiles:{...base.newFiles}};
  let implementation=false;

@@ -87,40 +87,32 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
       try{store.saveRefinementRed(plan.name,scope,contract,redRound,cycle.proof);}
       catch{try{store.recordTrace?.(plan.name,"checkpoint.unavailable",{kind:"red"});}catch{}}
      };
-     if(repairing)store.repairChecks.register(plan.name,{deadline:workerEnds,permits:cycle?.permits,check:async(state,round)=>{
+     // What the tests looked like, as the agent sent them, when they were last proven. A later proposal that differs is a
+     // correction, which has rounds of its own.
+     let provenTests,testsLocked=false;
+     const testsOf=state=>!Array.isArray(state?.edits)?undefined:JSON.stringify([state.edits.filter(e=>cycle.tests.includes(e?.path)),
+      cycle.tests.map(p=>state.newFiles?.[p]??null)]);
+     const phaseOf=state=>!cycle?"validation":cycle.ready&&provenTests!==undefined&&state!==undefined&&testsOf(state)!==provenTests?"correct":cycle.phase;
+     const permits=cycle&&(path=>cycle.permits(path)&&!(testsLocked&&cycle.tests.includes(path)));
+     if(repairing)store.repairChecks.register(plan.name,{deadline:workerEnds,permits,phase:phaseOf,check:async(state,round,{roundsLeft,phase:budget,next}={})=>{
+       const began=Date.now();
        // A later attempt supersedes the previous result, even on the same commit.
        // Clear it before the first await, including for aborted or incomplete rounds.
        lastGood=undefined;
        // The agent's current proposal, held to the same rules as its final one, then the same trusted checks that delivery requires.
-       const roundsLeft=store.repairChecks.rounds-round;
-       let phase=!cycle?"validation":cycle.ready?"green":"red";
-       const say=(r,feedback=r.invalid?{reason:"proposal"}:{})=>{
+       const teller=(round,phase)=>(r,feedback=r.invalid?{reason:"proposal"}:{})=>{
          const {passed,failed}=r;
          const detail=failed?{on:failed.on,check:failed.name,outcome:failed.outcome}:passed?{}:{incomplete:true};
          try{store.recordTrace?.(plan.name,"checks.finished",{round,phase,passed,...detail,...feedback});}catch{}
          return {passed,text:reportText({round,roundsLeft,...r})};
        };
-       if(!state||!Array.isArray(state.edits)||(state.newFiles!==undefined&&(typeof state.newFiles!=="object"||state.newFiles===null||Array.isArray(state.newFiles))))return say({passed:false,invalid:true});
-       const originals={};
-       try{
-         for(const path of new Set(state.edits.map(e=>e?.path))){
-           if(!files.includes(path))return say({passed:false,invalid:true});
-           originals[path]=await readSource(path);
-         }
-         const candidate=applyEdits({edits:state.edits,newFiles:state.newFiles??{},files,addable:newFiles,originals});
-         if(cycle){
-          try{cycle.check(candidate);}
-          catch{
-           say({passed:false,invalid:true},{reason:"contract"});
-           return {passed:false,text:cycle.ready?"Keep the exact regression tests and change only contracted sources.":"Propose only the mapped tests, each with its SPEC_B number, before implementation."};
-          }
-         }
-         // A test changed after RED has no proof. Prove it again with the sources as they were, keeping the agent's
-         // implementation aside: this round says nothing about that implementation.
-         const correcting=!!cycle?.ready&&!cycle.unchanged(candidate);
-         const proving=!!cycle&&(!cycle.ready||correcting);
-         if(correcting)phase="red";
-         const tried=correcting?cycle.redView(candidate):candidate;
+       const refused=(text,feedback)=>{
+         const report=teller(round,!cycle?"validation":cycle.phase)({passed:false,invalid:true},feedback);
+         return {passed:false,ran:false,text:text??report.text};
+       };
+       // One run of the trusted checks on `tried`, in one phase.
+       const run=async(tried,phase,round,correcting)=>{
+         const say=teller(round,phase),proving=phase==="red";
          const onProgress=validationProgress(store,plan.name,repo,contract,round,phase);
          const prepared=await preparePR({repo,target,replacements:tried,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode});
          const failures=[];
@@ -136,10 +128,19 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          // The viewer and contract use only the content-free receipt.
          try{store.saveValidationRound?.(plan.name,round,prepared,receipt);}catch{}
          const bad=receipt.checks.find(c=>!["passed","not_run"].includes(c.outcome));
+         const failed=bad&&{on:bad.on,name:bad.name,outcome:bad.outcome,output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""};
+         if(phase==="before"){
+          const accepted=cycle.before(tried,receipt,skipBase);
+          const report=say(failed?{passed:false,failed}:{passed:accepted},{before:accepted?"recorded":"missing"});
+          return {accepted,passed:false,text:accepted?
+           "BEFORE recorded: those tests pass on the code as it is today. Now edit each of them to its new Then, add the tests for the other rows, and run the checks again. They must fail.":
+           "BEFORE missing. The tests of the rows with a Was must pass on the code as it is today, and be the only change. Do not implement yet.\n"+report.text};
+         }
          if(proving){
           const accepted=cycle.red(tried,receipt,failures,skipBase);
           if(accepted){
            redRound=round;
+           provenTests=testsOf(state);
            if(streaming)persistRed();
           }
           const matched=[...new Set(failures.flatMap(cycle.matches))];
@@ -154,11 +155,11 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
             "This is the runner or its setup, not your assertion: fix an import or collection error in your tests if there is one; otherwise it needs the owner."
            :missing.length?" No matching assertion for "+missing.join(", ")+".":" Check the baseline, suite results and cleanup.";
           const next=accepted?"RED recorded. Preserve the test files exactly. "+(correcting?"Your implementation was left out of this round: run the checks again to test it.":"Now implement the contracted fixes."):
-           "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. "+(correcting?"Your changed tests do not count until they do.":"Do not implement yet.");
-          return {passed:false,text:next+"\n"+report.text};
+           "RED missing."+reason+" Make each SPEC_B test fail on its own assertion. Setup and lookup errors do not count. "+
+           (correcting?"Your changed tests do not count until they do."+(roundsLeft?"":" You have no corrections left: put the test files back exactly as they were when RED was last recorded."):"Do not implement yet.");
+          return {accepted,passed:false,text:next+"\n"+report.text};
          }
-         if(bad)return say({passed:false,failed:{on:bad.on,name:bad.name,outcome:bad.outcome,
-           output:failure?.name===bad.name&&failure.on===bad.on?failure.output:""}});
+         if(bad)return say({passed:false,failed});
          // A candidate-only round is progress, not delivery evidence: leave lastGood unset so delivery validates both sides.
          if(skipBase){
           validateReceipt(receipt,prepared,{candidateOnly:true});
@@ -170,8 +171,46 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
          validateReceipt(receipt,prepared);
          lastGood={head:prepared.head,validation:receipt};
          return say({passed:true});
+       };
+       if(!state||!Array.isArray(state.edits)||(state.newFiles!==undefined&&(typeof state.newFiles!=="object"||state.newFiles===null||Array.isArray(state.newFiles))))return refused();
+       const originals={};
+       let at=round,phase=!cycle?"validation":cycle.phase;
+       try{
+         for(const path of new Set(state.edits.map(e=>e?.path)))if(!files.includes(path))return refused();
+         for(const path of new Set(state.edits.map(e=>e.path)))originals[path]=await readSource(path);
+         let candidate;
+         try{candidate=applyEdits({edits:state.edits,newFiles:state.newFiles??{},files,addable:newFiles,originals});}
+         catch(error){teller(round,phase)({passed:false},{reason:validationReason(error)});return {passed:false,ran:false,text:reportText({passed:false,round,roundsLeft,invalid:true})};}
+         if(cycle){
+          try{cycle.check(candidate);}
+          catch(error){
+           const steps=error?.detail==="test_steps_missing"?" "+error.cases.join(", ")+": the test does not carry its row. In each named test write the row's own words as comments, in order: "+
+            "Given, then When above the code that acts, then Then above the code that asserts"+(cycle.phase==="before"?". For now, Then takes the words after Was.":"."):"";
+           return refused((cycle.phase==="green"?"Keep the regression tests, each with its SPEC_B number, and change only contracted sources.":
+            cycle.phase==="before"?"Propose only the tests of the rows that have a Was, each with its SPEC_B number, before anything else.":
+            "Propose only the mapped tests, each with its SPEC_B number, before implementation.")+steps,{reason:"contract"});
+          }
+         }
+         // A test changed after RED has no proof. Prove it again with the sources as they were, then, in this same round, try the
+         // agent's implementation against it.
+         const correcting=!!cycle?.ready&&!cycle.unchanged(candidate);
+         if(!correcting)return await run(candidate,phase,round,false);
+         phase="red";
+         const old=cycle.redView(candidate),red=await run(old,phase,round,true);
+         const implemented=Object.keys(candidate).some(p=>candidate[p]!==old[p]);
+         const spare=Date.now()+Math.ceil((Date.now()-began)*1.25)+30000<=workerEnds;
+         let report=red;
+         if(red.accepted&&implemented&&spare&&next){
+          phase="green";at=next();
+          try{store.recordTrace?.(plan.name,"checks.started",{round:at});}catch{}
+          const green=await run(candidate,phase,at,false);
+          report={...green,text:"The corrected tests fail on the old code, as they must. "+(green.passed?"":"Then your implementation was tried against them. ")+green.text};
+         }
+         // The last correction is spent on tests that are proven. Another change could never be, and would lose the whole run.
+         testsLocked=budget==="correct"&&roundsLeft===0&&red.accepted;
+         return {passed:report.passed,text:report.text,...(testsLocked?{testsLocked:true}:{})};
        }catch(error){
-         return say({passed:false},{reason:validationReason(error)});
+         return teller(at,phase)({passed:false},{reason:validationReason(error)});
        }
      }});
      const previous=!contract&&store.previousProposal?.(plan.name,scope);
@@ -227,6 +266,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
         state:cycle.ready?prior.state:prior.tests};
       }
      }
+     if(cycle?.ready)provenTests??=testsOf(seed?.state);
      if(Date.now()>=workerEnds)throw Error("worker deadline");
      streaming=store.startProposalJournal?.(plan.name,scope,seed,Date.now(),contract)===true;
      if(parent&&!streaming)throw Error("parent proposal unavailable");
@@ -234,7 +274,7 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
      if(streaming&&seed)try{store.recordTrace?.(plan.name,"proposal.resumed",{sourceRun:seed.parent,inherited:seed.state.edits.length+Object.keys(seed.state.newFiles).length,dropped:seed.dropped,
       ...(seed.phase?{phase:seed.phase}:{}),...(seed.implementationWithheld?{implementationWithheld:true}:{}),
       ...(cycle?.ready?{redRun:cycle.proof.redRun??plan.name,redRound:cycle.proof.redRound??redRound}:{})});}catch{}
-     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task:agentTask,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:store.repairChecks.rounds-usedRounds}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
+     return await launch(vm,{config:{broker,run:plan.name,repo:repo.name,commit:repo.commit,task:agentTask,files,...(contextVerbs.length?{contextVerbs}:{}),...(streaming?{proposalJournal:true}:{}),...(repairing?{repairRounds:Math.max(1,store.repairChecks.left(plan.name))}:{}),...(readMode===undefined?{}:{readMode}),...(Number.isSafeInteger(limits?.maxOutputTokens)?{maxOutputTokens:limits.maxOutputTokens}:{}),...(newFiles.length?{newFiles}:{}),...(architecture?.status==="available"?{architecture:architecture.context}:{})},token});
    }finally{store.repairChecks?.unregister(plan.name);store.revokeBroker(plan.name);}
  }});
  if(!result||result.run!==plan.name||result.repo!==repo.name||result.commit!==repo.commit)throw Error("invalid worker proposal");
@@ -264,7 +304,9 @@ export async function executeApproved({store,claim,repo,session,task,approvedTex
  if(Date.now()>=plan.expiresAt-30000||store.get(plan.name)?.state!=="stopped")throw Error("claim expired or cleanup unconfirmed");
  if(typeof preparePR!=="function"||typeof verifyPR!=="function")throw Error("validation receipt runtime missing");
  const proof=cycle?.finish(replacements);
- const deliveryArgs={repo,target,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode};
+ // The pull request lists each accepted row with its files and how it was proven, and says when a test was corrected on the way.
+ const acceptance=contract&&{cases:contract.cases.map(({id,source,test,was})=>({id,source,test,edit:!!was})),corrections:proof.corrections??0};
+ const deliveryArgs={repo,target,replacements,claim,run:plan.name,title:task.split("\n")[0],session,files,newFiles,readMode,...(acceptance?{acceptance}:{})};
  const prepared=await preparePR(deliveryArgs);
  if(restored&&(prepared.tree!==restored.tree||prepared.baseTree!==restored.baseTree))throw Error("restored candidate tree mismatch");
  // Optional preservation occurs only after the worker is stopped and its exact

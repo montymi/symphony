@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import {createCandidateCheckpoints, checkpointKey} from "./candidate-checkpoints.mjs";
 import {createQualityMatrix} from "./quality-matrix.mjs";
 import {createProposalJournal} from "./proposal-journal.mjs";
-import {createRepairChecks} from "./repair-checks.mjs";
+import {createRepairChecks,MAX_ROUND_NUMBER} from "./repair-checks.mjs";
 import { mkdirSync, chmodSync, lstatSync, openSync, closeSync, constants } from "node:fs";
 import { planRun } from "./lifecycle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -610,7 +610,7 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
     saveValidationRound(name,round,plan,receipt,now=Date.now()) {
       return transaction(()=>{
         const run=get(name);
-        if(run?.state!=="running"||!Number.isSafeInteger(round)||round<1||round>10||plan?.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||
+        if(run?.state!=="running"||!Number.isSafeInteger(round)||round<1||round>MAX_ROUND_NUMBER||plan?.run!==name||plan.repo!==run.repo||plan.base!==run.commit_sha||
           plan.ticketId!==run.ticket_id||plan.revision!==run.revision||!Number.isSafeInteger(now)||now<run.updated_at)throw Error("validation round denied");
         validateReceipt(receipt,plan,{requirePassed:false});
         db.prepare("INSERT OR IGNORE INTO validation_rounds VALUES(?,?,?,?,?)").run(name,round,receiptId(receipt),JSON.stringify(receipt),now);

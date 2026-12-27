@@ -2,6 +2,7 @@
 // deliberately independent of the current check policy: an old receipt proves
 // only what ran on its recorded objects, not that today's policy or PR passes.
 import {createHash} from "node:crypto";
+import {MAX_ROUND_NUMBER} from "./repair-checks.mjs";
 const sha40=/^[0-9a-f]{40}$/;
 const sha64=/^[0-9a-f]{64}$/;
 const hex=(v,re)=>typeof v==="string"&&re.test(v);
@@ -18,7 +19,7 @@ export function validationEvidence(store,run){
 // final one; a damaged round shows as unavailable without hiding the others.
 export function validationRounds(store,run){
  try{
-  return (store.validationRounds?.(run.name)??[]).slice(0,10).map(r=>({round:r.round,at:r.at,...project({id:r.id,receipt:r.receipt},run)}));
+  return (store.validationRounds?.(run.name)??[]).slice(0,MAX_ROUND_NUMBER).map(r=>({round:r.round,at:r.at,...project({id:r.id,receipt:r.receipt},run)}));
  }catch{return [];}
 }
 function project(record,run){
