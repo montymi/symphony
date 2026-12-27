@@ -77,26 +77,28 @@ class VerdictsTest(unittest.TestCase):
 
 
 class ReportLoopTest(unittest.TestCase):
-    def loop(self, steps, fail_after=None):
+    def loop(self, steps, fail_after=None, *, cfg=None, source=SOURCE):
         bodies, reads = [], []
         def broker(req):
             body = json.loads(req.content)
             if req.url.path == "/v1/operation":
                 self.assertIn(body["kind"], ("repo.read", "repo.list"))
                 reads.append(body["path"])
-                return httpx.Response(200, json={"result": {"a.py": SOURCE, "b.py": HELPER}[body["path"]]})
+                return httpx.Response(200, json={"result": {"a.py": source, "b.py": HELPER}[body["path"]]})
             i = len(bodies)
             bodies.append(body)
             if fail_after is not None and i >= fail_after:
                 return httpx.Response(403, json={"error": "refused"})
             message = {"role": "assistant", "content": None if i < len(steps) else "Done"}
             if i < len(steps):
-                name, args = steps[i]
-                message["tool_calls"] = [{"id": "c%d" % i, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]
+                calls = steps[i] if isinstance(steps[i], list) else [steps[i]]
+                message["tool_calls"] = [{"id": "c%d_%d" % (i, j), "type": "function",
+                                          "function": {"name": name, "arguments": json.dumps(args)}}
+                                         for j, (name, args) in enumerate(calls)]
             return httpx.Response(200, json={"id": "m%d" % i, "object": "chat.completion", "created": 1, "model": MODEL,
                 "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if i < len(steps) else "stop"}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
-        return run(config(), "c" * 64, transport=httpx.MockTransport(broker)), bodies, reads
+        return run(cfg if cfg is not None else config(), "c" * 64, transport=httpx.MockTransport(broker)), bodies, reads
 
     def test_it_reads_judges_and_returns_only_verdicts(self):
         cite = {"role": "guard", "path": "b.py", "line": 2, "quote": "if x not in OK: raise ValueError"}
@@ -118,6 +120,31 @@ class ReportLoopTest(unittest.TestCase):
             self.assertTrue(any(m["role"] == "tool" and text in m["content"] for m in bodies[0]["messages"]), text)
         self.assertTrue(any(m["role"] == "tool" and "2|     exec(x)" in m["content"] for m in bodies[0]["messages"]))
         self.assertTrue(any(m["role"] == "tool" and "before you quote it" in m["content"] for m in bodies[1]["messages"]))
+
+    def test_progress_on_new_findings_survives_the_same_refusal_for_other_findings(self):
+        rows = [{"id": "F%d" % i, "path": "a.py", "line": i, "rule": "exec", "key": ""}
+                for i in range(1, 13)]
+        source = "".join("line_%d\n" % i for i in range(1, 13))
+        steps = []
+        for i in range(1, 13):
+            good = ("record_verdict", answer(id="F%d" % i, quote="line_%d" % i))
+            if i < 12:
+                bad = ("record_verdict", answer(id="F%d" % (i + 1), verdict="likely_false", basis="guard",
+                                               quote="line_%d" % (i + 1), cites=[]))
+                steps.append([bad, good])
+            else:
+                steps.append([good])
+        result, bodies, _ = self.loop(steps, cfg=config(report={"rows": rows, "words": WORDS}), source=source)
+        self.assertEqual([v["id"] for v in result["verdicts"]], [r["id"] for r in rows])
+        self.assertEqual(len(bodies), 13)
+
+    def test_re_recording_a_finding_does_not_hide_a_refusal_loop(self):
+        from deepagents_worker import MAX_SAME_REFUSALS
+        good = ("record_verdict", answer())
+        wrong = ("record_verdict", answer(id="F2", verdict="likely_false", basis="guard", quote="exec('1')", cites=[]))
+        result, bodies, _ = self.loop([[good, wrong]] * 12)
+        self.assertEqual([v["id"] for v in result["verdicts"]], ["F1"])
+        self.assertEqual(len(bodies), MAX_SAME_REFUSALS + 2)  # first new finding resets the streak once
 
     def test_a_cut_run_keeps_what_it_recorded_and_an_empty_one_fails(self):
         result, _, _ = self.loop([("record_verdict", answer())], fail_after=1)
