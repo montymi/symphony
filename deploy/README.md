@@ -294,7 +294,7 @@ text field `q` of at most 200 characters. The public relay accepts up to 4096 by
 omits credentials and rejects query parameters. The parser returns a non-cacheable
 reading and never contacts the controller. Existing GET clients remain compatible.
 
-**Registration freshness.** AuthKit 0.4.1 rechecks the viewer's player role after
+**Registration freshness.** AuthKit rechecks the viewer's player role after
 60 seconds, including on GET requests. The registration is valid for at most
 60 seconds from the start of discovery or until its signed expiry, whichever
 comes first. A failed refresh stops browser and Connect reads immediately.
