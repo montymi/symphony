@@ -115,7 +115,8 @@ that none exists. The controller validates both sets of quotes separately, using
 respective served-file sets. It compares verdict, basis, reach and impact; any disagreement is `unsure not_enough_evidence`.
 Missing, malformed, unaffordable or interrupted verification fails closed to an unsure row. A duplicate whose target
 loses its verdict also becomes unsure. Confirmed rows retain the verifier's citations (caller first) and conservative
-unchecked dimensions. The existing Sesh report word lists and shape are unchanged.
+unchecked dimensions. A decisive verdict is also downgraded if no caller citation fits the 290-character Sesh row.
+The existing Sesh report word lists and shape are unchanged.
 
 The private trace records the verification boundary with first-pass settled/held cost and call count, and final
 requested, confirmed, disagreed, missing and no-caller counts; existing usage accounting measures the total. No

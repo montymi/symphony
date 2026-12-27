@@ -125,3 +125,17 @@ test("offline calibration: injected second-pass disagreements catch five planted
  }
  assert.deepEqual(total,{baselineFalseNegatives:5,finalFalseNegatives:0,confirmed:15,unsure:5});
 });
+
+
+test("a verified caller must survive the bounded Sesh report text",()=>{
+ const long={role:"caller",path:"a/".repeat(95)+"caller.py",line:9999999};
+ const short={role:"caller",path:"b.py",line:3};
+ const r={id:"F1",verdict:"likely_false",basis:"constant_input",reach:"operator",impact:"none",
+  unchecked:["callers","configuration","deployment","other_repositories","framework"],cites:[{role:"source",path:"a.py",line:1}]};
+ const first=[r],selected=[request.rows[0]],v={...r,unchecked:r.unchecked.filter(w=>w!=="callers"),cites:[long]};
+ const absent=reconcileVerification(first,selected,[v]);
+ assert.equal(absent.rows[0].verdict,"unsure");assert.equal(absent.counts.confirmed,0);
+ const kept=reconcileVerification(first,selected,[{...v,cites:[long,short]}]);
+ assert.equal(kept.rows[0].verdict,"likely_false");assert.match(reportText(kept.rows),/ caller@b.py:3/);
+ assert.ok(reportText(kept.rows).length<=MAX_ROW);
+});

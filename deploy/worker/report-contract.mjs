@@ -120,10 +120,18 @@ export function reconcileVerification(first,selected,second){
    counts.disagreed++;
    return {...doubted(r.id,"not_enough_evidence"),unchecked:[...WORDS.unchecked]};
   }
-  counts.confirmed++;
-  // Prefer the independent evidence, keep any uncertainty not resolved by checking the caller.
-  return {...v,cites:[...v.cites].sort((a,b)=>Number(b.role==="caller")-Number(a.role==="caller")),
+  // Prefer independent evidence and keep any uncertainty not resolved by checking the caller.
+  // Sesh limits each row to 290 characters: put the shortest caller first, and do
+  // not publish a decisive verdict if even that caller would be truncated away.
+  const confirmed={...v,cites:[...v.cites].sort((a,b)=>Number(b.role==="caller")-Number(a.role==="caller")||
+    (a.role==="caller"&&b.role==="caller"?(a.path+":"+a.line).length-(b.path+":"+b.line).length:0)),
    unchecked:[...new Set([...r.unchecked.filter(w=>w!=="callers"),...v.unchecked])]};
+  if(!reportText([confirmed]).includes(" caller@")){
+   counts.noCaller++;
+   return {...doubted(r.id,"not_enough_evidence"),unchecked:[...WORDS.unchecked]};
+  }
+  counts.confirmed++;
+  return confirmed;
  });
  // A duplicate cannot stand if its target lost its independent verdict. Do not count it as confirmed.
  const stands=new Set(result.filter(r=>r.verdict!=="duplicate"&&r.verdict!=="unsure").map(r=>r.id));
