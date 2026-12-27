@@ -24,6 +24,9 @@ const ticket=(id,title,description)=>({id,session:"Sesh",title,description,statu
 const repo={name:"montymi/sesh",commit},scope={files:["a.py"],newFiles:["test_a.py"]};
 const graph={repo:"sesh",commit,snapshot:"s1",focus:"a.py",results:{query:{rows:[{file:"a.py"}]},
  neighbors:{rows:[]},connections:{rows:[]},decisions:{rows:[]},repos:{rows:[{repo:"sesh",as_of:commit}]}}};
+// A test that carries its row's words, as every mapped test has to.
+const carrying=(check,then="show a choice",id="B1",given="two edits",when="one changes")=>
+ `def test_SPEC_${id}():\n    # Given ${given}\n    # When ${when}\n    act()\n    # Then ${then}\n    ${check}\n`;
 async function fixture(t){
  const dir=mkdtempSync(join(tmpdir(),"spec-run-"));
  const path=join(dir,"runs.sqlite"),options={candidateCheckpointKey:"1a".repeat(32)};
@@ -63,7 +66,7 @@ async function fixture(t){
     assert.match(config.task,/Original requirements/);
     assert.equal(seed.state.edits[0].new,"x=2");
     assert.throws(()=>save(1,{kind:"edit",path:"a.py",old:"x=2",new:"x=3"}),/contract phase/);
-    const content="def test_SPEC_B1(): assert x==3\n";
+    const content=carrying("assert x==3");
     save(1,{kind:"new_file",path:"test_a.py",content});
     const {id}=store.repairChecks.start(run,{edits:seed.state.edits,newFiles:{"test_a.py":content}});
     let result;
@@ -145,7 +148,7 @@ test("the trace separates expected red from final validation and omits unapprove
 });
 
 const draft={kind:"new_file",path:"test_a.py",content:"# regression in progress\n"};
-const regression={...draft,content:"def test_SPEC_B1(): assert x==3\n"};
+const regression={...draft,content:carrying("assert x==3")};
 const fix={kind:"edit",path:"a.py",old:"x=2",new:"x=3"};
 async function retries(t){
  const f=await fixture(t),{args}=f;
@@ -212,8 +215,8 @@ test("a refinement retry keeps partial tests in RED until their assertion fails"
  assert.equal(delivered.pr,original.pr);
 });
 
-async function implemented({save,check}){
- save(regression);
+async function implemented({save,check},tests=regression){
+ save(tests);
  assert.match((await check()).text,/RED recorded/);
  save(fix);
 }
@@ -403,7 +406,7 @@ for(const reason of ["changed spec","resume disabled","corrupt newest journal"])
    assert.deepEqual(seed.state.edits,[{path:"a.py",old:"x=1",new:"x=2"}]);
    assert.deepEqual(Object.keys(seed.state.newFiles),[]);
    assert.throws(()=>save(fix),/contract phase/);
-   await implemented(worker);
+   await implemented(worker,reason==="changed spec"?{...draft,content:carrying("assert x==3","show a different choice")}:regression);
   },description);
   assert.equal(delivered.pr,original.pr);
  });
@@ -540,7 +543,7 @@ test("when the first suite matches, the worker sees the missing behavior and the
   return receipt;
  };
  await assert.rejects(attempt(async({save,check})=>{
-  save({...regression,content:regression.content+"def test_SPEC_B8(): assert y\n"});
+  save({...regression,content:regression.content+carrying("assert y","preserve it","B8","padding","saving")});
   const report=await check();
   assert.match(report.text,/RED missing.*B8/);
   assert.match(report.text,/TypeError: invalid fixture/);
@@ -593,15 +596,16 @@ test("a child on a newer main is refused before any worker when the files it may
 });
 
 // A test may be corrected after RED. It counts only once it has failed again against the code as it was before the run.
-const corrected={kind:"new_file",path:"test_a.py",content:"def test_SPEC_B1(): assert x == 3  # corrected\n"};
+const corrected={kind:"new_file",path:"test_a.py",content:carrying("assert x == 3  # corrected")};
 
 test("a test corrected after RED is proven again without the implementation, then delivered",async t=>{
  const {args,attempt,checks}=await retries(t);
  const delivered=await attempt(async worker=>{
   await implemented(worker);
   worker.save(corrected);
-  assert.match((await worker.check()).text,/RED recorded.*left out of this round/);
-  assert.equal((await worker.check()).passed,true);
+  const report=await worker.check();
+  assert.match(report.text,/^The corrected tests fail on the old code/);
+  assert.equal(report.passed,true,"the same round tried the implementation");
  });
  assert.deepEqual(checks.map(c=>[c.source,c.test]),
   [["x=2\n",regression.content],["x=2\n",corrected.content],["x=3\n",corrected.content]]);
@@ -637,4 +641,89 @@ test("a run refused at the end says which rule refused it",async t=>{
  const {attempt}=await retries(t);
  // The agent writes its test and stops, without ever seeing it fail.
  await assert.rejects(attempt(async({save})=>{save(regression);}),e=>e.code==="contract_refused"&&e.detail==="red_never_recorded");
+});
+
+// The code under test, played out: the old code says x=2, the fix x=3, and a test passes when it asserts what the code says.
+const playing=async({plan,replacements,onFailure})=>{
+ const r=passingReceipt(plan),x=/x=(\d)/.exec(replacements["a.py"])?.[1],wanted=/assert x==(\d)/.exec(replacements["test_a.py"]??"")?.[1];
+ if(wanted!==undefined&&x!==wanted){const step=r.checks.at(-1);step.outcome="failed";onFailure({...step,output:"FAIL: test_SPEC_B1 (suite)\nAssertionError: "+x+" != "+wanted});}
+ return r;
+};
+const asserting=(n,then,note="")=>({...draft,content:carrying("assert x=="+n+note,then)});
+test("an edit is seen working, then broken by its edited test, then working, each in rounds of its own",async t=>{
+ const {args,child,attempt,git}=await retries(t);
+ args.validate=playing;
+ const delivered=await attempt(async({save,check})=>{
+  save(asserting(3,"show a choice"));
+  assert.match((await check()).text,/only the tests of the rows that have a Was.*B1: the test does not carry its row/,"not before today's behavior is shown");
+  save(asserting(4,"keep the last"));
+  assert.match((await check()).text,/^BEFORE missing/);
+  save(asserting(2,"keep the last"));
+  assert.throws(()=>save(fix),/contract phase/);
+  assert.match((await check()).text,/^BEFORE recorded/);
+  assert.throws(()=>save(fix),/contract phase/);
+  save(asserting(3,"show a choice"));
+  assert.match((await check()).text,/^RED recorded/);
+  save(fix);
+  assert.equal((await check()).passed,true);
+ },child.description+" Was keep the last");
+ const {store}=args,run=store.getRun(delivered.run);
+ const ends=store.traceEvents(run.name,0,200).filter(e=>e.kind==="checks.finished").map(e=>[e.data.phase,e.data.before??e.data.red??e.data.passed]);
+ assert.deepEqual(ends.slice(1),[["before","missing"],["before","recorded"],["red","recorded"],["green",true]]);
+ const {matrix}=qualityEvidence(store,run,validationEvidence(store,run));
+ assert.equal(matrix.contract.cases[0].edit,true);
+ assert.match(git.prs[0].body,/\| B1 \| `a\.py` \| `test_a\.py` \| passed on the old code as the old behavior, then failed on the old code, passes on the new \|/);
+ assert.doesNotMatch(git.prs[0].body,/keep the last|show a choice|corrected/,"the approved words stay in Sesh");
+});
+test("a wrong test found while implementing is corrected and tried in one round, more than once, and the pull request says so",async t=>{
+ const {args,attempt,git}=await retries(t);
+ args.validate=playing;
+ const delivered=await attempt(async({save,check})=>{
+  // RED for the wrong reason: no implementation could pass this test.
+  save(asserting(9,"show a choice"));
+  assert.match((await check()).text,/^RED recorded/);
+  save(fix);
+  assert.match((await check()).text,/^Checks FAILED/);
+  save(asserting(8,"show a choice"));
+  const still=await check();
+  assert.equal(still.passed,false);
+  assert.match(still.text,/^The corrected tests fail on the old code, as they must\. Then your implementation was tried against them\. Checks FAILED/);
+  save(asserting(3,"show a choice"));
+  assert.equal((await check()).passed,true);
+ });
+ const {store}=args,run=store.getRun(delivered.run);
+ assert.deepEqual(store.validationRounds(run.name).map(r=>r.round),[1,2,3,4,5,6],"every run of the checks keeps its receipt");
+ const {matrix}=qualityEvidence(store,run,validationEvidence(store,run));
+ assert.equal(matrix.contract.corrections,2);
+ assert.equal(matrix.contract.round,5,"the RED behind the delivered tests, not the first one");
+ assert.match(git.prs[0].body,/corrected 2 times after they first failed/);
+});
+test("after the last proven correction the tests are locked, so a stray edit cannot lose the run",async t=>{
+ const {args,attempt}=await retries(t);
+ args.validate=playing;
+ const delivered=await attempt(async({save,check})=>{
+  save(asserting(9,"show a choice"));await check();
+  save(fix);
+  for(const n of [8,7])  {save(asserting(n,"show a choice"));assert.equal((await check()).testsLocked,undefined);}
+  save(asserting(3,"show a choice"));
+  const last=await check();
+  assert.deepEqual([last.passed,last.testsLocked],[true,true]);
+  assert.throws(()=>save(asserting(3,"show a choice","  # tidy")),/contract phase/);
+ });
+ assert.equal(args.store.getDelivery(delivered.run).state,"submitted");
+});
+test("a last correction that proves nothing leaves the tests open, to be put back",async t=>{
+ const {args,attempt}=await retries(t);
+ args.validate=playing;
+ const delivered=await attempt(async({save,check})=>{
+  save(asserting(3,"show a choice"));await check();
+  save(fix);
+  for(const n of [1,2,3]){
+   save(asserting(2,"show a choice","  # try "+n));
+   const r=await check();
+   assert.match(r.text,/^RED missing/);assert.equal(/no corrections left/.test(r.text),n===3);
+  }
+  save(asserting(3,"show a choice"));
+ });
+ assert.equal(args.store.getDelivery(delivered.run).state,"submitted");
 });

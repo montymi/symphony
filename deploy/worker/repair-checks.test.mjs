@@ -73,3 +73,22 @@ test("a round starts only if the previous round's length still fits before the w
  ({clock,rc}=make(END-900000));rc.start(run,{});await tick();
  clock.t=END-NEED+1;assert.equal(rc.start(run,{}).reason,"time");
 });
+test("each phase has its own rounds, a refused proposal costs none, and the whole run is still bounded",async()=>{
+ const rc=createRepairChecks({now:()=>0});
+ let phase="red",ran=true;
+ const spent=[];
+ rc.register(run,{deadline:1e9,phase:()=>phase,check:async(s,round,{phase,next})=>{spent.push([phase,round]);if(phase==="correct")next();return {passed:false,ran};}});
+ const go=async()=>{const s=rc.start(run,{});await tick();return s.status==="started"?s.round:s.reason;};
+ assert.deepEqual([await go(),await go(),await go(),await go()],[1,2,3,"rounds"]);
+ phase="green";assert.equal(rc.left(run),3);
+ assert.equal(await go(),4,"RED used up its rounds, GREEN has all of its own");
+ assert.equal(rc.left(run),2);
+ phase="correct";assert.equal(await go(),5);
+ phase="green";assert.equal(await go(),7,"a correction that also tried the implementation took two numbers");
+ ran=false;
+ const before=rc.left(run);await go();await go();
+ assert.equal(rc.left(run),before,"nothing ran, so nothing was spent");
+ let last;for(let i=0;i<30;i++)last=await go();
+ assert.equal(last,"rounds");
+ assert.ok(Math.max(...spent.map(([,n])=>n))<=16);
+});

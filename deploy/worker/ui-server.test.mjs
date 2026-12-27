@@ -128,7 +128,7 @@ test("in-run check rounds are projected under the same rules as the final receip
  assert.equal(out[0].head,QA_HEAD);assert.equal("secret" in out[0],false);assert.equal(out[0].at,1001);
  assert.deepEqual(readRounds(qa(undefined)),[]);
  assert.deepEqual(readRounds(qa(undefined,{validationRounds(){throw Error("private failure")}})),[]);
- assert.equal(readRounds(qa(undefined,{validationRounds:()=>Array.from({length:30},(_,i)=>later)})).length,10);
+ assert.equal(readRounds(qa(undefined,{validationRounds:()=>Array.from({length:30},(_,i)=>later)})).length,17);
 });
 test("QA is read only and receipt access happens after run visibility authorization",()=>{
  let reads=0;

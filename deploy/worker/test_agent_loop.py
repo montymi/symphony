@@ -495,6 +495,39 @@ class AgentLoopTest(unittest.TestCase):
         self.assertEqual(result["edits"], [regression[1], edit[1]])
         self.assertTrue(any("mapped tests first" in r for r in seen["replies"]))
 
+    def test_after_red_an_approved_document_opens_and_the_last_correction_locks_the_tests(self):
+        from unittest.mock import patch
+        regression = ("propose_edit", {"path": "test_a.py", "old": "answer = 1", "new": "def test_SPEC_B1(): assert answer == 2"})
+        document = ("propose_edit", {"path": "docs/a.md", "old": "answer = 1", "new": "The answer is two."})
+        fix = ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"})
+        tidy = ("propose_edit", {"path": "test_a.py", "old": "answer == 2", "new": "answer == 2  # tidy"})
+        cfg, token, fallback, seen = self._scripted(
+            [document, regression, ("run_checks", {}), document, fix, ("run_checks", {}), tidy],
+            files=("a.py", "test_a.py", "docs/a.md"))
+        cfg.update(repairRounds=3, task="Correction\n\nSymphony-Spec/1 " + cfg["commit"] +
+                   "\nPRD Right answer\nDesign Show two\nTechnical Return two\n"
+                   "B1 | a.py | test_a.py | Given one When evaluating Then return two Was return one")
+        prompts = []
+        reports = iter([{"text": "RED recorded. Implement."}, {"text": "Checks passed.", "testsLocked": True}])
+
+        def broker(req):
+            body = json.loads(req.content)
+            if "messages" in body:
+                prompts.append(next(m["content"] for m in body["messages"] if m["role"] == "system"))
+            if body.get("kind") == "checks.start":
+                return httpx.Response(200, json={"status": "started", "id": "1"})
+            if body.get("kind") == "checks.poll":
+                return httpx.Response(200, json={"status": "done", "report": next(reports)})
+            return fallback(req)
+
+        with patch("deepagents_worker.CHECK_POLL_SECONDS", 0):
+            result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"], [regression[1], document[1], fix[1]])
+        self.assertTrue(any("no corrections left" in r for r in seen["replies"]))
+        self.assertIn("BEFORE", prompts[0])
+        self.assertIn("must carry its row", prompts[0])
+
+
 class ContextLoopTest(unittest.TestCase):
     def test_graph_calls_are_scoped_tool_results_without_worker_supplied_repository(self):
         cfg, token, fallback, seen = AgentLoopTest()._scripted([
