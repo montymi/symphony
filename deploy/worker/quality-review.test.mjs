@@ -16,7 +16,7 @@ import {createReviewReader} from "./quality-review.mjs";
 
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const token="a".repeat(64);
-async function fixture(t,{fail,description="Owner can edit a.py\n\nAdd tests in test_new.py. PRIVATE_NOTE"}={}){
+async function fixture(t,{fail,pull,description="Owner can edit a.py\n\nAdd tests in test_new.py. PRIVATE_NOTE"}={}){
  const dir=mkdtempSync(join(tmpdir(),"qa-")),path=join(dir,"runs.sqlite");
  let store=openRunStore(path);
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
@@ -56,7 +56,7 @@ async function fixture(t,{fail,description="Owner can edit a.py\n\nAdd tests in 
  const reader=createReviewReader({token:"private_read",now:()=>state.now,fetcher:async(url,options)=>{
   calls.push({url,options});
   if(url.endsWith("/reviews?per_page=100"))return state.response?.()??Response.json(state.reviews);
-  return Response.json(state.pr);
+  return pull?.()??Response.json(state.pr);
  }});
  state.read=async(auth=token)=>{
   const ui=createUi({token,store,reviewReader:reader});
@@ -117,6 +117,15 @@ test("unavailable, partial and oversized review lists never become clean reviews
   f.now+=60001;f.response=response;
   const q=(await f.read()).quality;
   assert.equal(q.status,"matched");assert.equal(q.reviews,undefined);
+ }
+});
+test("a refused read of the pull request says so, apart from a failed one, and shows nothing else",async t=>{
+ for(const [status,reason] of [[401,"github_refused"],[403,"github_refused"],[404,"github_refused"],[500,"github_failed"]]){
+  const f=await fixture(t,{pull:()=>new Response("PRIVATE",{status})});
+  const {quality,validation}=await f.read();
+  assert.deepEqual([quality.status,quality.reason,quality.reviews],["unavailable",reason,undefined]);
+  assert.equal(validation.status,"passed");assert.equal(quality.matrix.hasCandidate,true);
+  assert.doesNotMatch(JSON.stringify(quality),/PRIVATE/);
  }
 });
 test("a failed or incomplete candidate keeps file evidence but triggers no GitHub requests",async t=>{

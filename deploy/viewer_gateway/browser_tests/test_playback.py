@@ -249,7 +249,7 @@ class PlaybackTest(unittest.TestCase):
         })
         reopen("old-run")
         for label in ["PRD → Design spec → Technical contract", "B1 · L5 · failure observed",
-                      "edit.py → test_edit.py", "Conflicting review evidence", "1 of 2 source rows linked", "L1 · validation",
+                      "edit.py → test_edit.py", "Conflicting review evidence", "0 of 1 acceptance criteria proven by their tests · 2 context lines", "L1 · validation",
                       "Proposed edge case · empty", "Inferred requirement · recovery", "high · skipped", "high · blocked",
                       "Review #10 · GitHub user #45", "Candidate suite · unit · passed", "No owner decision"]:
             expect(qa).to_contain_text(label)
@@ -260,6 +260,7 @@ class PlaybackTest(unittest.TestCase):
         expect(qa).not_to_contain_text("The final suite passed with the same tests.")
         quality["matrix"]["contract"].update(redRun=red_source, round=4, green="1" * 64)
         reopen("old-run")
+        expect(qa).to_contain_text("1 of 1 acceptance criteria proven")
         expect(qa).to_contain_text("Carried RED from round 4 of " + red_source[:19])
         expect(qa).to_contain_text("The final suite passed with the same tests.")
         qa.get_by_text("Contract and evidence identifiers").click()
