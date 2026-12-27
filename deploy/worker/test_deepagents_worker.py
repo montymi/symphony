@@ -223,8 +223,218 @@ class GuardTest(unittest.TestCase):
             guard.begin_reply()
             guard.call(refused)
         guard.begin_reply()
+        self.assertTrue(guard.call(refused).startswith("Refused: "))
         with self.assertRaisesRegex(ToolError, "too many refused"):
-            guard.call(refused)
+            guard.begin_reply()  # stop before buying the next reply, after the batch settles
+
+    @staticmethod
+    def refuse(guard, kind, error=ToolError):
+        def action():
+            raise error(kind)
+        return guard.call(action)
+
+    def test_mixed_replies_stop_on_the_seventh_repeat_in_every_order(self):
+        from itertools import permutations
+        for batch in sorted(set(permutations(("A", "B", "A")))):
+            with self.subTest(batch=batch):
+                guard = Guard()
+                for _ in range(MAX_SAME_REFUSALS):
+                    guard.begin_reply()
+                    for kind in batch:
+                        self.assertTrue(self.refuse(guard, kind).startswith("Refused: "))
+                self.assertEqual(guard.refused, MAX_SAME_REFUSALS * len(batch))
+                guard.begin_reply()
+                for kind in batch:
+                    self.refuse(guard, kind)
+                with self.assertRaisesRegex(ToolError, "too many refused") as caught:
+                    guard.begin_reply()
+                self.assertEqual(exit_code(caught.exception), EXIT["tool"])
+                self.assertEqual(guard.refused, (MAX_SAME_REFUSALS + 1) * len(batch))
+
+    def test_a_success_in_a_mixed_reply_does_not_hide_the_same_mistake(self):
+        from itertools import permutations
+        for batch in sorted(set(permutations(("A", "A", "B", "ok")))):
+            with self.subTest(batch=batch):
+                guard = Guard()
+                for _ in range(MAX_SAME_REFUSALS):
+                    guard.begin_reply()
+                    for kind in batch:
+                        if kind == "ok":
+                            self.assertEqual(guard.call(lambda: "ok"), "ok")
+                        else:
+                            self.assertTrue(self.refuse(guard, kind).startswith("Refused: "))
+                guard.begin_reply()
+                self.refuse(guard, "A")
+                with self.assertRaisesRegex(ToolError, "too many refused"):
+                    guard.begin_reply()
+
+    def test_only_kinds_present_in_consecutive_replies_accumulate(self):
+        guard = Guard()
+        # A and C alternate; B persists across the otherwise different batches.
+        for i in range(MAX_SAME_REFUSALS):
+            guard.begin_reply()
+            self.refuse(guard, "B")
+            self.refuse(guard, "A" if i % 2 == 0 else "C")
+        guard.begin_reply()
+        self.refuse(guard, "A")
+        self.refuse(guard, "B")
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.begin_reply()
+
+    def test_a_reply_without_the_kind_gives_it_a_fresh_streak(self):
+        for intervening in ("B", "ok", None):
+            with self.subTest(intervening=intervening):
+                guard = Guard()
+                for _ in range(2):
+                    for _ in range(MAX_SAME_REFUSALS):
+                        guard.begin_reply()
+                        self.assertTrue(self.refuse(guard, "A").startswith("Refused: "))
+                    guard.begin_reply()
+                    if intervening == "ok":
+                        self.assertEqual(guard.call(lambda: "ok"), "ok")
+                    elif intervening is not None:
+                        self.refuse(guard, intervening)
+                self.assertEqual(guard.refused, 2 * MAX_SAME_REFUSALS + (2 if intervening == "B" else 0))
+
+    def test_parallel_mixed_calls_count_each_refusal_but_each_kind_once_per_reply(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        batch = ("A", "B", "ok", "A", "B", "ok")
+        barrier = Barrier(len(batch))
+        guard = Guard()
+        def call(kind):
+            barrier.wait(timeout=5)  # concurrent callers, before Guard acquires its lock
+            return guard.call(lambda: "ok") if kind == "ok" else self.refuse(guard, kind)
+
+        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            for _ in range(MAX_SAME_REFUSALS):
+                guard.begin_reply()
+                results = list(pool.map(call, batch))
+                self.assertEqual(results.count("ok"), 2)
+                self.assertEqual(results.count("Refused: A"), 2)
+                self.assertEqual(results.count("Refused: B"), 2)
+        self.assertEqual(guard.refused, 4 * MAX_SAME_REFUSALS)
+        guard.begin_reply()
+        self.refuse(guard, "A")
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.begin_reply()
+
+    def test_phase_and_regular_refusals_are_deduplicated_by_kind_per_reply(self):
+        from deepagents_worker import PhaseError
+        guard = Guard()
+        for _ in range(MAX_SAME_REFUSALS + 1):
+            guard.begin_reply()
+            for _ in range(6):
+                self.refuse(guard, "locked", PhaseError)
+                self.refuse(guard, "wrong")
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.begin_reply()
+        self.assertEqual(guard.refused, 12 * (MAX_SAME_REFUSALS + 1))
+
+    def test_the_absolute_cap_counts_every_mixed_refusal_despite_successes(self):
+        guard = Guard()
+        guard.begin_reply()
+        for i in range(MAX_REFUSALS):
+            self.assertEqual(guard.call(lambda: "ok"), "ok")
+            self.assertTrue(self.refuse(guard, "A" if i % 2 == 0 else "B").startswith("Refused: "))
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            self.refuse(guard, "C")
+        self.assertEqual(guard.refused, MAX_REFUSALS + 1)
+
+    def test_the_absolute_cap_is_sticky_even_if_the_batch_made_progress(self):
+        progress = [0]
+        guard = Guard(limit=2, progress=lambda: progress[0])
+        guard.begin_reply()
+        self.refuse(guard, "A")
+        self.refuse(guard, "B")
+        progress[0] = 1
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            self.refuse(guard, "A")
+        executed = []
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.call(lambda: executed.append("late"))
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.begin_reply()
+        self.assertEqual(executed, [])
+        self.assertEqual(guard.refused, 3)
+
+    def test_ambiguous_text_counts_are_the_same_refusal_kind(self):
+        p = Proposal(["a.py"], [])
+        p.record_source("a.py", "aa aa bb bb bb")
+        guard = Guard()
+        for i in range(MAX_SAME_REFUSALS + 1):
+            guard.begin_reply()
+            reply = guard.call(lambda: p.edit("a.py", "aa" if i % 2 else "bb", "x"))
+            self.assertIn("old text occurs", reply)
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            guard.begin_reply()
+        self.assertEqual(guard.refused, MAX_SAME_REFUSALS + 1)
+
+    def test_new_progress_at_the_end_of_the_threshold_reply_resets_the_streak(self):
+        state = [0]
+        guard = Guard(progress=lambda: state[0])
+        for _ in range(MAX_SAME_REFUSALS + 1):
+            guard.begin_reply()
+            self.refuse(guard, "A")
+            self.refuse(guard, "B")
+        # The final sibling is a genuine state advance, not a successful read.
+        state[0] = 1
+        guard.begin_reply()
+        self.refuse(guard, "A")
+        self.assertEqual(guard.streak, 1)
+        self.assertEqual(guard.refused, 2 * (MAX_SAME_REFUSALS + 1) + 1)
+
+    def test_small_reply_sequences_match_an_independent_refusal_policy_oracle(self):
+        from itertools import product
+
+        # Exhaust all 28,561 four-reply traces of zero, one or two calls (A/B/success).
+        batches = [batch for size in range(3) for batch in product(("A", "B", "ok"), repeat=size)]
+        def expected(trace):
+            total, history = 0, []
+            for i, batch in enumerate(trace):
+                for j, kind in enumerate(batch):
+                    if kind != "ok":
+                        total += 1
+                        if total > 5:
+                            return ("hard", i, j, total)
+                history.append(set(batch) - {"ok"})
+                if len(history) >= 3 and set.intersection(*history[-3:]):
+                    return ("repeat", i, total)
+            return ("continue", total)
+
+        def actual(trace):
+            guard = Guard(limit=5, same=2)
+            guard.begin_reply()
+            for i, batch in enumerate(trace):
+                for j, kind in enumerate(batch):
+                    try:
+                        if kind == "ok":
+                            guard.call(lambda: "ok")
+                        else:
+                            self.refuse(guard, kind)
+                    except ToolError:
+                        return ("hard", i, j, guard.refused)
+                try:
+                    guard.begin_reply()
+                except ToolError:
+                    return ("repeat", i, guard.refused)
+            return ("continue", guard.refused)
+
+        for trace in product(batches, repeat=4):
+            self.assertEqual(actual(trace), expected(trace), trace)
+
+    def test_progress_across_replies_does_not_refresh_the_absolute_budget(self):
+        state = [0]
+        guard = Guard(limit=4, same=1, progress=lambda: state[0])
+        for i in range(4):
+            guard.begin_reply()
+            self.refuse(guard, "A")
+            state[0] = i + 1
+        guard.begin_reply()
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            self.refuse(guard, "A")
+        self.assertEqual(guard.refused, 5)
 
     def test_a_refusal_is_a_reply_the_model_can_act_on_and_the_run_goes_on(self):
         p = Proposal(["a.py"], [])

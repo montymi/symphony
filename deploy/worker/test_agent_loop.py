@@ -174,6 +174,139 @@ class AgentLoopTest(unittest.TestCase):
         self.assertIn("answer = 4\n", seen["replies"])
         self.assertFalse(any(r.startswith("Refused:") for r in seen["replies"]))
 
+    def test_mixed_refusals_and_a_success_repeated_in_model_replies_stop_the_loop(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError, exit_code, EXIT
+
+        # Real tool handlers and PatientChat reply boundaries; the broker is entirely scripted.
+        missing = ("propose_edit", {"path": "a.py", "old": "absent", "new": "2"})
+        outside = ("read_source", {"path": "outside.py"})
+        read = ("read_source", {"path": "a.py"})
+        batch = [missing, read, outside, missing]
+        cfg, token, broker, seen = self._scripted([batch] * (MAX_SAME_REFUSALS + 1))
+        with self.assertRaisesRegex(ToolError, "too many refused tool calls") as caught:
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(exit_code(caught.exception), EXIT["tool"])
+        self.assertEqual(seen["infer"], MAX_SAME_REFUSALS + 1)
+        self.assertTrue(any("old text not found" in r for r in seen["replies"]))
+        self.assertTrue(any("file outside scope" in r for r in seen["replies"]))
+
+    def test_productive_batches_with_repeated_refusals_can_finish_the_proposal(self):
+        # Each batch makes a distinct valid edit; put the error first to test the threshold boundary.
+        bad = ("propose_edit", {"path": "a.py", "old": "absent", "new": "x"})
+        steps = [[bad, ("propose_edit", {"path": "a.py", "old": "answer = %d\n" % i,
+                                       "new": "answer = %d\n" % (i + 1)})] for i in range(1, 10)]
+        cfg, token, broker, seen = self._scripted(steps)
+        result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(len(result["edits"]), 9)
+        self.assertEqual(seen["infer"], 10)
+
+    def test_oscillating_edits_do_not_keep_a_refusal_loop_alive(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError
+        bad = ("propose_edit", {"path": "a.py", "old": "absent", "new": "x"})
+        steps = [[bad, ("propose_edit", {"path": "a.py", "old": "answer = %d\n" % (1 + i % 2),
+                                        "new": "answer = %d\n" % (2 - i % 2)})] for i in range(12)]
+        cfg, token, broker, seen = self._scripted(steps)
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        # The first novel state is allowed. Going back and forth is not new progress.
+        self.assertEqual(seen["infer"], MAX_SAME_REFUSALS + 2)
+
+    def test_hard_refusal_cap_prevents_a_queued_sibling_edit_from_being_journaled(self):
+        from unittest.mock import patch
+        from deepagents_worker import Guard, ToolError
+
+        cfg, token, fallback, seen = self._scripted([[
+            ("read_source", {"path": "missing.py"}),
+            ("read_source", {"path": "missing.py"}),
+            ("propose_edit", {"path": "a.py", "old": "answer = 1", "new": "answer = 2"}),
+        ]])
+        cfg["proposalJournal"] = True
+        saves = []
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                if body["kind"] == "proposal.resume":
+                    return httpx.Response(200, json={"seq": 0, "head": "a"*64, "parent": None, "dropped": 0,
+                                                      "state": {"edits": [], "newFiles": {}}})
+                if body["kind"] == "proposal.save":
+                    saves.append(body["proposal"])
+                    return httpx.Response(200, json={"seq": body["seq"], "head": "b"*64})
+            return fallback(req)
+        def small_guard(*args, **kwargs):
+            return Guard(*args, limit=1, **kwargs)
+        with patch("deepagents_worker.Guard", small_guard):
+            with self.assertRaisesRegex(ToolError, "too many refused"):
+                run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(saves, [])
+        self.assertEqual(seen["infer"], 1)
+
+    def test_repeated_framework_argument_refusals_use_the_guard_budget(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError
+        cfg, token, broker, seen = self._scripted([("read_source", {})] * (MAX_SAME_REFUSALS + 3))
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(seen["infer"], MAX_SAME_REFUSALS + 1)
+        self.assertTrue(any("Field required" in r for r in seen["replies"]))
+
+    def test_refused_check_rounds_use_the_same_guard_without_running_checks(self):
+        from deepagents_worker import MAX_SAME_REFUSALS, ToolError
+        cfg, token, fallback, seen = self._scripted([("run_checks", {})] * (MAX_SAME_REFUSALS + 3))
+        cfg["repairRounds"] = 1
+        refused = []
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation" and body.get("kind") == "checks.start":
+                refused.append(body)
+                return httpx.Response(200, json={"status": "refused", "reason": "rounds"})
+            return fallback(req)
+        with self.assertRaisesRegex(ToolError, "too many refused"):
+            run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(seen["infer"], MAX_SAME_REFUSALS + 1)
+        self.assertEqual(len(refused), MAX_SAME_REFUSALS + 1)
+        self.assertTrue(any("all of your check rounds" in r for r in seen["replies"]))
+
+    def test_framework_and_worker_refusals_share_one_absolute_cap(self):
+        from unittest.mock import patch
+        from deepagents_worker import Guard, ToolError
+        cfg, token, broker, seen = self._scripted([[
+            ("read_source", {}),                       # schema refusal, before the tool handler
+            ("read_source", {"path": "missing.py"}),   # worker refusal
+            ("read_source", {}),                       # both must count toward the same cap
+        ]])
+        def small_guard(*args, **kwargs):
+            return Guard(*args, limit=2, **kwargs)
+        with patch("deepagents_worker.Guard", small_guard):
+            with self.assertRaisesRegex(ToolError, "too many refused"):
+                run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(seen["infer"], 1)
+
+    def test_framework_and_check_refusals_can_be_corrected_without_losing_results(self):
+        from unittest.mock import patch
+        steps = [("read_source", {}), ("not_a_worker_tool", {}), ("read_source", {"path": "a.py"}),
+                 ("run_checks", {}), ("run_checks", {}), ("propose_edit", {
+                     "path": "a.py", "old": "answer = 1", "new": "answer = 2"})]
+        cfg, token, fallback, seen = self._scripted(steps)
+        cfg["repairRounds"] = 1
+        starts = []
+        def broker(req):
+            body = json.loads(req.content)
+            if req.url.path == "/v1/operation":
+                if body.get("kind") == "checks.start":
+                    starts.append(body)
+                    return httpx.Response(200, json={"status": "refused", "reason": "busy"} if len(starts) == 1
+                                          else {"status": "started", "id": "1"})
+                if body.get("kind") == "checks.poll":
+                    return httpx.Response(200, json={"status": "done", "report": {"text": "Checks passed."}})
+            return fallback(req)
+        with patch("deepagents_worker.CHECK_POLL_SECONDS", 0):
+            result = run(cfg, token, transport=httpx.MockTransport(broker))
+        self.assertEqual(result["edits"], [{"path": "a.py", "old": "answer = 1", "new": "answer = 2"}])
+        self.assertEqual(len(starts), 2)
+        self.assertTrue(any("Field required" in r for r in seen["replies"]))
+        self.assertTrue(any("not a valid tool" in r for r in seen["replies"]))
+        self.assertTrue(any("already in progress" in r for r in seen["replies"]))
+        self.assertIn("Checks passed.", seen["replies"])
+
     def test_the_common_edit_argument_names_are_accepted(self):
         cfg, token, broker, seen = self._scripted(
             [("propose_edit", {"path": "a.py", "old_string": "answer = 1", "new_string": "answer = 2"})])
