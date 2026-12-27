@@ -131,7 +131,7 @@ def test_page_is_served_with_a_strict_csp():
     assert r.status_code == 200 and "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert "manifest-src 'self'" in r.headers["content-security-policy"]
-    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ui.css", "theme.js", "palettes.js"))
+    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ui.css", "theme.js", "palettes.js", "profile-seal.js"))
 
 
 def test_maestro_is_available_before_sign_in_without_reading_runs():
@@ -739,3 +739,16 @@ def test_browser_and_connect_enforce_the_same_policy_with_the_real_controller(tm
     finally:
         process.terminate()
         process.communicate(timeout=10)
+
+
+def test_the_profile_icon_is_served_and_me_carries_the_viewers_seal():
+    client, _, _ = make()
+    r = client.get("/ui/profile-seal.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    assert "profile-seal" in r.text and "script-src 'self'" in r.headers["content-security-policy"]
+    sign_in(client)
+    assert "seal" not in client.get("/api/auth/me").json()
+    client.cookies.set("symphony_seal", "round-moss-wave")
+    assert client.get("/api/auth/me").json()["seal"] == {"form": "round", "colour": "moss", "mark": "wave"}
+    client.cookies.set("symphony_seal", "<script>")
+    assert "seal" not in client.get("/api/auth/me").json()

@@ -137,6 +137,8 @@ class QaViewTest(unittest.TestCase):
                                 "quality": quality})
             elif path in ("/ui", "/ui/"):
                 r.fulfill(path=UI / "index.html")
+            elif path == "/ui/profile-seal.js":
+                r.fulfill(content_type="text/javascript", body="")  # authkit's file; not under test here
             elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
                 r.fulfill(path=UI / path.rsplit("/", 1)[-1])
             else:

@@ -65,6 +65,8 @@ class AuthorityEvidenceTest(unittest.TestCase):
                 request.fulfill(json={"totals": {}, "calls": []})
             elif path in ("/ui", "/ui/"):
                 request.fulfill(path=UI / "index.html")
+            elif path == "/ui/profile-seal.js":
+                request.fulfill(content_type="text/javascript", body="")  # authkit's file; not under test here
             elif path in ("/ui/ui.js", "/ui/ui.css", "/ui/theme.js", "/ui/palettes.js"):
                 request.fulfill(path=UI / path.rsplit("/", 1)[-1])
             else:

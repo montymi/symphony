@@ -34,6 +34,7 @@ import langkit
 from authkit import ADMIN, PLAYER, AppConfig, ConfigError, discover, network
 from authkit.fastapi import require_bearer
 from authkit.kits import router as kits_router
+from authkit.seal import profile_seal_js
 from authkit.sessions import BrowserSessions, StoredSession, hash_token
 from authkit.tokens import KeySource
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -458,6 +459,11 @@ def create_app(
         ("/apple-touch-icon.png", "brand/apple-touch-icon.png", "image/png"),
     ):
         app.add_api_route(path, static_file(name, kind), methods=["GET"], include_in_schema=False)
+
+    # The header's profile icon (montymi's designkit), as the installed authkit carries it.
+    @app.get("/ui/profile-seal.js", include_in_schema=False)
+    def profile_seal() -> Response:
+        return Response(profile_seal_js(), media_type="text/javascript; charset=utf-8")
 
     # Only the artwork referenced by the viewer and its manifest is public.
     for asset, kind in (

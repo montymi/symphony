@@ -18,7 +18,7 @@
 <body>
 <header class="bar">
   <h1>Symphony</h1>
-  <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><button id="theme-btn" type="button" aria-expanded="false" aria-controls="cfg">Theme</button><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
+  <div class="bar-right"><span id="link" class="link" role="status" aria-live="polite">not connected</span><button id="theme-btn" type="button" aria-expanded="false" aria-controls="cfg">Theme</button><profile-seal id="me" hidden></profile-seal><form id="signout-form" method="post" action="/api/auth/logout" hidden><button type="submit">Sign out</button></form></div>
 </header>
 <section id="cfg" class="cfg" aria-label="Theme" hidden></section>
 <p id="visibility" class="visibility" role="status" hidden></p>
@@ -31,5 +31,6 @@
 </main>
 <p id="announce" class="sr-only" role="status" aria-live="polite"></p>
 <script src="/ui/ui.js"></script>
+<script type="module" src="/ui/profile-seal.js"></script>
 </body>
 </html>

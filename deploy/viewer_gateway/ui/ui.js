@@ -55,7 +55,7 @@
   }
   function link(text, ok) { const s = $("link"); s.textContent = text; s.className = "link " + (ok ? "ok" : "bad"); }
   function showGate(message) {
-    $("viewer").hidden = true; $("gate").hidden = false; $("signout-form").hidden = true; $("visibility").hidden = true;
+    $("viewer").hidden = true; $("gate").hidden = false; $("signout-form").hidden = true; $("me").hidden = true; $("visibility").hidden = true;
     $("gate-note").textContent = message || "Sign in to see Symphony's runs.";
     $("signin").hidden = message !== null && message !== undefined;
     clearTimeout(timer); clearTimeout(runsTimer); clearInterval(tick); pausePlayback(); link("signed out", false);
@@ -1421,6 +1421,9 @@
       const me = await (await fetch("/api/auth/me", { credentials: "same-origin" })).json();
       if (!me.can_sign_in) return showGate("Sign-in is not available yet. Try again in a minute.");
       if (!me.signed_in) return showGate(null);
+      // The viewer's Styx seal, the same in every montymi app: a tap opens their profile there, a hold their apps.
+      if (me.seal) $("me").setAttribute("seal", `${me.seal.form}-${me.seal.colour}-${me.seal.mark}`);
+      $("me").hidden = false;
       loadRuns();
     } catch { showGate("Sign-in is not available yet. Try again in a minute."); }
   })();
