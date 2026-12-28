@@ -1,4 +1,6 @@
 ---
+# Native Sesh report dispatch uses the configured owner's ready approval, not this
+# Linear/Codex workflow or Hades admission. Writing runs still require admission.
 tracker:
   kind: linear
   provider:

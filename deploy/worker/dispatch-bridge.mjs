@@ -7,6 +7,7 @@ import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {dispatchOnce,approvedTicket} from "./dispatch-once.mjs";
 import {dispatchReport} from "./report-run.mjs";
 import {parseReport,REPORT_EFFECT} from "./report-contract.mjs";
+import {reportApproval} from "./report-approval.mjs";
 import {resolveSeams,firstUnconfigured,SeamError} from "./dispatch-seams.mjs";
 import {SECRET_RE} from "./bridge-client.mjs";
 import {predictScope} from "./scope-prediction.mjs";
@@ -38,7 +39,7 @@ export function validatePayload(p){
  return Object.freeze({id:p.id,ready_revision:p.ready_revision,text_hash:p.text_hash});
 }
 
-export function createDispatcher({store,client,seams,requireContract=true,dispatch=dispatchOnce,report=dispatchReport,visibility="shared",owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve(),retryDelays=[15000,60000,180000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms).unref())}){
+export function createDispatcher({store,client,seams,reportOwner,requireContract=true,dispatch=dispatchOnce,report=dispatchReport,visibility="shared",owner=randomBytes(16).toString("hex"),log=()=>{},bootRecovery=Promise.resolve(),retryDelays=[15000,60000,180000,300000],wait=ms=>new Promise(r=>setTimeout(r,ms).unref())}){
  const resolved=resolveSeams(seams);
  let checking=false,active=false,recovery;
  const reconcile=()=>{
@@ -74,10 +75,9 @@ export function createDispatcher({store,client,seams,requireContract=true,dispat
    if(live.status==="doing"&&!recovered){store.releaseDispatchLock(lock);return {outcome:"already_claimed"};}
    if(live.status!=="ready"&&live.status!=="doing"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
    const binding=approvedTicket(live,{recover:recovered});
-   const scope=await resolved.scope.resolve(binding);
-   // Read-only or not is settled here, once, before anything is built. The ticket's words and the owner's signature must agree
-   // in both directions; a report run then never sees the path below.
    const asked=parseReport(live.description);
+   const scope=asked?reportApproval(live,reportOwner,{recover:recovered}).scope:await resolved.scope.resolve(binding);
+   // Report scope comes from the owner's fresh Sesh approval; write scope still requires Hades.
    if((asked!==undefined)!==(scope.effect===REPORT_EFFECT))throw new SeamError("report_effect_mismatch");
    const claimTicket=async b=>{
     try{const r=await client.claimTicket(b);claimState="succeeded";receipt=r;return r;}
@@ -89,7 +89,7 @@ export function createDispatcher({store,client,seams,requireContract=true,dispat
     if(visibility!=="per-initiator")throw new SeamError("report_visibility_shared");
     if(typeof resolved.runtime.buildReport!=="function"||typeof client.sendReport!=="function")throw new SeamError("report_not_configured");
     const result=await report({...await resolved.runtime.buildReport(scope),store,recover:recovered,repo:scope.repo,files:scope.files,newFiles:scope.newFiles,
-     readMode:scope.readMode,effect:scope.effect,readTicket:read,admit:resolved.admission.admit,claimTicket,sendReport:client.sendReport});
+     readMode:scope.readMode,effect:scope.effect,readTicket:read,ownerSubject:reportOwner,claimTicket,sendReport:client.sendReport});
     if(result?.status==="not_ready"){store.releaseDispatchLock(lock);return {outcome:"not_ready"};}
     if(result?.reported!==true)throw new SeamError("dispatch_unconfirmed");
     store.releaseDispatchLock(lock);
@@ -129,7 +129,18 @@ export function createDispatcher({store,client,seams,requireContract=true,dispat
    let p;
    try{p=validatePayload(payload);}catch{return {status:"refused",code:"invalid_payload"};}
    const missing=firstUnconfigured(resolved);
-   if(missing)return {status:"refused",code:missing};
+   if(missing){
+    // A read-only report needs its own approval and runtime, not Hades or a write validator.
+    // Classify only a fresh, bound Sesh read before taking a lock. run() rechecks it again.
+    try{
+     const item=await client.readTicket(p.id);
+     if(item?.id!==p.id||item.ready_revision!==p.ready_revision||item.text_hash!==p.text_hash)
+      throw new SeamError("stale_notification");
+     if(!parseReport(item.description))return {status:"refused",code:missing};
+     reportApproval(item,reportOwner,{recover:true});
+     if(resolved.runtime.configured!==true)return {status:"refused",code:"runtime_not_configured"};
+    }catch(e){return {status:"refused",code:codeOf(e)};}
+   }
    if(active)return {status:"busy",code:"in_flight"};
    if(checking)return {status:"busy",code:"recovery_in_flight"};
    checking=true;

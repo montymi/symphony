@@ -11,6 +11,10 @@ analyses at the approved commit. File write permissions stay fixed. See the [wor
 The deployed read-only run viewer supports shared history (the default) or
 per-initiator history with app admin review. See the [run visibility settings](deploy/README.md#the-run-viewer).
 
+[Read-only Fight reports](docs/contracts/report-runs.md) start from the configured owner's ready Sesh ticket,
+without Hades admission. They read pinned repository source and post a checked report to that ticket;
+code-changing runs still require Hades admission.
+
 [![Symphony demo video preview](.github/media/symphony-demo-poster.jpg)](https://player.vimeo.com/video/1186371009?h=5626e4b899)
 
 _In this [demo video](https://player.vimeo.com/video/1186371009?h=5626e4b899), Symphony monitors a Linear board for work and spawns agents to handle the tasks. The agents complete the tasks and provide proof of work: CI status, PR review feedback, complexity analysis, and walkthrough videos. When accepted, the agents land the PR safely. Engineers do not need to supervise Codex; they can manage the work at a higher level._

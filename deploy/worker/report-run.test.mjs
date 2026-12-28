@@ -37,9 +37,10 @@ function setup(t,{description=REQUEST,scope=scopeOf(),worker,verifier,firstRefus
  const dir=mkdtempSync(join(tmpdir(),"report-")),path=join(dir,"runs.sqlite"),reads=[],logs=[],events=[],tokens=[];
  let store=openRunStore(path,{candidateCheckpointKey:"5".repeat(64)});
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
- const s={status:"ready",revision:1,sent:[],answer:"yes",claims:0,releases:0};
+ const s={status:"ready",revision:1,sent:[],answer:"yes",claims:0,releases:0,
+  approval:{readied_by:"owner-1",approval_scope:"sha256:"+"d".repeat(64),plan_repo:scope.repo.name,plan_files:scope.files,plan_new_files:scope.newFiles}};
  const client={
-  readTicket:async()=>({id:30,session:"Sesh",status:s.status,ready_revision:s.revision,title,description,text_hash:hashOf(description)}),
+  readTicket:async()=>({id:30,session:"Sesh",status:s.status,ready_revision:s.revision,title,description,text_hash:hashOf(description),...s.approval}),
   claimTicket:async b=>{s.claims++;s.status="doing";return {service:"symphony",id:30,claim_id:8,ready_revision:b.revision,text_hash:b.textHash,nonce:b.nonce,expires_at:new Date(Date.now()+lease).toISOString()};},
   submit:async()=>{throw Error("a report run never submits");},
   releaseClaim:async()=>{s.releases++;s.status="open";return true;},
@@ -64,14 +65,13 @@ function setup(t,{description=REQUEST,scope=scopeOf(),worker,verifier,firstRefus
   return {run:config.run,repo:config.repo,commit:config.commit,verdicts,refusals:config.report.verification?secondRefusals:firstRefusals};
  };
  const seams={
-  admission:{configured:true,admit:async(b,r,sc)=>({...b,repo:r.name,commit:r.commit,fileScopeHash:sc.fileScopeHash,readMode:sc.readMode,effect:sc.effect,subject:"owner-1",userAuthorized:true,serviceAuthorized:true,
-   ariadne:{status:"unavailable",reason:"user_not_entitled",sourceVerified:true}})},
+  admission:{configured:true,admit:async()=>assert.fail("a report never asks Hades for admission")},
   scope:{configured:true,resolve:async()=>scope},
   validation:{configured:true,preflight:async()=>{throw Error("a report run validates nothing");},validate:async()=>{throw Error("a report run validates nothing");}},
   runtime:{configured:true,build:async()=>{events.push("write runtime");throw Error("write runtime built");},
    buildReport:async()=>({broker:"https://symphony.montymi.com",limits:{models:["m"],maxOutputTokens:10,totalUnits:10000,reads:9,calls:2},spend:1000,
     create:async()=>({stop:async()=>{}}),launch,readSource:async p=>{reads.push("controller "+p);return FILES[p];}})}};
- const make=(extra={})=>createDispatcher({store,client,seams,visibility:"per-initiator",log:m=>logs.push(m),retryDelays:[],...extra});
+ const make=(extra={})=>createDispatcher({store,client,seams,reportOwner:"owner-1",visibility:"per-initiator",log:m=>logs.push(m),retryDelays:[],...extra});
  return {s,seams,client,reads,logs,events,tokens,make,get store(){return store;},reopen(){store.close();store=openRunStore(path,{candidateCheckpointKey:"5".repeat(64)});},
   payload:{id:30,ready_revision:1,text_hash:hashOf(description)},handler};
 }
@@ -98,10 +98,10 @@ test("a report run reads, is checked, writes one report and nothing else",async 
  assert.equal(k.logs.some(l=>l.includes("likely")||l.includes("a.py")),false);
 });
 
-test("the ticket's words and the signature must agree, both ways, before anything is built or claimed",async t=>{
+test("the ticket's words and owner-approved plan agree before anything is built or claimed",async t=>{
  withGrant(t);
- for(const [description,scope] of [["Symphony-Spec/1 plain",scopeOf()],["plain words",scopeOf()],[REQUEST,scopeOf({effect:undefined})],
-   [REQUEST,scopeOf({files:["a.py","b.py"]})],[REQUEST,scopeOf({repo:{...repo,commit:"b".repeat(40)}})],[REQUEST+"\n",scopeOf()]]){
+ for(const [description,scope] of [["Symphony-Spec/1 plain",scopeOf()],["plain words",scopeOf()],
+   [REQUEST,scopeOf({files:["a.py","b.py"]})],[REQUEST,scopeOf({newFiles:["new.py"]})],[REQUEST+"\n",scopeOf()]]){
   const k=setup(t,{description,scope}),r=await finish(k);
   assert.equal(r.outcome,"failed");assert.match(r.code,/^report_/);
   assert.equal(k.s.claims,0);assert.deepEqual(k.events,[]);assert.equal(k.store.dispatchRecovery(),undefined);
@@ -111,6 +111,30 @@ test("the ticket's words and the signature must agree, both ways, before anythin
  const args=d=>({repo,files:["a.py"],readTicket:async()=>item(d),claimTicket:async()=>assert.fail("claimed"),requireContract:false,
   admit:async()=>({effect:"report"})});
  for(const d of [REQUEST,"plain words"])await assert.rejects(dispatchOnce(args(d)),{code:"report_effect_mismatch"});
+});
+
+test("reports run with no Hades, scope resolver or write validator configured",async t=>{
+ withGrant(t);const k=setup(t);
+ delete k.seams.admission;delete k.seams.scope;delete k.seams.validation;
+ assert.deepEqual(await finish(k),{outcome:"reported"});
+ assert.equal(k.s.claims,1);assert.equal(k.s.sent[0].report,EXPECTED);
+ assert.equal(k.events[0].architecture,undefined);assert.equal(k.events[0].contextVerbs,undefined);
+});
+
+test("fresh approval changes and a different readying person start nothing",async t=>{
+ withGrant(t);
+ for(const field of ["readied_by","approval_scope","plan_repo","plan_files"]){
+  const k=setup(t),read=k.client.readTicket;let n=0;
+  k.client.readTicket=async()=>{
+   const item=await read();
+   if(++n===3)item[field]=({readied_by:"other",approval_scope:"sha256:"+"e".repeat(64),plan_repo:"montymi/ariadne",plan_files:["b.py"]})[field];
+   return item;
+  };
+  assert.equal((await finish(k)).outcome,"failed",field);
+  assert.equal(k.s.claims,0,field);assert.deepEqual(k.events,[],field);
+ }
+ const k=setup(t);k.s.approval.readied_by="other";
+ assert.equal((await finish(k)).code,"report_owner_mismatch");assert.equal(k.s.claims,0);
 });
 
 test("without the grant, private run views or a report runtime, nothing is claimed",async t=>{

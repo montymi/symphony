@@ -2,7 +2,7 @@
 // This is its own path on purpose, not executeApproved with parts switched off: nothing here can prepare, validate or write a
 // change, because none of those functions is passed in, and the runtime it is given was built without the write token.
 import {createHash} from "node:crypto";
-import {approvedTicket,checkAdmission} from "./dispatch-once.mjs";
+import {reportApproval} from "./report-approval.mjs";
 import {SeamError} from "./dispatch-seams.mjs";
 import {planRun,withReservedWorker} from "./lifecycle.mjs";
 import {policy} from "./policy.mjs";
@@ -17,26 +17,25 @@ export const REPORT_RESERVE_MS=120_000;
 const REPORT_REFUSAL_LIMIT=100; // MAX_REFUSALS in the worker: one absolute cap across both passes
 const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
 
-export async function dispatchReport({store,readTicket,admit,claimTicket,sendReport,repo,files,newFiles,readMode,effect,recover=false,execute=executeReport,...runtime}){
+export async function dispatchReport({store,readTicket,ownerSubject,claimTicket,sendReport,repo,files,newFiles,readMode,effect,recover=false,execute=executeReport,...runtime}){
  const item=await readTicket();
  if(item?.status!=="ready"&&!(recover&&item?.status==="doing"))return {status:"not_ready"};
- const binding=approvedTicket(item,{recover});
+ const approved=reportApproval(item,ownerSubject,{recover}),{binding,evidence}=approved;
  if(item.status==="doing"&&store.getPreclaim(binding.ticketId,binding.revision)?.text_hash!==binding.textHash)
   throw Error("recovery requires the durable preclaim");
  const request=parseReport(item.description);
  if(!request||effect!==REPORT_EFFECT||readMode!==DISCOVERY_MODE)throw new SeamError("report_effect_mismatch");
- // The signed scope is exactly what the rows name, at the commit they name.
+ // The owner-readied scope is exactly what the rows name, at the commit they name.
  if(!isRepo(repo?.name)||repo.commit!==request.commit||!Array.isArray(newFiles)||newFiles.length||!Array.isArray(files)||
     !same([...files].sort(),request.files))throw new SeamError("report_scope_mismatch");
  const scope=Object.freeze({files:request.files,newFiles:Object.freeze([]),readMode,effect});
  const fileScopeHash=hashScope(scope);
- const admission=await admit(binding,repo,{...scope,fileScopeHash});
- if(admission?.effect!==effect||admission.readMode!==readMode)throw new SeamError("report_effect_mismatch");
- const evidence=checkAdmission(admission,binding,repo,fileScopeHash);
- const current=await readTicket(),live=approvedTicket(current,{recover});
+ if(approved.scope.repo.name!==repo.name||approved.fileScopeHash!==fileScopeHash)throw new SeamError("report_scope_mismatch");
+ const current=await readTicket(),reviewed=reportApproval(current,ownerSubject,{recover}),live=reviewed.binding;
  if(current.status!==item.status||live.ticketId!==binding.ticketId||live.revision!==binding.revision||
-    live.session!==binding.session||live.textHash!==binding.textHash)throw new SeamError("stale_notification");
- if(admission.expiresAt!==undefined&&Date.now()>=admission.expiresAt)throw new SeamError("admission_expired");
+    live.session!==binding.session||live.textHash!==binding.textHash||reviewed.approvalScope!==approved.approvalScope||
+    reviewed.scope.repo.name!==repo.name||reviewed.scope.repo.commit!==repo.commit||reviewed.fileScopeHash!==fileScopeHash)
+  throw new SeamError("stale_notification");
  const {context,...metadata}=evidence;
  const nonce=store.prepareClaim({ticketId:binding.ticketId,revision:binding.revision,textHash:binding.textHash,repo:repo.name,commit:repo.commit,
   admissionDigest:hash(JSON.stringify({evidence,fileScopeHash})),

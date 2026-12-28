@@ -47,6 +47,29 @@ defmodule SymphonyElixir.Sesh.AdapterTest do
     assert {:ok, []} = Adapter.fetch_issues_by_states([])
   end
 
+  test "only a full report read carries the owner's approval and planned read scope" do
+    fields = %{
+      "readied_by" => "owner-1",
+      "approval_scope" => "sha256:" <> String.duplicate("b", 64),
+      "plan_repo" => "montymi/sesh",
+      "plan_files" => ["a.py"],
+      "plan_new_files" => []
+    }
+
+    [item] = response()["result"]["items"]
+    report = Map.merge(item, Map.put(fields, "description", "Symphony-Report/1 request"))
+    full = put_in(response(), ["result", "items"], [report])
+    assert {:ok, issue} = Adapter.normalize(full)
+    assert Map.take(issue.native_ref, Map.keys(fields)) == fields
+
+    assert {:ok, [summary]} = Adapter.normalize_list(full)
+    assert Map.take(summary.native_ref, Map.keys(fields)) == %{}
+
+    write = put_in(response(), ["result", "items"], [Map.merge(item, fields)])
+    assert {:ok, issue} = Adapter.normalize(write)
+    assert Map.take(issue.native_ref, Map.keys(fields)) == %{}
+  end
+
   test "declares service token as a secret" do
     assert Adapter.secret_environment_names(%{}) == ["STYX_SERVICE_ACCESS_TOKEN", "STYX_SERVICE_PRIVATE_KEY"]
   end

@@ -22,6 +22,13 @@ Same Railway project: Hades sets `CHARON_ADMISSION_DELIVER_URL=http://<symphony 
 
 ## Why a dispatch failed
 
+Read-only `Symphony-Report/1` tickets use the configured owner's Sesh ready approval,
+without Hades admission. Set `SYMPHONY_REPORT_OWNER_SUBJECT`, or retain
+`SYMPHONY_ADMISSION_OWNER_SUBJECT` as its fallback. Missing owner approval, changed
+plans or a disabled report runtime refuse before claim. Reports read pinned source
+without Ariadne graph tools; writing runs still require all admission and validation
+seams. See [report runs](../docs/contracts/report-runs.md).
+
 The worker's stderr is discarded on purpose, so a failed run says why by a fixed, secret-free code in the service log: `SESH_DISPATCH failed <code> lock_retained`.
 
 | Code | Meaning |
