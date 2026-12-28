@@ -623,13 +623,13 @@
   // chain is evidence of recorded scope continuity, never a new permission.
   function drawAuthority() {
     const box = $("authority"), a = meta.authority || {status: "unrecorded"};
-    const state = {matched: ["good", "Recorded scope matches"], partial: ["idle", "Evidence incomplete"],
+    const state = {matched: ["good", "Recorded scope matches"], reported: ["good", "Report delivery recorded"], partial: ["idle", "Evidence incomplete"],
       inconsistent: ["bad", "Records disagree"], unavailable: ["idle", "Evidence unavailable"],
       unrecorded: ["idle", "No continuity record"]}[a.status] || ["idle", "Evidence unavailable"];
     const head = el("div", "qa-head");
     head.append(el("h3", "", "Approval and execution"), el("span", "pill " + state[0], state[1]));
     const content = [head, el("p", "qa-muted", "Historical records for ticket #" + meta.run.ticket + " · revision " + meta.run.revision)];
-    if (!["matched", "partial"].includes(a.status)) {
+    if (!["matched", "reported", "partial"].includes(a.status)) {
       content.push(el("p", "qa-muted", a.status === "inconsistent"
         ? "Stored bindings disagree. This view cannot establish continuity for this run."
         : "This run has no readable continuity projection. Missing evidence remains unknown."));
@@ -637,31 +637,46 @@
     }
     const words = {recorded: "Recorded", matched: "Matched", unrecorded: "Not recorded", unavailable: "Unavailable",
       passed: "Checks passed", failed: "Checks failed", incomplete: "Incomplete", writing: "Delivery started",
-      pr_recorded: "PR recorded", submitted: "Submitted to Sesh"};
+      pr_recorded: "PR recorded", submitted: "Submitted to Sesh", not_required: "Not required",
+      pending: "Report pending", accepted: "Report accepted by Sesh", refused: "Report refused"};
     const list = el("ol", "authority-stages");
     const add = (label, section, detail) => {
       const status = section?.status || "unrecorded", row = el("li", "authority-stage");
       const top = el("div", "authority-stage-head");
-      top.append(el("strong", "", label), el("span", ["matched", "passed", "submitted"].includes(status) ? "good" : status === "failed" ? "bad" : "idle", words[status] || "Unavailable"));
+      top.append(el("strong", "", label), el("span", ["matched", "passed", "submitted", "accepted"].includes(status) ? "good" : ["failed", "refused"].includes(status) ? "bad" : "idle", words[status] || "Unavailable"));
       row.append(top);
       if (detail) row.append(el("p", "qa-muted", detail));
       list.append(row);
     };
     const approval = a.approval || {}, claim = a.claim || {}, scope = a.scope || {}, delivery = a.delivery || {};
-    add("Sesh work snapshot", approval, approval.status === "recorded" ? "Ticket #" + approval.ticketId + " · revision " + approval.revision : "The approved revision snapshot is not available.");
-    add("Admission context", a.admission, a.admission?.status === "recorded" ? "The controller retained the admission context digest." : "Admission context was not retained.");
+    const reportRun = scope.effect === "report" || delivery.kind === "report";
+    const seshReport = scope.effect === "report" && approval.method === "sesh_owner_ready";
+    add(seshReport ? "Sesh owner-ready approval" : "Sesh work snapshot", approval, approval.status === "recorded"
+      ? "Ticket #" + approval.ticketId + " · revision " + approval.revision + (seshReport ? " · owner-ready read-only research" : "")
+      : "The approved revision snapshot is not available.");
+    add(seshReport ? "Hades admission" : "Admission context", a.admission, seshReport && a.admission?.status === "not_required"
+      ? "Sesh owner-ready approval authorized this read-only report; no Hades admission was required."
+      : a.admission?.status === "recorded" ? "The controller retained the admission context digest." : "Admission context was not retained.");
     add("Symphony claim", claim, claim.status === "recorded" ? claim.repo + " · base " + short(claim.base, 12) : null);
     const counts = Number.isSafeInteger(scope.files) && Number.isSafeInteger(scope.newFiles)
       ? scope.files + " existing " + (scope.files === 1 ? "path" : "paths") + " · " + scope.newFiles + " new " + (scope.newFiles === 1 ? "path" : "paths") : "Path counts not recorded";
     add("Execution scope", scope, ["matched", "recorded"].includes(scope.status)
       ? counts + " · " + (scope.readMode === "repository" ? "repository discovery reads" : "scoped reads") : null);
-    add("Candidate validation", a.validation, a.validation?.head ? "Candidate " + short(a.validation.head, 12) : null);
-    add("Return to Sesh", delivery, scope.effect === "report" ? "A report run: it can change nothing and has no pull request. Its report is on the ticket." : delivery.status === "submitted" ? "The controller recorded submission of the pull request." : "Delivery is not recorded as submitted.");
+    add("Candidate validation", a.validation, reportRun && a.validation?.status === "not_required"
+      ? "Read-only research does not create or validate a code candidate."
+      : a.validation?.head ? "Candidate " + short(a.validation.head, 12) : null);
+    const reportDelivery = delivery.kind === "report";
+    const reportState = {accepted: "The controller recorded Sesh accepting this report. This run cannot change code and has no pull request.",
+      pending: "The report is saved; Sesh acceptance is still unconfirmed. This run cannot change code and has no pull request.",
+      refused: "Sesh did not accept the saved report. This run cannot change code and has no pull request."}[delivery.status];
+    add("Return to Sesh", delivery, reportDelivery && reportState ? reportState
+      : reportRun ? "Read-only research has no pull request. Report delivery acceptance is not recorded."
+      : delivery.status === "submitted" ? "The controller recorded submission of the pull request." : "Delivery is not recorded as submitted.");
     content.push(list);
     const details = el("details", "authority-binding");
     details.open = box.querySelector(".authority-binding")?.open ?? false;
     details.append(el("summary", "", "Exact references"));
-    for (const [label, value] of [["Approved text hash", approval.textHash], ["Admission context digest", a.admission?.evidenceDigest],
+    for (const [label, value] of [["Approved text hash", approval.textHash], ["Sesh approval context digest", seshReport ? approval.evidenceDigest : undefined], ["Admission context digest", a.admission?.evidenceDigest],
       ["Run identifier", claim.run], ["Claim identifier", claim.id], ["Repository", claim.repo], ["Base commit", claim.base], ["Scope hash", scope.hash],
       ["Validation receipt", a.validation?.id], ["Candidate commit", a.validation?.head], ["Candidate tree", a.validation?.tree]]) {
       if (typeof value !== "string" && !Number.isSafeInteger(value)) continue;
@@ -672,7 +687,9 @@
       anchor.href = delivery.pr; anchor.rel = "noreferrer noopener"; anchor.target = "_blank";
       row.append(el("span", "", "Delivery"), anchor); details.append(row);
     }
-    content.push(details, el("p", "qa-muted", "Approval ceremony and signature profile are not recorded in this trace. Admission context is not a signature receipt. These records do not establish current permission, merge, or deployment."));
+    content.push(details, el("p", "qa-muted", seshReport
+      ? "This trace records Sesh owner-ready approval for read-only research. No Hades admission was required. The stored context digest is not a signature receipt. These historical records do not establish current permission, merge, deployment, or finding closure."
+      : "Approval ceremony and signature profile are not recorded in this trace. Admission context is not a signature receipt. These records do not establish current permission, merge, or deployment."));
     box.replaceChildren(...content);
   }
   function checkTable(v) {

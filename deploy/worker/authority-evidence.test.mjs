@@ -9,6 +9,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {openRunStore} from "./run-store.mjs";
 import {dispatchOnce} from "./dispatch-once.mjs";
+import {dispatchReport} from "./report-run.mjs";
 import {fileScopeHash} from "./scope-policy.mjs";
 import {authorityEvidence} from "./authority-evidence.mjs";
 import {passingReceipt,fakePlan,fakeWrite} from "./test-support/validation.mjs";
@@ -51,8 +52,30 @@ async function fixture(t,{readMode}={}){
  return {store,run,records,seen};
 }
 const source=records=>({getPreclaim:()=>records.pre,getDeliveryIntent:()=>records.intent,getDelivery:()=>records.delivery,
- getValidationReceipt:()=>records.validation});
+ getValidationReceipt:()=>records.validation,getReportState:()=>records.report});
 const changed=(records,change)=>{const copy=structuredClone(records);change(copy);return source(copy);};
+
+async function reportFixture(t,{state="accepted"}={}){
+ const dir=mkdtempSync(join(tmpdir(),"authority-report-")),store=openRunStore(join(dir,"runs.sqlite"));
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+ const title="Private report title",description=`Symphony-Report/1 ${repo.commit}\nQuestion Check the private finding.\nF1 | a.py | 1 | private.rule | -`;
+ const text_hash="sha256:"+createHash("sha256").update(JSON.stringify([title,description])).digest("hex");
+ const item={id:30,session:"Home",status:"ready",ready_revision:1,title,description,text_hash,
+  readied_by:"private-initiator",approval_scope:"sha256:"+"b".repeat(64),plan_repo:repo.name,plan_files:["a.py"],plan_new_files:[]};
+ let name;
+ const execute=dispatchReport({store,ownerSubject:"private-initiator",repo,files:["a.py"],newFiles:[],readMode:"repository",effect:"report",
+  readTicket:async()=>item,claimTicket:async b=>({service:"symphony",id:b.ticketId,claim_id:8,ready_revision:b.revision,text_hash:b.textHash,
+   nonce:b.nonce,expires_at:new Date(Date.now()+600000).toISOString()}),
+  broker:"https://symphony.montymi.com",limits:{models:["test"],maxOutputTokens:10,totalUnits:10000,reads:2,calls:2},spend:1000,
+  create:async()=>({stop:async()=>{}}),readSource:async()=>assert.fail("no source quote is requested"),
+  launch:async(vm,{config})=>{name=config.run;return {run:name,repo:config.repo,commit:config.commit,refusals:0,
+   verdicts:[{id:"F1",verdict:"unsure",basis:"needs_callers",reach:"unknown",impact:"unknown",unchecked:["callers"],quote:"",cites:[]}]};},
+  sendReport:async()=>state==="accepted"});
+ if(state==="accepted")await execute;else await assert.rejects(execute,{code:"report_unconfirmed"});
+ if(state==="refused")store.refuseReport(name);
+ const run=store.getRun(name),records={pre:store.getPreclaim(run.ticket_id,run.revision),report:store.getReportState(name)};
+ return {store,run,records};
+}
 
 test("the recorded approval, agent scope, candidate and submission retain one identity",async t=>{
  const {store,run,seen,records}=await fixture(t);
@@ -134,4 +157,65 @@ test("read failures and unavailable receipts stay content-free",async t=>{
  const out=authorityEvidence({...source(records),getPreclaim(){throw Error("private database details");}},run);
  assert.equal(out.status,"unavailable");assert.equal(JSON.stringify(out).includes("private"),false);
  assert.equal(authorityEvidence(changed(records,r=>r.validation.id="a".repeat(64)),run).status,"unavailable");
+});
+
+test("a real owner-ready report records its own approval and accepted report delivery without Hades",async t=>{
+ const {store,run}=await reportFixture(t);
+ const reader={...store,getReport(){assert.fail("the projection must not read report words");}};
+ const out=authorityEvidence(reader,run),encoded=JSON.stringify(out);
+ assert.equal(out.status,"reported");assert.equal(out.approval.method,"sesh_owner_ready");
+ assert.equal(out.approval.evidenceDigest,store.getPreclaim(30,1).admission_digest);
+ assert.deepEqual(out.admission,{status:"not_required",reason:"sesh_owner_ready_report"});
+ assert.deepEqual(out.validation,{status:"not_required",reason:"read_only_report"});
+ assert.deepEqual(out.delivery,{kind:"report",status:"accepted",updatedAt:store.getReportState(run.name).updated_at});
+ assert.deepEqual(Object.keys(store.getReportState(run.name)).sort(),["run_name","state","updated_at"]);
+ for(const privateValue of ["Private report title","private finding","private.rule","private-initiator","needs_callers",'"text"','"subject"','"nonce"','"pr"'])
+  assert.equal(encoded.includes(privateValue),false,privateValue);
+ assert.ok(Buffer.byteLength(encoded)<2500);
+});
+
+test("pending and refused reports remain explicit without claiming delivery completed",async t=>{
+ for(const state of ["pending","refused"]){
+  const {store,run}=await reportFixture(t,{state});
+  const out=authorityEvidence(store,run);
+  assert.equal(out.status,"partial");assert.equal(out.delivery.kind,"report");assert.equal(out.delivery.status,state);
+  assert.equal(out.validation.status,"not_required");assert.equal(out.admission.status,"not_required");
+ }
+});
+
+test("historical Hades-backed reports preserve their recorded admission and missing records stay unknown",async t=>{
+ const {records,run}=await reportFixture(t);
+ const legacy=structuredClone(records),metadata=JSON.parse(legacy.pre.evidence);
+ delete metadata.authorization;legacy.pre.evidence=JSON.stringify(metadata);
+ const out=authorityEvidence(source(legacy),run);
+ assert.equal(out.status,"reported");assert.equal(out.approval.method,"unrecorded");
+ assert.equal(out.admission.status,"recorded");assert.equal(out.admission.signatureProfile,"unrecorded");
+ assert.equal(out.delivery.status,"accepted");assert.equal(out.delivery.kind,"report");
+ const missingMode=structuredClone(legacy),withoutMode=JSON.parse(missingMode.pre.evidence);
+ delete withoutMode.readMode;missingMode.pre.evidence=JSON.stringify(withoutMode);
+ assert.equal(authorityEvidence(source(missingMode),run).status,"inconsistent");
+ const noPre=authorityEvidence(changed(records,r=>delete r.pre),run);
+ assert.equal(noPre.status,"partial");assert.deepEqual(noPre.approval,{status:"unrecorded"});
+ assert.deepEqual(noPre.admission,{status:"unrecorded"});assert.equal(noPre.delivery.status,"accepted");
+ const noReport=authorityEvidence(changed(records,r=>delete r.report),run);
+ assert.equal(noReport.status,"partial");assert.deepEqual(noReport.delivery,{status:"unrecorded"});
+});
+
+test("Sesh-only report markers cannot relabel write records or conflicting report delivery",async t=>{
+ const {records,run}=await reportFixture(t);
+ const conflicts=[
+  r=>{const m=JSON.parse(r.pre.evidence);delete m.effect;r.pre.evidence=JSON.stringify(m);},
+  r=>{const m=JSON.parse(r.pre.evidence);delete m.readMode;r.pre.evidence=JSON.stringify(m);},
+  r=>{const m=JSON.parse(r.pre.evidence);m.authorization="unknown";r.pre.evidence=JSON.stringify(m);},
+  r=>r.report.run_name="sesh-"+"a".repeat(64),r=>r.report.state="submitted",r=>r.report.updated_at=run.updated_at-1,
+  r=>r.delivery={run_name:run.name,state:"submitted",pr,updated_at:Date.now()}
+ ];
+ for(const change of conflicts){
+  const out=authorityEvidence(changed(records,change),run);
+  assert.equal(out.status,"inconsistent");
+  for(const key of ["approval","admission","claim","scope","validation","delivery"])assert.deepEqual(out[key],{status:"unavailable"});
+ }
+ const out=authorityEvidence({...source(records),getReportState(){throw Error("private report text");}},run);
+ assert.equal(out.status,"unavailable");assert.equal(JSON.stringify(out).includes("private"),false);
+ assert.equal(authorityEvidence(source(records),run,{status:"passed"}).status,"inconsistent");
 });

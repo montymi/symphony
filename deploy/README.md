@@ -315,6 +315,14 @@ is a startup error. The gateway and controller use the same setting; a mismatch
 refuses reads. The shelf states the current mode, and `/health` reports it as
 `run_visibility`.
 
+**Approval and execution evidence.** A run's historical panel distinguishes Sesh
+owner-ready reports from Hades-backed work. Sesh-only reports show Hades admission
+and code-candidate validation as not required, and their saved report as pending,
+accepted or refused by Sesh. Accepted reports say "Report delivery recorded";
+legacy PR evidence keeps its scope-match wording. The projection reads no report
+text, changes no authority and does not resolve findings. See the
+[evidence contract](../docs/contracts/authority-evidence.md).
+
 In `shared` mode, all viewers with this app's player or admin role see the same
 run history. In `per-initiator` mode, a player sees only runs whose recorded
 initiating subject and identity issuer match their verified identity. This applies

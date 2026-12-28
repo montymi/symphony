@@ -471,6 +471,8 @@ export function openRunStore(path, {blobMaxBytes = BLOB_MAX_BYTES, candidateChec
       });
     },
     getReport(name) {return reportOf(name);},
+    // Historical evidence needs delivery metadata, never the report's words.
+    getReportState(name) {return db.prepare("SELECT run_name,state,updated_at FROM run_reports WHERE run_name=?").get(name);},
     acceptReport(name,now=Date.now()) {settleReport(name,"accepted",now);},
     refuseReport(name,now=Date.now()) {settleReport(name,"refused",now);},
     hasRun(ticketId,revision) {

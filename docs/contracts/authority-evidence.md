@@ -1,9 +1,10 @@
 # Approval and execution evidence
 
 The existing authorized run-detail response includes an `authority` object. It
-connects the historical Sesh work snapshot, the controller's admission context,
-the claim and run, the admitted file scope, the candidate validation receipt and
-the durable delivery state. This is a read-only projection of existing records.
+connects the historical Sesh work snapshot, its recorded approval method, the
+claim and run, the approved file scope, and the durable delivery state. Writing
+runs retain admission context and candidate validation; read-only reports have
+their own approval and report-delivery evidence. This is a read-only projection of existing records.
 It creates no permission, signed certificate, new approval or execution.
 
 ## Read surface
@@ -25,22 +26,25 @@ Every response has `version: 1`, `basis: "historical_records"`, an overall
 
 | Section | Recorded fields | Source and meaning |
 | --- | --- | --- |
-| `approval` | `ticketId`, `revision`, `textHash`, `recordedAt`, `method` | The Sesh work snapshot accepted before the claim and stored in `preclaims`. `method` is `unrecorded`; this row does not identify an approval ceremony or approver. |
-| `admission` | `evidenceDigest`, `signatureProfile` | `preclaims.admission_digest`, a digest of the mapped admission context and scope. The durable projection does not retain the signature profile, so it is `unrecorded`. |
+| `approval` | `ticketId`, `revision`, `textHash`, `recordedAt`, `method`, optional `evidenceDigest` | The Sesh snapshot accepted before claim. A persisted `authorization: "sesh_owner_ready"` marker identifies that method only with report effect and repository read mode. Its context digest belongs to approval, not Hades admission. Legacy methods remain `unrecorded`; no approver identity is returned. |
+| `admission` | `evidenceDigest`, `signatureProfile`, or `reason` | Legacy `preclaims.admission_digest` records mapped admission context and scope, with signature profile `unrecorded`. Sesh owner-ready reports instead return `status: "not_required", reason: "sesh_owner_ready_report"`. |
 | `claim` | `id`, `run`, `repo`, `base`, `expiresAt` | The persisted run's claim identity, repository, base commit and original lease. `id` is an integer. The lease is historical and is not renewed by a read. |
 | `scope` | `hash`, `readMode`, optional integer `files` and `newFiles` | The preclaim's file-scope digest, compared with the digest recomputed from the delivery intent. Counts appear only when the intent is available. Paths are never returned. |
 | `validation` | `id`, `base`, `baseTree`, `head`, `tree` | The bounded existing validation projection, matched to the run and, when present, the delivery intent's exact candidate identities. |
-| `delivery` | optional `pr`, `updatedAt` | The durable delivery row; status is `writing`, `pr_recorded` or `submitted`. This is separate from older trace outcomes. |
+| `delivery` | optional `pr` or `kind: "report"`, `updatedAt` | PR delivery is `writing`, `pr_recorded` or `submitted`. Report delivery is `pending`, `accepted` or `refused`, read from metadata-only `run_reports` columns. No report words are read or returned. This is separate from older trace outcomes. |
 
-The approval and admission sections use `status: "recorded"`. The claim section
-also uses `recorded`. Scope uses `recorded` when only one scope record exists and
+Approval uses `status: "recorded"`; admission is `recorded` for legacy evidence
+and `not_required` for Sesh owner-ready reports. The claim section also uses
+`recorded`. Scope uses `recorded` when only one scope record exists and
 `matched` when the preclaim and delivery-intent digests agree. `readMode` is
 `scoped` when repository discovery was not requested, or `repository` when it
 was. It describes the recorded mode; the file counts always describe the
 explicit file scope and do not limit repository discovery.
 
 Validation preserves the existing `passed`, `failed`, `incomplete`,
-`unrecorded` and `unavailable` vocabulary. Other absent sections contain only
+`unrecorded` and `unavailable` vocabulary. Report runs instead return
+`status: "not_required", reason: "read_only_report"`: no code candidate is
+created or validated. Other absent sections contain only
 `{ "status": "unrecorded" }`.
 
 The overall status has these meanings:
@@ -49,6 +53,11 @@ The overall status has these meanings:
   bindings agree, the historical candidate validation passed and delivery was
   submitted. This is a match between stored operational records, not a claim
   that every fact in the authorization chain is independently provable.
+- `reported`: the report preclaim and run bindings agree and the durable report
+  row records Sesh acceptance. Read-only validation is not required. The scope
+  digest is retained, not independently reconstructed from a PR intent, so the
+  viewer says "Report delivery recorded", not "Recorded scope matches". A
+  legacy Hades-backed report retains its recorded admission and signature gap.
 - `partial`: available records agree, but at least one required record or final
   stage is missing. Available bounded facts remain visible.
 - `inconsistent`: a record is malformed or recorded bindings disagree. All six
@@ -68,6 +77,13 @@ belong to that recorded repository. A delivery intent must belong to a delivery
 row, and delivery requires a stopped run. These are functional consistency
 checks of historical records, not another execution-time policy evaluator.
 
+A report row must belong to the same stopped run and have a valid delivery
+state and timestamp. Report approval cannot coexist with PR intent, PR delivery
+or candidate-validation records. A Sesh owner-ready marker on a writing or
+non-repository scope is inconsistent. A report without its preclaim can still
+show delivery metadata, but the overall evidence remains partial and the
+approval/admission facts stay unrecorded.
+
 The projection deliberately avoids current repository and validator policy. A
 policy change does not rewrite the meaning of a historical record. A previous
 trace outcome can report a failed delivery attempt while the durable delivery
@@ -81,10 +97,12 @@ signature-profile field, signatory ownership assertion, passkey ceremony or
 authentication assurance level. The projection reports these facts as
 unrecorded and does not infer them from a successful run. A future signing
 receipt correlation needs its own persisted, versioned contract before this
-view can report it.
+view can report it. On Sesh owner-ready reports this legacy database column
+contains approval context, not a Hades admission. Recognizing that recorded
+method does not establish a passkey ceremony or current permission.
 
 The projector reads no admission envelope, private run-owner identity, model
-trace or remote service. Its allowlisted output includes no nonce, bearer,
+trace, report text or remote service. Its allowlisted output includes no nonce, bearer,
 subject, issuer, approved text, instructions, prompt, source, path, raw context,
 payload, commit message or PR body. It retains only bounded identifiers,
 digests, counts and statuses already linked to a visible run.
@@ -102,6 +120,12 @@ preclaim, scoped broker read, validation receipt, delivery intent and confirmed
 submission. Remote Sesh/admission, sandbox/agent, validation and GitHub edges
 are deterministic fixtures. It is not a live cross-service or agent acceptance
 run.
+
+The report fixture invokes the real `dispatchReport`, `executeReport` and
+SQLite lifecycle, including the owner-ready preclaim, read-only broker grant,
+worker cleanup, pending report, and accepted or refused delivery. It verifies
+that the projection uses the metadata-only report accessor and never reads the
+report's words. Remote service and model edges remain deterministic fixtures.
 
 Other fixture cases cover missing records, inconsistent identities, explicit
 repository discovery, policy-independent historical reads, bounded disclosure,

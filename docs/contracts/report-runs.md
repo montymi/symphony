@@ -155,6 +155,12 @@ a small character set; that is accepted.
 It stores the rows on the claim (`reported_at`, `report`), adds one comment of counts written by Sesh, moves the ticket to
 `review` and emits `ticket.reported` with no text. `submit` refuses a report ticket. Only the owner can then `done` or `reopen` it.
 
+The authorized [historical run evidence](authority-evidence.md) separately shows
+the Sesh owner-ready method (or legacy admission context), read-only validation
+as not required, and report delivery as pending, accepted or refused. Accepted
+delivery is recorded history, not an owner verdict or finding-closure decision.
+The projection reads delivery metadata without loading the report text.
+
 ## Failure and recovery
 
 - The rows are saved in `run_reports` before the first call. While a row is `pending` the claim cannot be given back and the
