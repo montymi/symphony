@@ -37,10 +37,11 @@ export function authorityEvidence(store,run,validation=validationEvidence(store,
   const pre=store.getPreclaim?.(run.ticket_id,run.revision);
   const intent=store.getDeliveryIntent?.(run.name);
   const delivery=store.getDelivery?.(run.name);
+  const report=store.getReportState?.(run.name);
   const out={...shell("partial"),approval:absent(),admission:absent(),
    claim:{status:"recorded",id:run.claim_id,run:run.name,repo:run.repo,base:run.commit_sha,expiresAt:run.expires_at},
    scope:absent(),validation:absent(),delivery:absent()};
-  let metadata;
+  let metadata,reportRun=false;
   if(pre!==undefined){
    requireRecord(object(pre)&&same(pre,run,[["ticket_id"],["revision"],["repo"],["commit_sha"]])&&
     matches(pre.text_hash,textHash)&&matches(pre.admission_digest,sha64)&&timestamp(pre.created_at)&&
@@ -48,11 +49,17 @@ export function authorityEvidence(store,run,validation=validationEvidence(store,
    try{metadata=JSON.parse(pre.evidence);}catch{throw new InconsistentRecords();}
    requireRecord(object(metadata)&&matches(metadata.fileScopeHash,sha64)&&
     (metadata.readMode===undefined||metadata.readMode==="repository"));
+   reportRun=metadata.effect==="report";
+   if(reportRun)requireRecord(metadata.readMode==="repository");
+   const seshReady=metadata.authorization==="sesh_owner_ready";
+   if(metadata.authorization!==undefined)requireRecord(seshReady&&reportRun);
    out.approval={status:"recorded",ticketId:pre.ticket_id,revision:pre.revision,textHash:pre.text_hash,
-    recordedAt:pre.created_at,method:"unrecorded"};
+    recordedAt:pre.created_at,method:seshReady?"sesh_owner_ready":"unrecorded",
+    ...(seshReady?{evidenceDigest:pre.admission_digest}:{})};
    // This digest covers mapped context and scope. It is NOT a signature or a
    // digest of the signed admission envelope; its profile was not retained here.
-   out.admission={status:"recorded",evidenceDigest:pre.admission_digest,signatureProfile:"unrecorded"};
+   out.admission=seshReady?{status:"not_required",reason:"sesh_owner_ready_report"}:
+    {status:"recorded",evidenceDigest:pre.admission_digest,signatureProfile:"unrecorded"};
    out.scope={status:"recorded",hash:metadata.fileScopeHash,readMode:metadata.readMode??"scoped",...(metadata.effect==="report"?{effect:"report"}:{})};
   }
   if(intent!==undefined){
@@ -66,7 +73,20 @@ export function authorityEvidence(store,run,validation=validationEvidence(store,
   }
   requireRecord(object(validation)&&["passed","failed","incomplete","unrecorded","unavailable"].includes(validation.status));
   if(validation.status==="unavailable")return unavailable("unavailable");
-  if(validation.status!=="unrecorded"){
+  if(report!==undefined){
+   requireRecord(object(report)&&report.run_name===run.name&&run.state==="stopped"&&
+    ["pending","accepted","refused"].includes(report.state)&&timestamp(report.updated_at)&&report.updated_at>=run.updated_at&&
+    (metadata===undefined||reportRun));
+   reportRun=true;
+   out.delivery={kind:"report",status:report.state,updatedAt:report.updated_at};
+  }
+  if(reportRun){
+   // A read-only report has no PR intent or candidate validation. Conflicting
+   // write records cannot be projected as report authority, even historically.
+   requireRecord(intent===undefined&&delivery===undefined&&validation.status==="unrecorded");
+   out.validation={status:"not_required",reason:"read_only_report"};
+   if(pre!==undefined&&report?.state==="accepted")out.status="reported";
+  }else if(validation.status!=="unrecorded"){
    requireRecord(matches(validation.id,sha64)&&validation.base===run.commit_sha&&
     [validation.base,validation.baseTree,validation.head,validation.tree].every(v=>matches(v,sha40)));
    if(intent!==undefined)requireRecord(same(validation,intent,[["base"],["baseTree"],["head"],["tree"]]));

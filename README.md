@@ -15,6 +15,10 @@ per-initiator history with app admin review. See the [run visibility settings](d
 without Hades admission. They read pinned repository source and post a checked report to that ticket;
 code-changing runs still require Hades admission.
 
+The [historical evidence panel](docs/contracts/authority-evidence.md) identifies
+Sesh owner-ready reports separately from Hades-backed runs and records whether
+Sesh accepted their report, without displaying report text or creating new authority.
+
 [![Symphony demo video preview](.github/media/symphony-demo-poster.jpg)](https://player.vimeo.com/video/1186371009?h=5626e4b899)
 
 _In this [demo video](https://player.vimeo.com/video/1186371009?h=5626e4b899), Symphony monitors a Linear board for work and spawns agents to handle the tasks. The agents complete the tasks and provide proof of work: CI status, PR review feedback, complexity analysis, and walkthrough videos. When accepted, the agents land the PR safely. Engineers do not need to supervise Codex; they can manage the work at a higher level._
