@@ -144,15 +144,18 @@ defmodule SymphonyElixir.Sesh.Bridge.Plug do
   defp handle(_route, _body, _opts), do: {422, %{"error" => "invalid_request", "outcome" => "refused"}}
 
   defp ticket_reply(id, %{native_ref: ref} = issue) do
-    %{
-      "id" => id,
-      "session" => ref["session"],
-      "status" => issue.state,
-      "ready_revision" => ref["ready_revision"],
-      "text_hash" => ref["text_hash"],
-      "title" => issue.title,
-      "description" => issue.description
-    }
+    Map.merge(
+      %{
+        "id" => id,
+        "session" => ref["session"],
+        "status" => issue.state,
+        "ready_revision" => ref["ready_revision"],
+        "text_hash" => ref["text_hash"],
+        "title" => issue.title,
+        "description" => issue.description
+      },
+      Map.take(ref, ~w(readied_by approval_scope plan_repo plan_files plan_new_files))
+    )
   end
 
   # The receipt must name this service: who it is comes from the operator policy.

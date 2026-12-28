@@ -38,15 +38,27 @@ Before asking, whoever picks the rows:
 3. keeps one unread report per repository, and gives an accepted fix priority over a new report;
 4. writes `-` for a key that is not plain hex. Keys change when a rule or a place does, and stay when a guard elsewhere does.
 
-## Signed as read-only
+## Approved as read-only in Sesh
 
-The admission statement's scope carries `"effect":"report"`, hashed into `file_scope_hash` as the last key:
+The configured owner marks the ticket ready in Sesh. Symphony reads that full ticket through its authenticated private
+bridge and verifies its ready revision, recomputed title/description hash, `readied_by`, nonempty approval scope digest,
+operator-allowed `plan_repo`, exact distinct row paths in `plan_files`, and empty `plan_new_files`.
+`SYMPHONY_REPORT_OWNER_SUBJECT` pins that owner's subject; when unset, the existing
+`SYMPHONY_ADMISSION_OWNER_SUBJECT` is used. Missing or different owner approval refuses before claiming.
+
+The controller derives `"effect":"report"` only from this strict report contract and binds it into `file_scope_hash`:
 
 `{"files":[...],"newFiles":[],"readMode":"repository","effect":"report"}`
 
-Hades derives it from the ticket text, shows "May change: nothing" on the passkey card, and signs it. Symphony requires the
-signed effect and the parsed ticket to agree **in both directions**: a report ticket with a writing statement is refused, and
-so is a writing ticket with a report statement. A Symphony or Hades without this code refuses the unknown key.
+Hades admission, passkeys and report allowances are not required for these reports. The scope is derived again from a
+fresh Sesh read before claiming; changes to the revision, text, owner, session, approval digest, repository or files refuse.
+Sesh's atomic claim still fences the ready revision and text, and recovery still requires the durable preclaim.
+This is a separate report authorization, never an unsigned Hades statement. Writing tickets still use verified Hades
+scope and admission, and the writing path refuses report tickets and report statements.
+
+Owner-ready reports receive source reads at the pinned commit. They do not inherit Ariadne graph entitlement from the
+service's identity or from Sesh access, so graph context and context tools are absent. They retain the existing report
+spend cap, private viewer, model-call limits, independent verification, and guarded Sesh delivery.
 
 ## What the run can reach
 
@@ -56,7 +68,7 @@ so is a writing ticket with a report statement. A Symphony or Hades without this
 2. The broker grant is marked `report` in the run store. Before anything else the broker refuses every operation on such a
    grant except `repo.read`, `repo.list`, `context.read` and `model.infer`. The store itself refuses to begin a delivery,
    journal or checkpoint for it.
-3. The worker has read tools and `record_verdict`. The rows and the graph context reach the model as tool results, never as
+3. The worker has read tools and `record_verdict`. The rows reach the model as tool results, never as
    user messages.
 4. The run viewer keeps sizes and paths for a report run, not source, reasoning or answers. Dispatch refuses a report run
    unless viewer visibility is `per-initiator`.
@@ -97,10 +109,10 @@ unchecked callers; neither a rule name nor a model-supplied severity may lower t
 
 The controller first judges the raw answers using its pinned reads, and selects only the decisive rows. The same
 read-only sandbox, run, lease and monetary grant are used for a second **fresh worker process and conversation**.
-Only the selected rows (with original ids), question and authorized graph context are supplied; the first verdicts,
+Only the selected rows (with original ids) and question are supplied; the first verdicts,
 reasoning and tool results are not. This is independent inference with the same configured model, not an independent
 provider or a human security review. The verifier preloads only the files of its selected rows and may discover more
-within the original signed read scope.
+within the original approved read scope.
 
 The controller rotates the broker credential once, fences prior delayed reads and expires first-pass completion
 payloads without touching the billing ledger. It separately records files served to the verifier. Both passes share
@@ -168,6 +180,8 @@ and `ServiceAuth.token`. Between granting and redeploying, Symphony can read not
    worker's source is sent at every launch, so the snapshot needs no rebuild.
 4. Set `SYMPHONY_RUN_VISIBILITY=per-initiator`. Optionally set `SYMPHONY_RUNTIME_REPORT_SPEND_MICRODOLLARS`, a report run's own
    cap, never above the run cap; unset it is half of that.
+   Configure `SYMPHONY_REPORT_OWNER_SUBJECT`, or retain the existing admission owner subject. A service grant and owner-ready
+   Sesh ticket are sufficient for reports; Hades report allowance creation and admission delivery are no longer steps.
 5. Drain: no run, no lock, no pending admission.
 6. Approve the service grant and the law line for `sesh.report` (owner passkey).
 7. Add `sesh.report@1` between `sesh.release@1` and `sesh.submit@1` in both policy files, deploy both, compare digests.

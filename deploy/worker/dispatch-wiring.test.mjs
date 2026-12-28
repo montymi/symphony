@@ -1,6 +1,7 @@
 import "./use-test-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {createServer} from "node:http";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -10,6 +11,8 @@ import {SeamError,failClosedSeams,resolveSeams,firstUnconfigured} from "./dispat
 import {createBridgeClient,BridgeError} from "./bridge-client.mjs";
 import {createDispatchServer} from "./dispatch-bridge.mjs";
 import {startSeshDispatch} from "./dispatch-wiring.mjs";
+import {configurePolicy,parsePolicy} from "./policy.mjs";
+import {TEST_POLICY_DOC,useTestPolicy} from "./test-policy.mjs";
 
 const secret="ab".repeat(32);
 const hash="sha256:"+"c".repeat(64);
@@ -121,7 +124,9 @@ test("flag on but bridge misconfigured refuses and starts nothing",t=>{
 test("enabled with default seams: authenticated wake-up is refused with admission_not_configured and nothing is claimed",async t=>{
  const store=storeFor(t),logs=[];
  const env={SYMPHONY_SESH_DISPATCH:"enabled",SYMPHONY_BRIDGE_SECRET:secret,SYMPHONY_BRIDGE_CONTROLLER_PORT:"39011",SYMPHONY_BRIDGE_ELIXIR_PORT:"39012"};
- const d=startSeshDispatch({env,store,seams:{},log:m=>logs.push(m),fetcher:async()=>{throw Error("must not be called")}});
+ const d=startSeshDispatch({env,store,seams:{},log:m=>logs.push(m),fetcher:async()=>new Response(JSON.stringify({
+  id:30,ready_revision:1,text_hash:hash,description:"Write requirements"
+ }))});
  assert.equal(d.status,"enabled");t.after(()=>close(d.server));
  await new Promise(r=>d.server.once("listening",r));
  const res=await fetch("http://127.0.0.1:39011/internal/v1/sesh-dispatch",{method:"POST",headers:{authorization:"Bearer "+secret,"content-type":"application/json"},body:JSON.stringify({id:30,ready_revision:1,text_hash:hash})});
@@ -137,6 +142,31 @@ test("listen failure is logged, not thrown",async t=>{
  const d=startSeshDispatch({env,store,seams:{},log:m=>logs.push(m)});
  await new Promise(r=>d.server.once("error",r));
  assert.deepEqual(logs,["SESH_DISPATCH refused listen_failed"]);
+});
+
+test("report owner wiring works without Hades keys, with the explicit pin or existing owner fallback",async t=>{
+ configurePolicy(parsePolicy({...TEST_POLICY_DOC,service:{...TEST_POLICY_DOC.service,
+  grants:["sesh.claim@1","sesh.release@1","sesh.report@1","sesh.submit@1","sesh.tickets@1"]}}));
+ t.after(useTestPolicy);
+ const title="Research",description="Symphony-Report/1 "+"a".repeat(40)+"\nQuestion Is it real?\nF1 | a.py | 1 | rule | -";
+ const text_hash="sha256:"+createHash("sha256").update(JSON.stringify([title,description])).digest("hex");
+ const ticket={id:30,session:"Home",status:"ready",ready_revision:1,text_hash,title,description,
+  readied_by:"owner-1",approval_scope:hash,plan_repo:"montymi/sesh",plan_files:["a.py"],plan_new_files:[]};
+ for(const owner of [{SYMPHONY_REPORT_OWNER_SUBJECT:"owner-1",SYMPHONY_ADMISSION_OWNER_SUBJECT:"other"},
+   {SYMPHONY_ADMISSION_OWNER_SUBJECT:"owner-1"}]){
+  let built=0;
+  const runtime={configured:true,build:async()=>assert.fail("write runtime"),buildReport:async()=>{built++;throw new SeamError("probe_stop");}};
+  const env={SYMPHONY_SESH_DISPATCH:"enabled",SYMPHONY_BRIDGE_SECRET:secret,
+   SYMPHONY_BRIDGE_CONTROLLER_PORT:"39031",SYMPHONY_BRIDGE_ELIXIR_PORT:"39032",...owner};
+  const d=startSeshDispatch({env,store:storeFor(t),seams:{runtime},visibility:"per-initiator",
+   fetcher:async()=>new Response(JSON.stringify(ticket)),log:()=>{}});
+  assert.equal(d.status,"enabled");
+  await new Promise(r=>d.server.once("listening",r));
+  try{
+   const r=await d.dispatcher.handle({id:30,ready_revision:1,text_hash});
+   assert.equal(r.status,"accepted");assert.equal((await r.done).code,"probe_stop");assert.equal(built,1);
+  }finally{await close(d.server);}
+ }
 });
 
 test("context reads stay on the private authenticated bridge with an abort signal",async()=>{

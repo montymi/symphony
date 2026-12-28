@@ -132,7 +132,8 @@ test("wiring: any SYMPHONY_SCOPE_* variable refuses startup with invalid_scope_c
 test("wiring: no admission keys leaves scope fail-closed; injected scope wins; failClosed default unchanged",async t=>{
  const {store}=setup(t);
  const env={SYMPHONY_SESH_DISPATCH:"enabled",SYMPHONY_BRIDGE_SECRET:secret,SYMPHONY_BRIDGE_CONTROLLER_PORT:"39201",SYMPHONY_BRIDGE_ELIXIR_PORT:"39202"};
- const d=startSeshDispatch({env,store,seams:{},log:()=>{}});t.after(()=>d.server.close());
+ const fetcher=async()=>new Response(JSON.stringify({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),description:"Write requirements"}));
+ const d=startSeshDispatch({env,store,seams:{},fetcher,log:()=>{}});t.after(()=>d.server.close());
  assert.equal((await d.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"admission_not_configured");
  assert.equal(firstUnconfigured(resolveSeams({})),"admission_not_configured");
  assert.equal(failClosedSeams.scope.configured,false);

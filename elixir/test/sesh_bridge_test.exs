@@ -100,7 +100,7 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
   describe "payload and notify" do
     test "payload carries only id, revision and hash, and only for ready tickets" do
       assert Bridge.payload(issue()) == {:ok, %{"id" => 30, "ready_revision" => 1, "text_hash" => @hash}}
-      # any ticket: which work is permitted is the signed statement's decision, not this payload's
+      # Any ticket: the controller re-reads its approval; this payload grants nothing.
       assert Bridge.payload(issue(%{id: "61"})) == {:ok, %{"id" => 61, "ready_revision" => 1, "text_hash" => @hash}}
 
       for bad <- [
@@ -304,6 +304,22 @@ defmodule SymphonyElixir.Sesh.BridgeTest do
       assert call("/internal/v1/sesh/ticket", String.duplicate("x", 9000)).status == 413
       assert call("/internal/v1/sesh/ticket", "{nope").status == 400
       assert call("/internal/v1/sesh/ticket", "[1]").status == 400
+    end
+
+    test "the private ticket read carries report approval, but the notification never does" do
+      fields = %{
+        "readied_by" => "owner-1",
+        "approval_scope" => @hash,
+        "plan_repo" => "montymi/sesh",
+        "plan_files" => ["a.py"],
+        "plan_new_files" => []
+      }
+
+      approved = issue(%{native_ref: Map.merge(issue().native_ref, fields)})
+      fetch = fn ["30"] -> {:ok, [approved]} end
+      reply = json(call("/internal/v1/sesh/ticket", %{"id" => 30}, fetch_ticket: fetch))
+      assert Map.take(reply, Map.keys(fields)) == fields
+      assert Bridge.payload(approved) == {:ok, %{"id" => 30, "ready_revision" => 1, "text_hash" => @hash}}
     end
 
     test "ticket read returns live adapter data for the ticket asked, in its own session" do

@@ -267,14 +267,15 @@ test("dispatch wiring: stays admission_not_configured without keys; never enable
  const {dir,store}=fresh();
  assert.deepEqual(startSeshDispatch({env:{SYMPHONY_ADMISSION_KEYS:"{}"},store,seams:{}}),{status:"disabled"});
  const on={SYMPHONY_SESH_DISPATCH:"enabled",SYMPHONY_BRIDGE_SECRET:"ab".repeat(32),SYMPHONY_BRIDGE_CONTROLLER_PORT:"18482",SYMPHONY_BRIDGE_ELIXIR_PORT:"18483"};
- const a=startSeshDispatch({env:on,store,seams:{},log:()=>{}});
+ const fetcher=async()=>new Response(JSON.stringify({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64),description:"Write requirements"}));
+ const a=startSeshDispatch({env:on,store,seams:{},fetcher,log:()=>{}});
  assert.equal(a.status,"enabled");
  assert.equal((await a.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"admission_not_configured");
  a.server.close();
  // with keys configured admission is real AND the scope seam reads the verified statement, so validation is the next refusal
  const keyed={...on,SYMPHONY_ADMISSION_KEYS:JSON.stringify({keys:[{kid:k1.kid,public_key:k1.publicKey}]}),
   SYMPHONY_ADMISSION_OWNER_SUBJECT:BASE.owner,SYMPHONY_ADMISSION_STATEMENT_DIR:dir};
- const b=startSeshDispatch({env:keyed,store,seams:{},log:()=>{}});
+ const b=startSeshDispatch({env:keyed,store,seams:{},fetcher,log:()=>{}});
  assert.equal((await b.dispatcher.handle({id:30,ready_revision:1,text_hash:"sha256:"+"a".repeat(64)})).code,"validation_not_configured");
  b.server.close();
  store.close();rmSync(dir,{recursive:true,force:true});

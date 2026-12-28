@@ -8,6 +8,12 @@ from the trusted controller. It uses the existing bridge secret, operator policy
 identity. Repository-wide worker reads also require the worker grant and an exact single-repository snapshot.
 Run `mix test test/sesh_bridge_test.exs test/sesh_ariadne_test.exs test/sesh_policy_test.exs` for bridge checks.
 
+The full Sesh ticket read carries the readying owner and approved plan for
+[read-only reports](../docs/contracts/report-runs.md). The controller binds these to
+`SYMPHONY_REPORT_OWNER_SUBJECT` (falling back to `SYMPHONY_ADMISSION_OWNER_SUBJECT`).
+Reports need no Hades admission and receive pinned source reads without graph tools.
+Writing runs retain their signed admission and validation requirements.
+
 > [!WARNING]
 > Symphony Elixir is prototype software intended for evaluation only and is presented as-is.
 > We recommend implementing your own hardened version based on `SPEC.md`.

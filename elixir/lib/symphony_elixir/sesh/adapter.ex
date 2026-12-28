@@ -98,7 +98,14 @@ defmodule SymphonyElixir.Sesh.Adapter do
          {:ok, issue} <- summary(item),
          true <- is_binary(description),
          true <- is_list(comments) and Enum.all?(comments, &valid_comment?/1) do
-      {:ok, %{issue | description: description}}
+      fields =
+        if String.starts_with?(description, "Symphony-Report") do
+          Map.take(item, ~w(readied_by approval_scope plan_repo plan_files plan_new_files))
+        else
+          %{}
+        end
+
+      {:ok, %{issue | description: description, native_ref: Map.merge(issue.native_ref, fields)}}
     else
       _ -> {:error, :invalid_sesh_ticket}
     end
