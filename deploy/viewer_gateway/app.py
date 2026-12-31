@@ -54,7 +54,9 @@ RUN = r"sesh-[0-9a-f]{64}"
 API_PATH = re.compile(rf"^(runs|runs/{RUN}|runs/{RUN}/events|runs/{RUN}/usage|runs/{RUN}/events/[1-9][0-9]{{0,8}}/reasoning)$")
 API_QUERY = re.compile(r"^(?:(?:after|limit)=[0-9]{1,9}(?:&(?:after|limit)=[0-9]{1,9})?)?$")
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    # Edge: whether one of the member's TVs is on, when the profile button is held (authkit).
+    "connect-src 'self' https://edge.montymi.com; img-src 'self'; "
     "manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 HEADERS = {
