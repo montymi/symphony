@@ -28,6 +28,8 @@ class PlaybackTest(unittest.TestCase):
 
     def exercise(self, page):
         def reopen(name="example-run"):
+            # A page still loading shows no list either, so wait for its runs before looking.
+            page.locator(".run-item").first.wait_for(state="attached")
             # On a phone the list of runs is one tap back from the run.
             if not page.locator("#runs").is_visible():
                 page.get_by_role("button", name="Back to the list of runs").click()
