@@ -1,4 +1,6 @@
 // Symphony run viewer. Every value from the API goes into the page with textContent, never as markup.
+import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.js";
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -19,6 +21,67 @@
   let current = null, last = 0, timer = null, runsTimer = null, tick = null, ticks = 0;
   let trace = [], meta = null, usage = null, listed = new Map(), expanded, selected = null, range = 0, announced = "";
   let generation = 0, historyLoading = false, playable = [], recorded = null, playhead = null, playbackTimer = null, playbackSpeed = 8, timelineScale = null;
+
+  const display = new URLSearchParams(location.search).has("tv");
+  let requested = null, publish = null, admitted = false;
+
+  // The TV never loads the seal. Even a stale styx_tv cookie would otherwise
+  // start its automatic publisher before the first authenticated read.
+  if (display) {
+    resumeDisplay();
+    document.body.dataset.tv = "1";
+    document.body.dataset.view = "run";
+    $("viewer").inert = true;
+    $("runs").hidden = $("theme-btn").hidden = true;
+    $("signout-form").remove();
+    $("signin").href = "/api/auth/start?return_to=" + encodeURIComponent(TV + "&resume=1");
+    window.addEventListener("hashchange", follow);
+    window.addEventListener("styx:follow", (event) => {
+      if (location.pathname + location.search !== TV) return;
+      event.preventDefault();
+      follow();
+    });
+  }
+
+  function follow() {
+    if (!admitted) {
+      if (!$("signin").hidden) keepForSignIn();
+      return;
+    }
+    requested = readPlace(location.hash);
+    const row = requested && listed.get(requested.name);
+    if (!row || row.revision !== requested.revision) {
+      resetRun(null, requested ? "This run is unavailable." : "Waiting for a run…");
+    } else if (row.name !== current) {
+      open(row.name);
+    } else if (meta) {
+      applyPosition();
+    }
+  }
+
+  // Never operate the player by clicking controls or starting a playback timer.
+  // A position may arrive before its page of 200 events, or during a live poll.
+  function applyPosition() {
+    const { at, seq, range: windowMs } = requested;
+    const changed = range !== windowMs;
+    range = windowMs;
+    const pending = (at !== null && (!recorded || at < recorded.start || at > recorded.end)) ||
+      (seq !== null && !trace.some(e => e.seq === seq));
+    if (pending) {
+      if (playhead !== null || selected !== null) goLatest();
+      $("pb-status").textContent = historyLoading ? "Loading recorded history…" : "Position unavailable";
+      return;
+    }
+    if (at !== null) {
+      // An explicit null keeps the inspector closed at this playhead.
+      seek(at, seq);
+    } else {
+      if (playhead !== null) goLatest();
+      setSelected(seq, true);
+      paintPlayback();
+    }
+    if (changed) drawTimeline();
+  }
 
   // The codes the controller records, in words. The code itself stays on the page, small, for anyone who needs to search for it.
   const REASONS = {
@@ -55,12 +118,20 @@
   }
   function link(text, ok) { const s = $("link"); s.textContent = text; s.className = "link " + (ok ? "ok" : "bad"); }
   function showGate(message) {
-    $("viewer").hidden = true; $("gate").hidden = false; $("signout-form").hidden = true; $("me").hidden = true; $("visibility").hidden = true;
+    admitted = false;
+    resetRun(null, "");
+    listed.clear();
+    $("runs").replaceChildren();
+    $("mini")?.remove();
+    $("viewer").hidden = true; $("gate").hidden = false;
+    if (!display) $("signout-form").hidden = true;
+    $("me").hidden = true; $("visibility").hidden = true;
     $("gate-note").textContent = message || "Sign in to see Symphony's runs.";
     $("signin").hidden = message !== null && message !== undefined;
-    clearTimeout(timer); clearTimeout(runsTimer); clearInterval(tick); pausePlayback(); link("signed out", false);
+    if (display) keepForSignIn();
+    clearTimeout(runsTimer); link("signed out", false);
   }
-  function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; $("signout-form").hidden = false; }
+  function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; if (!display) $("signout-form").hidden = false; }
   const announce = (text) => { if (text && text !== announced) { announced = text; const a = $("announce"); if (a) a.textContent = text; } };
 
   // How a run ended, said once in words. Shape and text carry the state as well as colour: ✕ failed, ✓ delivered, ● running.
@@ -86,17 +157,27 @@
   async function loadRuns() {
     try {
       const { runs, visibility, review, legacy_unassigned } = await get("/ui/api/runs");
-      showViewer(); link("connected", true);
+      if (!admitted) return;
+      showViewer(); link(display ? "Following" : "connected", true);
       const vis = $("visibility"); vis.hidden = false;
       vis.textContent = visibility === "per-initiator"
         ? (review ? "Admin review: all runs. " + num(legacy_unassigned ?? 0) + " legacy runs have no assigned initiator." : "Your runs. Symphony admins can review all run history.")
         : "Shared runs. All admitted viewers can see this history.";
       listed = new Map(runs.map((r) => [r.name, r]));
-      renderRuns();
+      if (display) follow();
+      else renderRuns();
       // A phone lands on the run, as before; the library is one tap back, with the mini-player under it.
-      if (!current && runs.length) { if (!document.body.dataset.view) document.body.dataset.view = "run"; open(runs[0].name); }
-    } catch (e) { if (e.message !== "auth") link("unavailable", false); }
-    runsTimer = setTimeout(loadRuns, 10000);
+      if (!display && !current && runs.length) { if (!document.body.dataset.view) document.body.dataset.view = "run"; open(runs[0].name); }
+    } catch (e) {
+      if (e.message !== "auth") {
+        link("unavailable", false);
+        if (display) {
+          listed.clear();
+          resetRun(null, "Run list unavailable.");
+        }
+      }
+    }
+    if (admitted) runsTimer = setTimeout(loadRuns, 10000);
   }
   // undefined = initial view; null = the viewer explicitly collapsed every ticket.
   function renderRuns() {
@@ -143,6 +224,7 @@
   }
   // The mini-player: the run in hand (or the one last opened), pinned under the library on a phone.
   function drawMini() {
+    if (display) return;
     let bar = $("mini");
     if (!bar) {
       bar = el("button", "mini"); bar.id = "mini"; bar.type = "button";
@@ -163,12 +245,19 @@
   }
 
   // ---- one run -------------------------------------------------------------------------------------------
-  async function open(name, byTap) {
-    const version = ++generation;
+  function resetRun(name, message) {
+    generation++;
     pausePlayback(); playhead = null; playable = []; recorded = null; timelineScale = null; historyLoading = true;
     current = name; last = 0; trace = []; meta = null; usage = null; selected = null; range = 0; announced = "";
     clearTimeout(timer); clearInterval(tick);
-    const pane = $("run"); pane.replaceChildren(el("p", "empty", "Loading…"));
+    $("announce").textContent = "";
+    $("run").replaceChildren(el("p", "empty", message));
+    publish?.(null, null, null, 0, false);
+  }
+
+  async function open(name, byTap) {
+    resetRun(name, "Loading…");
+    const version = generation, pane = $("run");
     for (const b of document.querySelectorAll(".run-item")) {
       const active = b.dataset.name === name;
       b.classList.toggle("active", active);
@@ -218,7 +307,7 @@
       const on = () => key === "problems" ? list().classList.contains("only-problems") : !list().classList.contains("hide-" + key);
       const paint = () => { const v = on(); b.classList.toggle("on", v); b.setAttribute("aria-pressed", String(v)); b.textContent = (v ? "✓ " : "") + label; };
       b.addEventListener("click", () => { const l = list(); if (key === "problems") l.classList.toggle("only-problems"); else l.classList.toggle("hide-" + key); paint(); });
-      setTimeout(paint, 0);
+      setTimeout(() => { if (box.isConnected) paint(); }, 0);
       box.append(b);
     }
     return box;
@@ -230,6 +319,10 @@
     try {
       const [m, u, ev] = await Promise.all([get(`/ui/api/runs/${name}`), get(`/ui/api/runs/${name}/usage`), get(`/ui/api/runs/${name}/events?after=${first ? 0 : last}&limit=200`)]);
       if (version !== generation) return;
+      if (display && (m.run.name !== requested.name || m.run.revision !== requested.revision)) {
+        resetRun(null, "This run is unavailable.");
+        return;
+      }
       meta = m; usage = u;
       if (first) skeleton(name);
       const list = $("run").querySelector("ol.events");
@@ -243,9 +336,15 @@
       }
       last = Math.max(last, ev.last); historyLoading = ev.events.length === 200;
       updateRecorded(); drawHead(); drawMetrics(); drawUsage($("usage"), u); drawAuthority(); drawQuality(); drawTimeline(); paintPlayback();
+      if (display) applyPosition();
       const checking = $("live-checks").dataset.running === "true";
       timer = setTimeout(() => refresh(false), ev.events.length === 200 ? 300 : ACTIVE.includes(m.run.state) || checking ? 2500 : 8000);
-    } catch (e) { if (version !== generation || e.message === "auth") return; link("unavailable", false); timer = setTimeout(() => refresh(!$("timeline")), 8000); }
+    } catch (e) {
+      if (version !== generation || e.message === "auth") return;
+      link("unavailable", false);
+      if (display) resetRun(null, "This run is unavailable.");
+      else timer = setTimeout(() => refresh(!$("timeline")), 8000);
+    }
   }
 
   function drawHead() {
@@ -442,6 +541,7 @@
 
   function paintPlayback() {
     const slider = $("pb-slider"); if (!slider) return;
+    publish?.(meta.run, playhead, selected, range, playbackTimer !== null);
     drawCheckProgress();
     const active = recorded !== null, live = !!meta && ACTIVE.includes(meta.run.state);
     const duration = active ? Math.max(0, recorded.end - recorded.start) : 0;
@@ -1400,7 +1500,7 @@
     if (!e) return;
     pausePlayback();
     if (recorded && typeof e.at === "number" && Number.isFinite(e.at)) seek(Number(e.at), seq);
-    else setSelected(seq, true);
+    else { setSelected(seq, true); paintPlayback(); }
   }
   function setSelected(seq, scroll) {
     const box = $("inspector"); if (!box || selected === seq) return;
@@ -1431,16 +1531,23 @@
     const index = i >= 0 ? i + dir : playhead === null ? (dir < 0 ? playable.length - 1 : 0) : playable.findIndex((e) => Number(e.at) >= playhead);
     const next = playable[Math.min(playable.length - 1, Math.max(0, index))]; if (next) select(next.seq);
   }
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && selected !== null) deselect(); });
+  document.addEventListener("keydown", (ev) => { if (!display && ev.key === "Escape" && selected !== null) deselect(); });
 
   (async () => {
     try {
       const me = await (await fetch("/api/auth/me", { credentials: "same-origin" })).json();
       if (!me.can_sign_in) return showGate("Sign-in is not available yet. Try again in a minute.");
       if (!me.signed_in) return showGate(null);
-      // The viewer's Styx seal, the same in every montymi app: a tap opens their profile there, a hold their apps.
-      if (me.seal) $("me").setAttribute("seal", `${me.seal.form}-${me.seal.colour}-${me.seal.mark}`);
-      $("me").hidden = false;
+      admitted = true;
+      if (!display) {
+        import("./profile-seal.js").then(({ setScreenPlace }) => {
+          if (!admitted) return;
+          publish = publisher(setScreenPlace);
+          publish(meta?.run, playhead, selected, range, false);
+          if (me.seal) $("me").setAttribute("seal", `${me.seal.form}-${me.seal.colour}-${me.seal.mark}`);
+          $("me").hidden = false;
+        }).catch(() => { /* A missing seal must not block the authenticated viewer. */ });
+      }
       loadRuns();
     } catch { showGate("Sign-in is not available yet. Try again in a minute."); }
   })();

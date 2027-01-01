@@ -53,12 +53,13 @@ UI_DIR = Path(__file__).parent / "ui"
 RUN = r"sesh-[0-9a-f]{64}"
 API_PATH = re.compile(rf"^(runs|runs/{RUN}|runs/{RUN}/events|runs/{RUN}/usage|runs/{RUN}/events/[1-9][0-9]{{0,8}}/reasoning)$")
 API_QUERY = re.compile(r"^(?:(?:after|limit)=[0-9]{1,9}(?:&(?:after|limit)=[0-9]{1,9})?)?$")
-CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; "
-    # Edge: whether one of the member's TVs is on, when the profile button is held (authkit).
-    "connect-src 'self' https://edge.montymi.com; img-src 'self'; "
-    "manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+CSP_BASE = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
 )
+# Only the controller's profile seal contacts Edge. TV sign-in uses an ordinary link.
+CSP = CSP_BASE + "connect-src 'self' https://edge.montymi.com; form-action 'self'"
+TV_CSP = CSP_BASE + "connect-src 'self'; form-action 'none'"
 HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -346,7 +347,7 @@ def create_app(
         for key, value in HEADERS.items():
             response.headers.setdefault(key, value)
         if request.url.path.startswith("/ui") and not request.url.path.startswith("/ui/api"):
-            response.headers.setdefault("Content-Security-Policy", CSP)
+            response.headers.setdefault("Content-Security-Policy", TV_CSP if "tv" in request.query_params else CSP)
         return response
 
     app.include_router(sessions.router)
@@ -454,6 +455,7 @@ def create_app(
         ("/ui", "index.html", "text/html; charset=utf-8"),
         ("/ui/", "index.html", "text/html; charset=utf-8"),
         ("/ui/ui.js", "ui.js", "text/javascript; charset=utf-8"),
+        ("/ui/place.js", "place.js", "text/javascript; charset=utf-8"),
         ("/ui/ui.css", "ui.css", "text/css; charset=utf-8"),
         ("/ui/theme.js", "theme.js", "text/javascript; charset=utf-8"),
         ("/ui/palettes.js", "palettes.js", "text/javascript; charset=utf-8"),

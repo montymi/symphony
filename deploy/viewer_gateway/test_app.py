@@ -131,7 +131,18 @@ def test_page_is_served_with_a_strict_csp():
     assert r.status_code == 200 and "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert "manifest-src 'self'" in r.headers["content-security-policy"]
-    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ui.css", "theme.js", "palettes.js", "profile-seal.js"))
+    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "place.js", "ui.css", "theme.js", "palettes.js", "profile-seal.js"))
+
+
+def test_tv_page_can_only_connect_locally_and_still_needs_a_session():
+    client, seen, _ = make()
+    assert "https://edge.montymi.com" in client.get("/ui").headers["content-security-policy"]
+    for path in ("/ui?tv=1", "/ui/?tv=1&resume=1"):
+        policy = client.get(path).headers["content-security-policy"]
+        assert "connect-src 'self';" in policy and "form-action 'none'" in policy
+        assert "edge.montymi.com" not in policy
+    assert client.get("/ui/api/runs?tv=1").status_code == 401
+    assert seen == []
 
 
 def test_maestro_is_available_before_sign_in_without_reading_runs():
