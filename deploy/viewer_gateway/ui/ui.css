@@ -377,3 +377,8 @@ td.qa-unknown::before { content: "\2013\00a0"; }
   .mini-glyph{grid-column:2;grid-row:1/3;font-size:16px;color:var(--pr)}
   .mini.live{border-color:var(--pr)}
 }
+
+/* A following screen shows only the chosen revision, with room for its inspector. */
+body[data-tv] .viewer{grid-template-columns:minmax(0,1fr)}
+body[data-tv] :is(.rh-actions,.rh-back,.pb-controls,.insp-btn,.chips,.tl-bar){display:none}
+body[data-tv] .run{grid-column:1}
