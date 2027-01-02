@@ -186,7 +186,7 @@ class QaViewTest(unittest.TestCase):
 
                 plain = {s: (look(page, s, "borderRadius"), look(page, s, "backgroundColor"))
                          for s in ("#quality", "#authority", ".qa-tile", "#quality details")}
-                self.assertEqual({r for r, _ in plain.values()}, {"4px"})
+                self.assertEqual({r for r, _ in plain.values()}, {"8px"})
                 heading = look(page, "#quality h3", "fontFamily")
                 # Ariadne's prediction reads as a prediction, and an edit outside it as recorded, not refused.
                 feed = page.locator("ol.events")
