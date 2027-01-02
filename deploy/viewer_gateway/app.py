@@ -456,6 +456,7 @@ def create_app(
         ("/ui/", "index.html", "text/html; charset=utf-8"),
         ("/ui/ui.js", "ui.js", "text/javascript; charset=utf-8"),
         ("/ui/place.js", "place.js", "text/javascript; charset=utf-8"),
+        ("/ui/ferry.js", "ferry.js", "text/javascript; charset=utf-8"),
         ("/ui/ui.css", "ui.css", "text/css; charset=utf-8"),
         ("/ui/theme.js", "theme.js", "text/javascript; charset=utf-8"),
         ("/ui/palettes.js", "palettes.js", "text/javascript; charset=utf-8"),

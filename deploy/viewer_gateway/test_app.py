@@ -132,7 +132,7 @@ def test_page_is_served_with_a_strict_csp():
     assert r.status_code == 200 and "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert "manifest-src 'self'" in r.headers["content-security-policy"]
-    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "place.js", "ui.css", "theme.js", "palettes.js", "profile-seal.js"))
+    assert all(client.get("/ui/" + f).status_code == 200 for f in ("ui.js", "ferry.js", "place.js", "ui.css", "theme.js", "palettes.js", "profile-seal.js"))
 
 
 def test_tv_page_can_only_connect_locally_and_still_needs_a_session():
