@@ -9,8 +9,11 @@
     { name: "Serif", css: 'Newsreader, Georgia, "Times New Roman", serif' },
     { name: "Sans", css: 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' },
     { name: "Mono", css: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace' },
+    // A geometric sans from what the device already has: the page loads no fonts from anywhere.
+    { name: "Player", css: 'Figtree, "Avenir Next", Avenir, "Nunito Sans", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif' },
   ];
-  const DEFAULT = { palette: 0, mode: "dark", font: 0, radius: 4 };
+  const GREEN_ROOM = Math.max(0, PALETTES.findIndex((p) => p.name === "Green Room"));
+  const DEFAULT = { palette: GREEN_ROOM, mode: "dark", font: 3, radius: 8 };
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   let state = { ...DEFAULT };
 
@@ -45,7 +48,7 @@
     set("--display", FONTS[state.font].css);
     ROOT.dataset.mode = state.mode;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", c.surface);
+    if (meta) meta.setAttribute("content", c.background);
   }
 
   function exported() {
@@ -82,7 +85,7 @@
     });
     const reset = el("button", "", "Reset"); reset.type = "button";
     reset.addEventListener("click", () => {
-      state = { ...DEFAULT }; pal.value = "0"; mode.value = "0"; font.value = "0"; radius.value = String(DEFAULT.radius); out.textContent = DEFAULT.radius + "px"; redraw();
+      state = { ...DEFAULT }; pal.value = String(DEFAULT.palette); mode.value = "0"; font.value = String(DEFAULT.font); radius.value = String(DEFAULT.radius); out.textContent = DEFAULT.radius + "px"; redraw();
     });
     const rr = el("div", "cfg-slider"); rr.append(radius, out);
     const actions = el("div", "cfg-actions"); actions.append(copy, reset);

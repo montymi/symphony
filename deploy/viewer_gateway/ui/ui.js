@@ -122,7 +122,7 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     resetRun(null, "");
     listed.clear();
     $("runs").replaceChildren();
-    $("mini")?.remove();
+    $("mini")?.remove(); $("tabs")?.remove();
     $("viewer").hidden = true; $("gate").hidden = false;
     if (!display) $("signout-form").hidden = true;
     $("me").hidden = true; $("visibility").hidden = true;
@@ -133,6 +133,26 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
   }
   function showViewer() { $("gate").hidden = true; $("viewer").hidden = false; if (!display) $("signout-form").hidden = false; }
   const announce = (text) => { if (text && text !== announced) { announced = text; const a = $("announce"); if (a) a.textContent = text; } };
+
+  // Cover art is drawn from the ticket number, so a ticket looks the same everywhere. Nothing is downloaded.
+  const hue = (ticket) => String((Number(ticket) * 67 + 140) % 360);
+  function art(ticket, cls) {
+    const box = el("span", "art " + cls, "#" + ticket); box.setAttribute("aria-hidden", "true");
+    box.style.setProperty("--h", hue(ticket));
+    return box;
+  }
+  const ICONS = {
+    home: "M3 11 12 3l9 8v10h-6v-6H9v6H3z",
+    search: "M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.6 4.5-1.4 1.4-4.5-4.6A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z",
+    playing: "M4 9h3v12H4zm6.5-6h3v18h-3zM17 13h3v8h-3z",
+    down: "M5 8.5 12 15.5l7-7 1.4 1.4L12 18.3 3.6 9.9z",
+  };
+  function icon(name) {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", ICONS[name]); svg.append(path);
+    return svg;
+  }
 
   // How a run ended, said once in words. Shape and text carry the state as well as colour: ✕ failed, ✓ delivered, ● running.
   function verdict(r) {
@@ -180,28 +200,75 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     if (admitted) runsTimer = setTimeout(loadRuns, 10000);
   }
   // undefined = initial view; null = the viewer explicitly collapsed every ticket.
+  const FILTERS = [["all", "All"], ["live", "Running"], ["good", "Delivered"], ["bad", "Failed"]];
+  let only = "all", query = "";
+  // The chips and the search field are built once, so a poll never takes the cursor out of the field.
+  function libraryBox() {
+    let body = $("lib-body");
+    if (body) return body;
+    const top = el("div", "lib-top"), chips = el("div", "lib-chips");
+    chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "Show runs");
+    for (const [key, label] of FILTERS) {
+      const b = el("button", "lib-chip", label); b.type = "button"; b.dataset.only = key; b.setAttribute("aria-pressed", String(only === key));
+      b.addEventListener("click", () => {
+        only = key;
+        for (const x of chips.children) x.setAttribute("aria-pressed", String(x.dataset.only === only));
+        renderRuns();
+      });
+      chips.append(b);
+    }
+    const search = el("input", "search"); search.type = "search"; search.id = "search"; search.value = query;
+    search.placeholder = "Which run are you looking for?"; search.setAttribute("aria-label", "Search runs");
+    search.addEventListener("input", () => { query = search.value; renderRuns(); });
+    top.append(el("h2", "rail-title", "Your Library"), chips, search);
+    body = el("div", "lib-body"); body.id = "lib-body";
+    $("runs").replaceChildren(top, body);
+    return body;
+  }
   function renderRuns() {
     const nav = $("runs"), runs = [...listed.values()];
     const scroll = nav.scrollTop;
-    const focus = nav.contains(document.activeElement) ? document.activeElement.dataset : null;
-    nav.replaceChildren(el("h2", "rail-title", "Runs"));
-    if (!runs.length) nav.append(el("p", "empty", "No runs yet."));
+    const body = libraryBox();
+    const focus = body.contains(document.activeElement) ? document.activeElement.dataset : null;
+    body.replaceChildren();
+    const words = query.trim().toLowerCase(), filtering = only !== "all" || words !== "";
+    const matches = (r) => {
+      const v = verdict(r);
+      return (only === "all" || v.cls === only) && (!words || ("ticket #" + r.ticket_id + " revision " + r.revision + " " + v.word + " " + v.reason).toLowerCase().includes(words));
+    };
+    if (!runs.length) body.append(el("p", "empty", "No runs yet."));
     const groups = new Map();
     for (const r of runs) { if (!groups.has(r.ticket_id)) groups.set(r.ticket_id, []); groups.get(r.ticket_id).push(r); }
+    for (const rs of groups.values()) rs.sort((a, b) => b.updated_at - a.updated_at);
     if (expanded === undefined && runs.length) expanded = runs[0].ticket_id;
+    // The tickets last worked on, one tap from playing.
+    if (!filtering && runs.length) {
+      const tiles = el("div", "tiles");
+      for (const [ticket, rs] of [...groups].slice(0, 6)) {
+        const r = rs[0], v = verdict(r), tile = el("button", "tile"); tile.type = "button"; tile.dataset.tile = r.name;
+        tile.setAttribute("aria-label", "Play ticket " + ticket + ", revision " + r.revision + ", " + v.word);
+        tile.append(art(ticket, "art-tile"), el("span", "tile-title", "Ticket #" + ticket), el("span", "tile-dot " + v.cls, v.glyph));
+        tile.addEventListener("click", () => open(r.name, true));
+        tiles.append(tile);
+      }
+      body.append(tiles, el("h3", "shelf-title", "Tickets"));
+    }
+    let shown = 0;
     for (const [ticket, rs] of groups) {
-      rs.sort((a, b) => b.updated_at - a.updated_at);
-      const open_ = ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state) || inHand(r));
+      const found = rs.filter(matches);
+      if (!found.length) continue;
+      shown++;
+      const open_ = filtering || ticket === expanded, live = rs.some((r) => ACTIVE.includes(r.state) || inHand(r));
       const group = el("section", "group" + (open_ ? " open" : ""));
       const head = el("button", "group-head"); head.type = "button"; head.dataset.ticket = String(ticket);
       head.setAttribute("aria-expanded", String(open_)); head.setAttribute("aria-controls", "runs-ticket-" + ticket);
-      head.append(el("span", "g-title", "Ticket #" + ticket), el("span", "g-sub", rs.length + (rs.length === 1 ? " run" : " runs") + " · " + usd(rs.reduce((n, r) => n + Number(r.charged_microdollars ?? 0), 0))));
-      if (live) head.prepend(el("span", "glyph live", "●"));
-      head.addEventListener("click", () => { expanded = open_ ? null : ticket; renderRuns(); });
+      head.append(art(ticket, "art-row"), el("span", "g-title", "Ticket #" + ticket), el("span", "g-sub", rs.length + (rs.length === 1 ? " run" : " runs") + " · " + usd(rs.reduce((n, r) => n + Number(r.charged_microdollars ?? 0), 0))));
+      if (live) head.append(el("span", "glyph live", "●"));
+      head.addEventListener("click", () => { if (filtering) return; expanded = open_ ? null : ticket; renderRuns(); });
       group.append(head);
       const list = el("ol", "run-list"); list.id = "runs-ticket-" + ticket; list.hidden = !open_;
       if (open_) {
-        for (const r of rs) {
+        for (const r of found) {
           const v = verdict(r), li = el("li"), b = el("button", "run-item" + (r.name === current ? " active" : "")); b.type = "button"; b.dataset.name = r.name;
           if (r.name === current) b.setAttribute("aria-current", "true");
           b.append(el("span", "glyph " + v.cls, v.glyph), el("span", "ri-title", "Revision " + r.revision), el("span", "ri-verdict " + v.cls, v.word));
@@ -211,24 +278,47 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
           li.append(b); list.append(li);
         }
       }
-      group.append(list); nav.append(group);
+      group.append(list); body.append(group);
     }
+    if (runs.length && !shown) body.append(el("p", "empty", "No runs match."));
     // Replacing the live list must not steal keyboard focus or reset the history scroll.
     if (focus) {
-      const target = [...nav.querySelectorAll("button")].find((b) =>
-        (focus.ticket !== undefined && b.dataset.ticket === focus.ticket) || (focus.name !== undefined && b.dataset.name === focus.name));
+      const target = [...body.querySelectorAll("button")].find((b) =>
+        ["ticket", "name", "tile"].some((key) => focus[key] !== undefined && b.dataset[key] === focus[key]));
       if (target) target.focus({ preventScroll: true });
     }
     nav.scrollTop = scroll;
     drawMini();
   }
+  // The phone's bottom bar: the library, its search, and the run that is playing.
+  function drawTabs() {
+    if (display) return;
+    let bar = $("tabs");
+    if (!bar) {
+      bar = el("nav", "tabs"); bar.id = "tabs"; bar.setAttribute("aria-label", "Sections");
+      for (const [key, label] of [["home", "Home"], ["search", "Search"], ["playing", "Now playing"]]) {
+        const b = el("button", "tab"); b.type = "button"; b.dataset.tab = key; b.append(icon(key), el("span", "", label));
+        b.addEventListener("click", () => {
+          if (key === "playing") return show("run");
+          show("runs");
+          if (key === "search") $("search")?.focus(); else $("runs").scrollTop = 0;
+        });
+        bar.append(b);
+      }
+      document.body.append(bar);
+    }
+    bar.hidden = $("viewer").hidden;
+    const on = document.body.dataset.view === "run" ? "playing" : "home";
+    for (const b of bar.children) { if (b.dataset.tab === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+  }
   // The mini-player: the run in hand (or the one last opened), pinned under the library on a phone.
   function drawMini() {
     if (display) return;
+    drawTabs();
     let bar = $("mini");
     if (!bar) {
       bar = el("button", "mini"); bar.id = "mini"; bar.type = "button";
-      bar.append(el("span", "mini-title"), el("span", "mini-sub"), el("span", "mini-glyph"));
+      bar.append(art(0, "art-mini"), el("span", "mini-title"), el("span", "mini-sub"), el("span", "mini-glyph"));
       bar.addEventListener("click", () => { const name = bar.dataset.run; if (name === current) show("run"); else open(name, true); });
       document.body.append(bar);
     }
@@ -238,9 +328,14 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     if (!r) return;
     const v = verdict(r), mine = r.name === current && meta ? nowLine() : null;
     bar.dataset.run = r.name; bar.className = "mini " + v.cls;
-    bar.children[0].textContent = "#" + r.ticket_id + " · " + (mine ? mine.text : v.word + (v.reason ? ": " + v.reason : ""));
-    bar.children[1].textContent = "revision " + r.revision + " · " + (v.cls === "live" ? "live" : ago(r.updated_at)) + " · " + usd(r.charged_microdollars ?? 0);
-    bar.children[2].textContent = v.cls === "live" ? "❙❙" : "▶";
+    bar.style.setProperty("--h", hue(r.ticket_id));
+    bar.style.setProperty("--p", mine ? ((mine.done ? PHASES.length : mine.step + 1) / PHASES.length) * 100 + "%" : "0%");
+    const part = (cls) => bar.querySelector("." + cls);
+    part("art-mini").textContent = "#" + r.ticket_id;
+    part("art-mini").style.setProperty("--h", hue(r.ticket_id));
+    part("mini-title").textContent = "#" + r.ticket_id + " · " + (mine ? mine.text : v.word + (v.reason ? ": " + v.reason : ""));
+    part("mini-sub").textContent = "revision " + r.revision + " · " + (v.cls === "live" ? "live" : ago(r.updated_at)) + " · " + usd(r.charged_microdollars ?? 0);
+    part("mini-glyph").textContent = v.cls === "live" ? "❙❙" : "▶";
     bar.setAttribute("aria-label", "Open run: ticket " + r.ticket_id + " revision " + r.revision + ", " + v.word);
   }
 
@@ -276,13 +371,18 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     const title = el("div", "rh-title"); title.append(el("h2", "", ""), el("span", "pill", ""), el("span", "code", ""));
     const sub = el("p", "rh-sub", ""); sub.id = "rh-sub";
     const side = el("div", "rh-actions"); side.append(replayButton());
-    const back = el("button", "rh-back", "‹ Runs"); back.type = "button"; back.setAttribute("aria-label", "Back to the list of runs");
+    const back = el("button", "rh-back"); back.type = "button"; back.setAttribute("aria-label", "Back to the list of runs");
+    back.append(icon("down"));
     back.addEventListener("click", () => show("runs"));
     // What the run is doing, in one sentence, and where that sits in the work.
     const now = el("p", "now"); now.id = "now"; now.append(el("span", "now-label", "Now"), el("strong"), el("span", "now-tail"));
     const phases = el("ol", "phases"); phases.id = "phases"; phases.setAttribute("aria-label", "Where the run is");
     for (const name of PHASES) phases.append(el("li", "", name));
-    head.append(back, title, now, phases, sub, side);
+    const ticket = meta.run.ticket;
+    pane.style.setProperty("--h", hue(ticket));
+    document.body.style.setProperty("--h", hue(ticket)); // the top bar shares the wash on a phone
+    const cover = art(ticket, "cover"), from = el("span", "rh-from", "Playing from your library");
+    head.append(back, from, cover, title, now, phases, sub, side);
     const metrics = el("div", "metrics"); metrics.id = "metrics";
     // Left: the timeline and whatever is selected on it. Right: the events, newest first, scrolling on their own.
     const left = el("div", "left");
@@ -294,7 +394,8 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     const fh = el("div", "feed-head"); const heading = el("h3", "", "Events, newest first"); heading.id = "event-heading"; fh.append(heading, filters());
     feed.append(fh, el("ol", "events hide-reads"));
     const work = el("div", "work"); work.append(left, feed);
-    pane.replaceChildren(head, metrics, work);
+    // The transport belongs to the whole run, not to the timeline: a player bar under the page.
+    pane.replaceChildren(head, metrics, work, playbackBox());
     if (meta?.run?.ownership === "legacy-unassigned") pane.append(el("p", "empty", "Legacy run: no initiator has been assigned. Available to admins for review."));
   }
 
@@ -486,7 +587,11 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
     for (const n of [1, 4, 8, 16, 64]) { const option = el("option", "", n + "×"); option.value = String(n); speed.append(option); }
     speed.value = String(playbackSpeed); speed.addEventListener("change", () => { playbackSpeed = Number(speed.value); });
     const live = btn("pb-live", "Latest", "Return to latest events", goLatest);
-    controls.append(prev, play, next, speed, live); box.append(times, slider, controls);
+    controls.append(prev, play, next, speed, live);
+    const track = el("div", "pb-track"), names = el("div", "pb-names");
+    names.append(el("strong", "", "Ticket #" + meta.run.ticket), el("span", "", "revision " + meta.run.revision));
+    track.append(art(meta.run.ticket, "art-row"), names);
+    box.append(track, times, slider, controls);
     return box;
   }
 
@@ -1417,7 +1522,7 @@ import { TV, keepForSignIn, publisher, readPlace, resumeDisplay } from "./place.
       tzg.append(b);
     }
     bar.append(rg, tzg);
-    box.append(bar, el("div", "tl-svg"), playbackBox(), el("p", "tl-sum", ""));
+    box.append(bar, el("div", "tl-svg"), el("p", "tl-sum", ""));
     if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (box === $("timeline")) drawTimeline(); }).observe(box);
     return box;
   }
