@@ -2,6 +2,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 import select
 import subprocess
 import time
@@ -763,3 +764,13 @@ def test_the_profile_icon_is_served_and_me_carries_the_viewers_seal():
     assert client.get("/api/auth/me").json()["seal"] == {"form": "round", "colour": "moss", "mark": "wave"}
     client.cookies.set("symphony_seal", "<script>")
     assert "seal" not in client.get("/api/auth/me").json()
+
+
+def test_the_public_listener_relays_every_shipped_script_and_stylesheet():
+    # The app serving a file is not enough: the listener in front of it has its own list, and a module that ui.js
+    # imports but the list lacks leaves the page on "Checking sign-in".
+    deploy = Path(__file__).resolve().parents[1]
+    listed = re.search(r'@viewer_get ~r"(.+)"$', (deploy / "bootstrap_health.exs").read_text(), re.M).group(1)
+    shipped = [p.name for p in (deploy / "viewer_gateway" / "ui").iterdir() if p.suffix in (".js", ".css")]
+    assert "place.js" in shipped
+    assert [n for n in shipped if not re.fullmatch(listed, "/ui/" + n)] == []

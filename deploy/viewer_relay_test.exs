@@ -124,7 +124,7 @@ defmodule ViewerRelayTest do
   end
 
   test "the viewer's theme files are relayed like its script and styles" do
-    for path <- ["/ui/theme.js", "/ui/palettes.js", "/ui/profile-seal.js", "/ui/ui.js", "/ui/ui.css"] do
+    for path <- ["/ui/theme.js", "/ui/palettes.js", "/ui/profile-seal.js", "/ui/ui.js", "/ui/place.js", "/ui/ui.css"] do
       assert Health.call(Plug.Test.conn(:get, path), []).status == 200
       assert_received {:forwarded, req, _}
       assert request_url(req) == "http://127.0.0.1:8090" <> path
