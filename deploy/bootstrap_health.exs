@@ -136,7 +136,7 @@ defmodule StyxBootstrap.Health do
   # to Charon; this passes only its own routes to it over loopback, and nothing else. It holds no data and no
   # decision: the gateway checks the session before it asks the controller for anything. Off with the gateway
   # (no token, secret or viewer subject configured): 404, like any other path.
-  @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/ui\.css|/ui/theme\.js|/ui/palettes\.js|/ui/profile-seal\.js|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
+  @viewer_get ~r"^(/ui|/ui/|/ui/ui\.js|/ui/place\.js|/ui/ui\.css|/ui/theme\.js|/ui/palettes\.js|/ui/profile-seal\.js|/ui/api/[a-z0-9/_-]{1,160}|/health|/api/auth/(me|start|callback)|/\.well-known/montymi\.json|/\.well-known/montymi/kits\.json|/styx/(grammar|check))$"
   @viewer_icons ~w(
     /favicon.ico /apple-touch-icon.png /brand/favicon.svg /brand/favicon-96x96.png
     /brand/safari-pinned-tab.svg /brand/symphony-mark-dark.svg /brand/symphony-mark-primary.svg
